@@ -1,0 +1,152 @@
+// Only run against the isolated replay bridge.
+export async function checkWorkspace(page) {
+  await page.evaluate(async () => {
+    const find = selector => document.querySelector(selector);
+    const stable = [".desktop-shell", ".glass-topbar", ".wx-left-rail", ".wx-list-scroll",
+      "#desktop-search-input", '[data-select-group-id="g2"]', '[data-switch-uuid="a1"]'];
+    const original = stable.map(find);
+    const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const { emit, state } = window.replay;
+    const feed = find(".group-messages");
+    const first = find("[data-msg-id]");
+    const composer = find("#group-chat-input");
+    emit("manager-state-changed", structuredClone(state));
+    emit("manager-state-changed", structuredClone(state));
+    if (!first.isConnected || !feed.isConnected || !composer.isConnected) throw Error("Chat remounted");
+    const streaming = find('[data-msg-id="s0"]');
+    const appended = structuredClone(state);
+    appended.groupChats[0].messages.find(m => m.id === "s0").content = "updated reply";
+    emit("manager-state-changed", appended);
+    if (!streaming.isConnected || !streaming.textContent.includes("updated reply") || !first.isConnected) {
+      throw Error("Expected in-place message update");
+    }
+    const host = window.__TAURI_INTERNALS__;
+    const originalInvoke = host.invoke;
+    host.invoke = (cmd, args) => cmd === "set_modal_active"
+      ? Promise.resolve(structuredClone(state)) : originalInvoke(cmd, args);
+    find("#glass-cmd-palette-btn").click();
+    await paint();
+    const palette = find("#cmd-palette-input");
+    const card = palette.closest(".modal-card");
+    palette.focus();
+    palette.value = "Group";
+    palette.setSelectionRange(2, 2);
+    palette.dispatchEvent(new Event("input", { bubbles: true }));
+    if (!card.isConnected || document.activeElement !== palette || palette.selectionStart !== 2) throw Error("Dialog remounted");
+    find(".dialog-close, #modal-cancel-btn").click();
+    await paint();
+    if (palette.isConnected || !feed.isConnected) throw Error("Dialog did not close independently");
+    host.invoke = originalInvoke;
+    const workflow = structuredClone(state);
+    Object.assign(workflow.groupChats[0], { workflowMode: "commander", maxRelayHops: 15, commander: state.groupChats[0].members[0] });
+    emit("manager-state-changed", workflow);
+    const commander = find("#group-commander-select");
+    const hops = find("#group-max-hops-input");
+    const initial = commander.value;
+    let updates = 0;
+    host.invoke = async (cmd, args) => {
+      if (cmd !== "update_group_workflow") return originalInvoke(cmd, args);
+      if (++updates === 1) throw Error("Simulated rejection");
+      return structuredClone(workflow);
+    };
+    commander.selectedIndex = 1;
+    commander.dispatchEvent(new Event("change", { bubbles: true }));
+    await paint();
+    if (updates !== 1 || find("#group-commander-select").value !== initial) throw Error("Commander did not roll back");
+    hops.value = "99";
+    hops.dispatchEvent(new Event("change", { bubbles: true }));
+    await paint();
+    if (updates !== 2 || find("#group-max-hops-input").value !== "15") throw Error("Invalid relay limit");
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let loads = 0;
+    host.invoke = (cmd, args) => {
+      if (cmd !== "load_chat_history") return originalInvoke(cmd, args);
+      loads++;
+      return pending;
+    };
+    find("[data-history-before]").click();
+    emit("manager-state-changed", structuredClone(workflow));
+    find("[data-history-before]").click();
+    release([]);
+    await paint();
+    if (loads !== 1 || find("[data-history-before]").disabled) throw Error("History request lock failed");
+    host.invoke = originalInvoke;
+    emit("manager-state-changed", structuredClone(state));
+    find("#group-search-toggle-btn").click();
+    if (!find("#group-search-input")) throw Error("Search toggle did not open");
+    find("#group-search-toggle-btn").click();
+    if (find("#group-search-input")) throw Error("Search toggle did not close");
+    await paint();
+    const messages = find(".group-messages");
+    messages.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+    messages.scrollTop = 10;
+    messages.dispatchEvent(new Event("scroll"));
+    emit("manager-stream-text", ["group:g0", "s0", "update while reading history"]);
+    await paint();
+    if (Math.abs(messages.scrollTop - 10) > 1) throw Error("Stream interrupted history reading");
+    messages.scrollTop = messages.scrollHeight;
+    messages.dispatchEvent(new Event("scroll"));
+    const longText = "long reply\n\n".repeat(80);
+    state.groupChats[0].messages.find(m => m.id === "s0").content = longText;
+    emit("manager-stream-text", ["group:g0", "s0", longText]);
+    emit("manager-state-changed", structuredClone(state));
+    await paint();
+    const current = find(".group-messages");
+    if (current.scrollHeight - current.scrollTop - current.clientHeight > 2) throw Error("Lost bottom on snapshot");
+    const bridge = window.__TAURI_INTERNALS__;
+    const invoke = bridge.invoke;
+    let selections = 0;
+    let permissions = 0;
+    bridge.invoke = (cmd, args) => {
+      if (cmd === "select_group_chat") selections++;
+      if (cmd === "set_ai_note_access") {
+        permissions++;
+        state.settings.aiNoteAccessEnabled = args.enabled;
+        return Promise.resolve(structuredClone(state));
+      }
+      return invoke(cmd, args);
+    };
+    for (const id of ["g1", "g0", "g1", "g2"]) {
+      find('[data-select-group-id="' + id + '"]').click();
+      await paint();
+      if (!find('[data-chat-scroll-key="group:' + id + '"]')) throw Error("Wrong chat " + id);
+      for (const [i, selector] of stable.entries()) {
+        if (id !== "g2" && (!original[i] || original[i] !== find(selector))) throw Error("Replaced " + selector);
+      }
+    }
+    if (selections !== 4) throw Error("Expected one command per selection, got " + selections);
+    const search = find("#desktop-search-input");
+    search.focus();
+    search.value = "Group 2";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    if (document.activeElement !== search || find('[data-select-group-id="g1"]')) throw Error("Search lost focus or filter");
+    find("#desktop-search-clear").click();
+    if (search.value || !find('[data-select-group-id="g1"]')) throw Error("Clear failed");
+
+    const direct = structuredClone(state);
+    direct.activeGroupId = null;
+    direct.activeAccount = { providerId: "cue", uuid: "a0" };
+    direct.cueDirectChats = [{ providerId: "cue", accountUuid: "a0", activeTopicId: "first",
+      messages: [structuredClone(state.groupChats[0].messages[0])] }];
+    emit("manager-state-changed", structuredClone(direct));
+    const directInput = find("#cue-direct-input");
+    const directRow = find(".group-messages [data-msg-id]");
+    direct.cueDirectChats[0].messages[0].content = "new direct text";
+    emit("manager-state-changed", structuredClone(direct));
+    if (!directInput?.isConnected || !directRow?.isConnected || !directRow.textContent.includes("new direct text")) {
+      throw Error("Direct chat remounted or stale");
+    }
+    direct.cueDirectChats[0].activeTopicId = "second";
+    emit("manager-state-changed", direct);
+    if (directInput.isConnected || directRow.isConnected) throw Error("Direct topic reused previous controls");
+
+    find('[data-desktop-tab="notes"]').click();
+    await paint();
+    emit("manager-state-changed", structuredClone(state));
+    emit("manager-state-changed", structuredClone(state));
+    find("[data-ai-note-access-toggle]").click();
+    await paint();
+    if (permissions !== 1 || !find("[data-ai-note-access-toggle]").checked) throw Error("Notebook permission changed incorrectly");
+  });
+}

@@ -3172,6 +3172,7 @@ impl SessionManager {
                 media: Vec::new(),
                 pending_approval: None,
                 remote_id: None,
+                tool_activity: Vec::new(),
                 note_actions: Vec::new(),
                 reply_to_id: None,
                 task: None,
@@ -3270,6 +3271,7 @@ impl SessionManager {
               media: user_media,
               pending_approval: None,
               remote_id: None,
+              tool_activity: Vec::new(),
               note_actions: Vec::new(),
               reply_to_id: None,
               task: None,
@@ -3290,6 +3292,7 @@ impl SessionManager {
               media: Vec::new(),
               pending_approval: None,
               remote_id: None,
+              tool_activity: Vec::new(),
               note_actions: Vec::new(),
               reply_to_id: None,
               task: None,
@@ -3834,7 +3837,7 @@ impl SessionManager {
         w.sync_device_id.clone(),
       ));
     }
-    Err("请先登录叠号账号".to_string())
+    Err("请先登录叠境账号".to_string())
   }
 
   pub async fn account_auth(

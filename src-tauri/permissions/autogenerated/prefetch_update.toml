@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-prefetch-update"
+description = "Enables the prefetch_update command without any pre-configured scope."
+commands.allow = ["prefetch_update"]
+
+[[permission]]
+identifier = "deny-prefetch-update"
+description = "Denies the prefetch_update command without any pre-configured scope."
+commands.deny = ["prefetch_update"]

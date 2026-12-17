@@ -752,7 +752,10 @@ fn apply_hark_frame_val_with_ctx(
               upsert_hark_approval_state(messages, req);
             }
           }
-          "panel_add" | "panel_update" | "tool_use_add" | "tool_use_update" => {
+          kind @ ("panel_add" | "panel_update" | "tool_use_add" | "tool_use_update") => {
+            if kind.starts_with("tool_use_") {
+              crate::session_manager::tool_activity::native(kind, p);
+            }
             if let Some(req) = extract_hark_pending_approval(p, cid, ignored_request_ids) {
               upsert_hark_approval_state(messages, req);
             } else {

@@ -482,11 +482,9 @@ impl SessionManager {
         None => locked.store.group_chats.first().cloned(),
       };
 
+      locked.active_group_id = resolved.as_ref().map(|g| g.id.clone());
       self.hide_foreground_slot(app, next_seq, &mut locked).await;
       locked.notice = None;
-      locked.active_group_id = resolved.as_ref().map(|g| g.id.clone());
-      #[cfg(desktop)]
-      Self::apply_desktop_layout_locked(app, &locked);
       (Self::snapshot_from_locked(&locked), resolved.map(|g| g.name))
     };
 
@@ -549,11 +547,9 @@ impl SessionManager {
         group_payload,
       );
 
-      self.hide_foreground_slot(app, next_seq, &mut locked).await;
       locked.active_group_id = Some(new_id);
+      self.hide_foreground_slot(app, next_seq, &mut locked).await;
       locked.notice = None;
-      #[cfg(desktop)]
-      Self::apply_desktop_layout_locked(app, &locked);
       (Self::snapshot_from_locked(&locked), clean_name.to_string())
     };
 
@@ -928,7 +924,7 @@ impl SessionManager {
     self.emit_snapshot(app, &snap);
     self
       .local_mcp
-      .sync_with_config(Arc::clone(self), next_cfg)
+      .sync_with_config(Arc::clone(self), app, next_cfg)
       .await;
     Ok((snap, self.local_mcp.status()))
   }
@@ -1944,6 +1940,7 @@ impl SessionManager {
           media: user_media,
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: valid_reply_to_id,
           task: None,
@@ -2015,6 +2012,7 @@ impl SessionManager {
             media: Vec::new(),
             pending_approval: None,
             remote_id: None,
+            tool_activity: Vec::new(),
             note_actions: Vec::new(),
             reply_to_id: None,
             task: Some(Box::new(task_obj)),
@@ -2313,6 +2311,7 @@ impl SessionManager {
           m.status = GroupReplyStatus::Queued;
           m.error = None;
           m.content.clear();
+          m.tool_activity.clear();
         }
         if let Some(um) = locked.store.group_chats[g_idx]
           .messages
@@ -2849,6 +2848,7 @@ impl SessionManager {
           message.id = Uuid::new_v4().hyphenated().to_string();
           message.created_at_ms = now_ms();
           message.content.clear();
+          message.tool_activity.clear();
           message.error = None;
           message.pending_approval = None;
           message.remote_id = None;
@@ -2868,6 +2868,7 @@ impl SessionManager {
         } else {
         let msg_mut = &mut locked.store.group_chats[g_idx].messages[msg_idx];
         let prev_status = msg_mut.status;
+        let prev_activity = std::mem::take(&mut msg_mut.tool_activity);
         let prev_content = std::mem::take(&mut msg_mut.content);
         let prev_error = msg_mut.error.take();
         let prev_approval = msg_mut.pending_approval.take();
@@ -2876,6 +2877,7 @@ impl SessionManager {
         if let Err(err) = locked.persist() {
           let msg_revert = &mut locked.store.group_chats[g_idx].messages[msg_idx];
           msg_revert.status = prev_status;
+          msg_revert.tool_activity = prev_activity;
           msg_revert.content = prev_content;
           msg_revert.error = prev_error;
           msg_revert.pending_approval = prev_approval;

@@ -16,7 +16,7 @@ function loadLanguage(): AppLanguage {
 
 let language = loadLanguage();
 document.documentElement.lang = language;
-document.title = language === "en" ? "叠号 · AI Account Manager" : "叠号";
+document.title = language === "en" ? "Strata · AI Account Manager" : "叠境 Strata";
 
 export function getLanguage(): AppLanguage {
   return language;
@@ -25,7 +25,7 @@ export function getLanguage(): AppLanguage {
 export function setLanguage(next: AppLanguage): void {
   language = next;
   document.documentElement.lang = next;
-  document.title = next === "en" ? "叠号 · AI Account Manager" : "叠号";
+  document.title = next === "en" ? "Strata · AI Account Manager" : "叠境 Strata";
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
   } catch {
@@ -427,7 +427,7 @@ const BACKEND_PATTERN_RULES: ReadonlyArray<readonly [RegExp, (...args: string[])
     return `Auto-${map[kind] ?? "sync"} failed: ${tBackend(reason)}`;
   }],
   [/^已同步 Cue Agent\/角色列表（共\s*(\d+)\s*个）$/, (_, count) => `Synced Cue roles (${count} total)`],
-  [/^已为「(.+?)」开启原生轻量单聊，已释放网页视图$/, (_, alias) => `Enabled lightweight chat for "${alias}" and released webview`],
+  [/^已为「(.+?)」开启原生轻量单聊$/, (_, alias) => `Enabled lightweight chat for "${alias}"`],
   [/^已将「(.+?)」切换回网页端模式$/, (_, alias) => `Switched "${alias}" back to web view`],
   [/^已为「(.+?)」刷新代理会话 IP$/, (_, alias) => `Rotated proxy session IP for "${alias}"`],
   [/^已切换 Cue 角色：(.+)$/, (_, name) => `Switched Cue role: ${name}`],

@@ -667,7 +667,19 @@ export interface AiNoteActionRecord {
   error?: string | null;
 }
 
+export interface ToolActivity {
+  executing?: boolean;
+  id: string;
+  name: string;
+  status: "waiting" | "running" | "done" | "failed" | "rejected";
+  parameters: string;
+  result: string;
+  startedAtMs: number;
+  endedAtMs?: number;
+}
+
 export interface GroupChatMessage {
+  toolActivity?: ToolActivity[];
   id: string;
   role: "user" | "assistant" | string;
   sender: AccountKey | null;

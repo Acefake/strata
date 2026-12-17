@@ -145,10 +145,6 @@ impl SessionManager {
     if let Some(mgr_wv) = app.get_webview("manager") {
       let _ = mgr_wv.set_zoom(factor);
     }
-    #[cfg(target_os = "macos")]
-    if let Some(win) = app.get_window("main") {
-      platform::position_macos_traffic_lights(&win, 28.0 * factor, 39.0 * factor);
-    }
     #[cfg(target_os = "ios")]
     {
       use tauri::Manager;
@@ -808,6 +804,7 @@ impl SessionManager {
           view_instance_id: u64,
           need_identity_watcher: bool,
           probe_notify: Arc<tokio::sync::Notify>,
+          snapshot: ManagerSnapshot,
         },
         #[cfg(target_os = "macos")]
         StageWarmPaint {
@@ -829,6 +826,9 @@ impl SessionManager {
 
       let plan = {
         let mut locked = self.inner.lock().await;
+        if self.current_seq.load(Ordering::SeqCst) != next_seq {
+          return Ok(Self::snapshot_from_locked(&locked));
+        }
         if !locked.conflicts.is_empty() {
           return Err("存在 UUID 归属冲突，已停留在管理页".to_string());
         }
@@ -891,16 +891,34 @@ impl SessionManager {
             return Ok(Self::snapshot_from_locked(&locked));
           };
 
-          locked.active_group_id = None;
           locked.selected_provider_id = key.provider_id.clone();
           locked.cue_browser_waiting_uuid = None;
           locked.hark_browser_waiting_uuid = None;
           locked.notice = None;
           locked.prewarm_failed.remove(&key);
-          self.hide_foreground_slot(app, next_seq, &mut locked).await;
-          if Self::uses_native_direct_stage(&acc) {
-            if let Some(entry) = locked.warm_pool.remove(&key) {
-              Self::close_warm_entry(app, entry);
+          // On Windows a ready WebView can replace the current page in one layout.
+          // Hiding the entire pool first also hides the destination and raises the manager.
+          let native = Self::uses_native_direct_stage(&acc);
+          let direct_swap = cfg!(windows)
+            && !native
+            && locked.active_group_id.is_none()
+            && !locked.modal_active
+            && locked.desktop_extra_webviews.is_empty()
+            && locked.warm_pool.get(&key).is_some_and(|entry| {
+              entry.paint_ready && app.get_webview(&entry.webview_label).is_some()
+            });
+          if direct_swap {
+            self.detach_desktop_page(app, &mut locked);
+          } else {
+            self.hide_foreground_slot(app, next_seq, &mut locked).await;
+          }
+          locked.active_group_id = None;
+          if native {
+            // Switching to a protocol chat hides its page via the desktop layout.
+            if acc.provider_id.is_cue() || acc.provider_id.is_dot() {
+              if let Some(entry) = locked.warm_pool.remove(&key) {
+                Self::close_warm_entry(app, entry);
+              }
             }
             let vid = self.view_counter.fetch_add(1, Ordering::SeqCst);
             locked.active_slot = Some(ActiveSessionSlot {
@@ -1002,6 +1020,9 @@ impl SessionManager {
               locked.store.last_committed = Some(key.clone());
               if let Err(err) = locked.persist_metadata() {
                 locked.store.last_committed = prev_last;
+                if direct_swap {
+                  self.hide_foreground_slot(app, next_seq, &mut locked).await;
+                }
                 locked.notice = Some(format!("提交账号记录写盘失败: {err}"));
                 DesktopSwitchPlan::Abort(Self::snapshot_from_locked(&locked))
               } else {
@@ -1027,10 +1048,12 @@ impl SessionManager {
                   }
                 }
                 Self::apply_desktop_layout_locked(app, &locked);
+                locked.self_hosted_sync_status = self.self_hosted_rt.status();
                 DesktopSwitchPlan::InstantWarm {
                   view_instance_id: vid,
                   need_identity_watcher: need_watcher,
                   probe_notify,
+                  snapshot: Self::snapshot_from_locked(&locked),
                 }
               }
             } else {
@@ -1050,6 +1073,9 @@ impl SessionManager {
               }
             }
           } else {
+            if direct_swap {
+              self.hide_foreground_slot(app, next_seq, &mut locked).await;
+            }
             if let Some(entry) = locked.warm_pool.remove(&key) {
               Self::close_warm_entry(app, entry);
             }
@@ -1070,13 +1096,14 @@ impl SessionManager {
           view_instance_id,
           need_identity_watcher,
           probe_notify,
+          snapshot,
         } => {
           if need_identity_watcher {
             self.spawn_desktop_identity_watcher(app.clone(), key, view_instance_id, probe_notify);
           } else {
             probe_notify.notify_one();
           }
-          Ok(self.get_snapshot().await)
+          Ok(snapshot)
         }
         #[cfg(target_os = "macos")]
         DesktopSwitchPlan::StageWarmPaint {
@@ -2390,6 +2417,7 @@ impl SessionManager {
           navigation_reached: false,
           load_gen: Arc::clone(&load_gen),
           last_url: None,
+          parked_direct_topic: None,
           captured_identity_hint: None,
           watcher_running: false,
           probe_notify: Arc::new(tokio::sync::Notify::new()),
@@ -2849,6 +2877,7 @@ impl SessionManager {
           navigation_reached: false,
           load_gen: Arc::clone(&load_gen),
           last_url: None,
+          parked_direct_topic: None,
           captured_identity_hint: None,
           watcher_running: false,
           probe_notify: Arc::new(tokio::sync::Notify::new()),
@@ -5047,8 +5076,17 @@ impl SessionManager {
           #[cfg(desktop)]
           {
             let mut locked = self.inner.lock().await;
-            if let Some(entry) = locked.warm_pool.remove(&key) {
-              Self::close_warm_entry(app, entry);
+            // A late login callback must not discard a page parked by the mode switch.
+            let login_only = locked.warm_pool.get(&key).is_some_and(|entry| {
+              entry.view_instance_id == view_instance_id && entry.parked_direct_topic.is_none()
+                && locked.store.accounts.iter().any(|a| {
+                  a.provider_id == key.provider_id && a.uuid == key.uuid && a.lightweight_chat
+                })
+            });
+            if login_only {
+              if let Some(entry) = locked.warm_pool.remove(&key) {
+                Self::close_warm_entry(app, entry);
+              }
             }
             Self::apply_desktop_layout_locked(app, &locked);
             snap = Self::snapshot_from_locked(&locked);

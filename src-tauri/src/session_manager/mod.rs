@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "叠号";
+pub const APP_TITLE: &str = "叠境 Strata";
 const MAX_GROUP_MEMBERS: usize = 30;
 const BROWSER_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -67,6 +67,9 @@ mod auth_providers;
 mod bridges_im;
 mod cloud_sync;
 mod direct_chat;
+pub(crate) mod tool_activity;
+#[cfg(desktop)]
+pub(crate) mod muse_mcp;
 #[cfg(has_local_extensions)]
 pub(crate) use direct_chat::ResolvedBrainTarget;
 mod group_chat;
@@ -188,6 +191,12 @@ pub struct DownloadNoticeEvent {
   pub error: Option<String>,
 }
 
+#[derive(Default, PartialEq)]
+struct DirectWebTarget {
+  topic_id: Option<String>,
+  url: Option<String>,
+}
+
 #[cfg(desktop)]
 struct WarmDesktopEntry {
   account_key: AccountKey,
@@ -200,6 +209,7 @@ struct WarmDesktopEntry {
   navigation_reached: bool,
   load_gen: Arc<AtomicU64>,
   last_url: Option<Url>,
+  parked_direct_topic: Option<DirectWebTarget>,
   captured_identity_hint: Option<String>,
   watcher_running: bool,
   probe_notify: Arc<tokio::sync::Notify>,
@@ -1238,6 +1248,17 @@ impl SessionManager {
     next
   }
 
+  fn protocol_approval_flag(&self, key: &AccountKey) -> &AtomicBool {
+    #[cfg(desktop)]
+    if key.provider_id.is_muse() && self.local_mcp.muse_requires_manual_approval(&key.uuid) {
+      static MANUAL: AtomicBool = AtomicBool::new(false);
+      return &MANUAL;
+    }
+    #[cfg(not(desktop))]
+    let _ = key;
+    &self.auto_approve
+  }
+
   pub(crate) async fn lock_muse_turn(&self, key: &AccountKey) -> Option<tokio::sync::OwnedMutexGuard<()>> {
     if !key.provider_id.is_muse() {
       return None;
@@ -1269,7 +1290,7 @@ impl SessionManager {
       locked.recent_muse_activity_ms.insert(base_key.clone(), now_ms());
     }
     let muse_auto = crate::protocol_muse::MuseInlineAutoApprove {
-      enabled: &self.auto_approve,
+      enabled: self.protocol_approval_flag(key),
       max_rounds: MAX_PROTOCOL_AUTO_APPROVALS,
       pick_decision: &pick_muse_auto_approve_decision,
     };
@@ -1320,7 +1341,7 @@ impl SessionManager {
       locked.recent_muse_activity_ms.insert(base_key.clone(), now_ms());
     }
     let muse_auto = crate::protocol_muse::MuseInlineAutoApprove {
-      enabled: &self.auto_approve,
+      enabled: self.protocol_approval_flag(key),
       max_rounds: MAX_PROTOCOL_AUTO_APPROVALS,
       pick_decision: &pick_muse_auto_approve_decision,
     };
@@ -1461,6 +1482,9 @@ impl SessionManager {
               if sender_key.provider_id.is_muse() && ap_prov == "muse" {
                 resolving_muse.insert(base_account_key(sender_key));
               }
+              if !mgr.protocol_approval_flag(sender_key).load(Ordering::SeqCst) {
+                continue;
+              }
               if sender_key.provider_id.is_muse() || sender_key.provider_id.is_hark() {
                 if let Some(decision) = pick_protocol_auto_approve_decision(&sender_key.provider_id, ap) {
                   if can_trigger_msg(&m.id, &ap.approval_id) {
@@ -1489,6 +1513,9 @@ impl SessionManager {
               };
               if pid.is_muse() && ap_prov == "muse" {
                 resolving_muse.insert(base_account_key(&k));
+              }
+              if !mgr.protocol_approval_flag(&k).load(Ordering::SeqCst) {
+                continue;
               }
               if pid.is_muse() || pid.is_hark() {
                 if let Some(decision) = pick_protocol_auto_approve_decision(&pid, ap) {
@@ -1554,7 +1581,13 @@ impl SessionManager {
           let _ = crate::protocol_muse::poll_and_decide_pending_approvals(
             proxy_url.as_ref(),
             &cookie_header,
-            pick_muse_auto_approve_decision,
+            |request| {
+              #[cfg(desktop)]
+              if mgr.local_mcp.muse_requires_manual_approval(&key.uuid) {
+                return None;
+              }
+              pick_muse_auto_approve_decision(request)
+            },
           )
           .await;
         }
@@ -1962,11 +1995,11 @@ impl SessionManager {
         "Enable system notifications or a notification sound.",
       ).to_string());
     }
-    let title = self.notification_text("叠号 · 通知测试", "叠号 · Test notification");
+    let title = self.notification_text("叠境 · 通知测试", "Strata · Test notification");
     let body = self.notification_text("AI 回复通知已启用", "AI reply notifications are enabled.");
     let permission_error = self.notification_text(
-      "系统通知权限未授予，请在系统设置中允许「叠号」发送通知",
-      "Allow notifications for 叠号 in your system settings.",
+      "系统通知权限未授予，请在系统设置中允许「叠境」发送通知",
+      "Allow notifications for Strata in your system settings.",
     );
     let send_error = self.notification_text("发送测试通知失败", "Failed to send test notification");
     let task_error = self.notification_text("通知任务异常", "Notification task failed");
@@ -2074,6 +2107,8 @@ impl SessionManager {
   }
 
   pub(crate) fn snapshot_from_locked(locked: &InnerState) -> ManagerSnapshot {
+    #[cfg(feature = "perf-marks")]
+    let started = std::time::Instant::now();
     let (active_account, switching_account) = match &locked.active_slot {
       Some(slot) if slot.committed => (Some(slot.account_key.clone()), None),
       Some(slot) => (None, Some(slot.account_key.clone())),
@@ -2113,7 +2148,7 @@ impl SessionManager {
       })
       .collect::<Vec<_>>();
 
-    ManagerSnapshot {
+    let snapshot = ManagerSnapshot {
       platform: current_platform_name(),
       providers,
       accounts: locked.store.accounts.clone(),
@@ -2163,7 +2198,10 @@ impl SessionManager {
       } else {
         Vec::new()
       },
-    }
+    };
+    #[cfg(feature = "perf-marks")]
+    eprintln!("perf snapshot_from_locked us={}", started.elapsed().as_micros());
+    snapshot
   }
 
   fn resolve_account_pool_route_candidates(
@@ -2541,7 +2579,19 @@ impl SessionManager {
   }
 
   pub(crate) fn emit_snapshot(&self, app: &AppHandle, snap: &ManagerSnapshot) {
+    #[cfg(feature = "perf-marks")]
+    let started = std::time::Instant::now();
     let _ = app.emit("manager-state-changed", snap);
+    #[cfg(feature = "perf-marks")]
+    {
+      eprintln!("perf emit_snapshot us={}", started.elapsed().as_micros());
+      if std::env::var_os("DIEHAO_PERF_BYTES").is_some() {
+        let serialize = std::time::Instant::now();
+        if let Ok(bytes) = serde_json::to_vec(snap) {
+          eprintln!("perf serialize us={} bytes={}", serialize.elapsed().as_micros(), bytes.len());
+        }
+      }
+    }
   }
 
   fn emit_stream_text(app: &AppHandle, key: &str, id: &str, content: &str) -> bool {
@@ -2621,12 +2671,10 @@ impl SessionManager {
           let locked = self.inner.lock().await;
           locked.store.settings.local_mcp.clone()
         };
-        if local_mcp_cfg.enabled {
-          self
-            .local_mcp
-            .sync_with_config(Arc::clone(self), local_mcp_cfg)
-            .await;
-        }
+        self
+          .local_mcp
+          .sync_with_config(Arc::clone(self), app, local_mcp_cfg)
+          .await;
       }
       {
         let im_cfgs = {
@@ -3242,35 +3290,49 @@ impl SessionManager {
     }
   }
 
-  async fn hide_foreground_slot(&self, app: &AppHandle, next_seq: u64, locked: &mut InnerState) {
+  #[cfg(desktop)]
+  fn detach_desktop_page(&self, app: &AppHandle, locked: &mut InnerState) -> Option<tauri::Webview> {
     self.active_view_id.store(0, Ordering::SeqCst);
-    if let Some(old_slot) = locked.active_slot.take() {
-      #[cfg(desktop)]
-      {
-        let _ = next_seq;
-        if let Some(entry) = locked.warm_pool.get_mut(&old_slot.account_key) {
-          if let Some(popup_label) = entry.popup_label.take() {
-            if let Some(popup_win) = app.get_webview_window(&popup_label) {
-              let _ = popup_win.close();
-            }
-          }
-          if let Some(wv) = app.get_webview(&entry.webview_label) {
-            let _ = wv.hide();
-          }
-        }
+    let old_slot = locked.active_slot.take()?;
+    let entry = locked.warm_pool.get_mut(&old_slot.account_key)?;
+    if let Some(popup_label) = entry.popup_label.take() {
+      if let Some(popup_win) = app.get_webview_window(&popup_label) {
+        let _ = popup_win.close();
       }
-      #[cfg(mobile)]
-      {
-        let _ = old_slot;
+    }
+    // Group layout parks the previous WebView2 without dropping its frame.
+    if cfg!(windows) && locked.active_group_id.is_some() {
+      if let Some(manager) = app.get_webview("manager") {
+        let _ = manager.set_focus();
+      }
+      return app.get_webview(&entry.webview_label);
+    }
+    if let Some(wv) = app.get_webview(&entry.webview_label) {
+      let _ = wv.hide();
+    }
+    None
+  }
+
+  async fn hide_foreground_slot(&self, app: &AppHandle, next_seq: u64, locked: &mut InnerState) {
+    #[cfg(mobile)]
+    {
+      self.active_view_id.store(0, Ordering::SeqCst);
+      if locked.active_slot.take().is_some() {
         let _ = crate::platform::mobile::close_active_session(app, next_seq).await;
       }
     }
     #[cfg(desktop)]
     {
+      let _ = next_seq;
+      let group_page = self.detach_desktop_page(app, locked);
       if let Some(main_win) = app.get_window("main") {
         let _ = main_win.set_title(APP_TITLE);
       }
-      Self::apply_desktop_layout_locked(app, locked);
+      if !Self::apply_desktop_layout_locked(app, locked) {
+        if let Some(wv) = group_page {
+          let _ = wv.hide();
+        }
+      }
     }
   }
 
@@ -3364,21 +3426,21 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
-  fn apply_desktop_layout_locked(app: &AppHandle, locked: &InnerState) {
+  fn apply_desktop_layout_locked(app: &AppHandle, locked: &InnerState) -> bool {
     let Some(main_win) = app.get_window("main") else {
-      return;
+      return false;
     };
     if main_win.is_minimized().unwrap_or(false) {
-      return;
+      return false;
     }
     let Ok(phys_size) = main_win.inner_size() else {
-      return;
+      return false;
     };
     if phys_size.width == 0 || phys_size.height == 0 {
-      return;
+      return false;
     }
     let Ok(scale) = main_win.scale_factor() else {
-      return;
+      return false;
     };
     let (win_w, win_h) = (
       (phys_size.width as f64) / scale,
@@ -3522,6 +3584,19 @@ impl SessionManager {
         }
       } else if !keep_visible {
         if let Some(wv) = app.get_webview(&entry.webview_label) {
+          // Keep only the last page at its original size. Never wake a hidden
+          // or suspended page just because a group is selected.
+          let park_for_group = group_work_offscreen_win
+            && locked.active_group_id.is_some()
+            && locked.store.last_committed.as_ref() == Some(&entry.account_key)
+            && entry.paint_ready
+            && !entry.suspended.load(Ordering::SeqCst);
+          if park_for_group {
+            let x = (phys_size.width.max(3000) + 1200) as i32;
+            if wv.set_position(tauri::PhysicalPosition::new(x, top_phys as i32)).is_ok() {
+              continue;
+            }
+          }
           let _ = wv.hide();
         }
       }
@@ -3624,6 +3699,7 @@ impl SessionManager {
         }
       }
     }
+    true
   }
 
   #[cfg(desktop)]

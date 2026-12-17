@@ -1,6 +1,72 @@
   use super::*;
   use crate::storage::save_store_atomic;
 
+  #[test]
+  fn switching_topics_keeps_empty_conversation_and_thread_identity() {
+    let mut chat: crate::storage::CueDirectChatRecord = serde_json::from_value(serde_json::json!({
+      "accountUuid": "account", "activeTopicId": "topic-empty",
+      "archivedTopics": [{
+        "id": "topic-saved", "title": "saved", "threadUrl": "https://example.org/chat/1",
+        "lastRemoteEventId": "event", "messages": [{"id": "m1", "role": "user", "content": "hello"}]
+      }]
+    })).unwrap();
+    SessionManager::activate_direct_topic(&mut chat, "topic-saved").unwrap();
+    assert_eq!(chat.archived_topics[0].id, "topic-empty");
+    assert_eq!(chat.messages[0].content, "hello");
+    SessionManager::activate_direct_topic(&mut chat, "topic-empty").unwrap();
+    assert!(chat.messages.is_empty());
+    assert!(chat.thread_url.is_none());
+    assert!(chat.last_remote_event_id.is_none());
+    assert!(chat.active_topic_title.is_none());
+    assert_eq!(chat.archived_topics.len(), 1);
+    assert_eq!(chat.archived_topics[0].id, "topic-saved");
+    assert_eq!(chat.archived_topics[0].thread_url.as_deref(), Some("https://example.org/chat/1"));
+    assert_eq!(chat.archived_topics[0].last_remote_event_id.as_deref(), Some("event"));
+    let before = chat.clone();
+    assert!(SessionManager::activate_direct_topic(&mut chat, "missing").is_err());
+    assert_eq!(chat, before);
+    chat.active_topic_id = None;
+    SessionManager::activate_direct_topic(&mut chat, "topic-saved").unwrap();
+    assert!(chat.archived_topics[0].id.starts_with("topic-"));
+    assert!(chat.archived_topics[0].messages.is_empty());
+  }
+
+  #[cfg(desktop)]
+  fn web_target(url: &str) -> DirectWebTarget {
+    DirectWebTarget { topic_id: None, url: Some(url.to_string()) }
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn web_return_preserves_the_same_topic_only() {
+    let provider = ProviderId::muse();
+    let home = || Url::parse("https://muse.ai/").ok();
+    let old = web_target("https://muse.ai/c/old");
+    let empty = DirectWebTarget::default();
+    assert!(SessionManager::same_direct_page(&provider, home, &old, Some(&old)));
+    assert!(!SessionManager::same_direct_page(&provider, home, &web_target("https://muse.ai/c/new"), Some(&old)));
+    let page = || Url::parse("https://muse.ai/c/001?from=recent#reply").ok();
+    assert!(SessionManager::same_direct_page(&provider, page, &web_target("https://muse.ai/c/001/"), None));
+    assert!(!SessionManager::same_direct_page(&provider, page, &web_target("https://muse.ai/c/002"), None));
+    assert!(!SessionManager::same_direct_page(&provider, page, &web_target("https://app.muse.ai/c/001"), None));
+    assert!(!SessionManager::same_direct_page(&provider, page, &empty, None));
+    assert!(SessionManager::same_direct_page(&provider, home, &empty, None));
+  }
+
+  #[cfg(desktop)]
+  #[test]
+  fn xiaodou_unchanged_topic_keeps_redirected_webview() {
+    let provider = ProviderId::xiaodou();
+    let parked = web_target("https://www.doubao.com/chat/123");
+    let page = || Url::parse("https://www.doubao.com/chat/456").ok();
+    assert!(SessionManager::same_direct_page(&provider, page, &parked, Some(&parked)));
+    assert!(!SessionManager::same_direct_page(&provider, page, &web_target("https://www.doubao.com/chat/789"), Some(&parked)));
+    let home = DirectWebTarget::default();
+    let new_topic = DirectWebTarget { topic_id: Some("new".into()), url: None };
+    assert!(SessionManager::same_direct_page(&provider, || panic!("unexpected URL query"), &home, Some(&home)));
+    assert!(!SessionManager::same_direct_page(&provider, || None, &new_topic, Some(&home)));
+  }
+
   fn make_test_account(provider_id: ProviderId, uuid: &str, alias: &str) -> AccountRecord {
     AccountRecord {
       provider_id,
@@ -369,6 +435,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -389,6 +456,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -409,6 +477,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -429,6 +498,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -1171,6 +1241,7 @@
         navigation_reached: true,
         load_gen: Arc::new(AtomicU64::new(1)),
         last_url: None,
+        parked_direct_topic: None,
         captured_identity_hint: None,
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1314,6 +1385,7 @@
         navigation_reached: true,
         load_gen: Arc::new(AtomicU64::new(1)),
         last_url: None,
+        parked_direct_topic: None,
         captured_identity_hint: None,
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1526,6 +1598,7 @@
         navigation_reached: true,
         load_gen: Arc::new(AtomicU64::new(1)),
         last_url: None,
+        parked_direct_topic: None,
         captured_identity_hint: None,
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
@@ -1723,6 +1796,7 @@
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: all_actions,
         reply_to_id: None,
         task: None,
@@ -2083,6 +2157,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -2103,6 +2178,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -2123,6 +2199,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -2143,6 +2220,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,
@@ -2163,6 +2241,7 @@
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: None,

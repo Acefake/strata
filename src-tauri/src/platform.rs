@@ -1200,371 +1200,6 @@ pub fn apply_macos_webview_bottom_corners(webview: &tauri::Webview, radius: f64)
   });
 }
 
-#[cfg(target_os = "macos")]
-mod macos_traffic_lights {
-  use objc2::runtime::{AnyObject, Bool};
-  use objc2::{class, msg_send};
-  use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-  use std::cell::Cell;
-  use std::collections::HashMap;
-  use std::sync::{Mutex, OnceLock};
-
-  struct WindowTrafficLightState {
-    x: f64,
-    center_y: f64,
-    installed: bool,
-    observers: Vec<usize>,
-  }
-
-  static STATES: OnceLock<Mutex<HashMap<usize, WindowTrafficLightState>>> = OnceLock::new();
-  static RUNLOOP_OBSERVER_INSTALLED: OnceLock<()> = OnceLock::new();
-
-  thread_local! {
-    static IN_REPOSITION: Cell<bool> = const { Cell::new(false) };
-  }
-
-  type CFRunLoopRef = *mut std::ffi::c_void;
-  type CFRunLoopObserverRef = *mut std::ffi::c_void;
-  type CFRunLoopActivity = usize;
-  type CFIndex = isize;
-  type CFRunLoopMode = *const std::ffi::c_void;
-
-  const K_CF_RUN_LOOP_BEFORE_WAITING: CFRunLoopActivity = 1 << 5;
-
-  #[repr(C)]
-  struct CFRunLoopObserverContext {
-    version: CFIndex,
-    info: *mut std::ffi::c_void,
-    retain: Option<extern "C" fn(*const std::ffi::c_void) -> *const std::ffi::c_void>,
-    release: Option<extern "C" fn(*const std::ffi::c_void)>,
-    copy_description: Option<extern "C" fn(*const std::ffi::c_void) -> *const std::ffi::c_void>,
-  }
-
-  #[link(name = "CoreFoundation", kind = "framework")]
-  extern "C" {
-    static kCFRunLoopCommonModes: CFRunLoopMode;
-    fn CFRunLoopGetMain() -> CFRunLoopRef;
-    fn CFRunLoopObserverCreate(
-      allocator: *const std::ffi::c_void,
-      activities: CFRunLoopActivity,
-      repeats: u8,
-      order: CFIndex,
-      callout: extern "C" fn(CFRunLoopObserverRef, CFRunLoopActivity, *mut std::ffi::c_void),
-      context: *mut CFRunLoopObserverContext,
-    ) -> CFRunLoopObserverRef;
-    fn CFRunLoopAddObserver(rl: CFRunLoopRef, observer: CFRunLoopObserverRef, mode: CFRunLoopMode);
-  }
-
-  extern "C" fn before_waiting_callout(
-    _observer: CFRunLoopObserverRef,
-    _activity: CFRunLoopActivity,
-    _info: *mut std::ffi::c_void,
-  ) {
-    let entries: Vec<(usize, f64, f64)> = match states().try_lock() {
-      Ok(map) => {
-        if map.is_empty() {
-          return;
-        }
-        map.iter().map(|(&k, s)| (k, s.x, s.center_y)).collect()
-      }
-      Err(_) => return,
-    };
-    for (win_key, x, center_y) in entries {
-      unsafe {
-        apply_layout(win_key as *mut AnyObject, x, center_y);
-      }
-    }
-  }
-
-  unsafe fn ensure_runloop_observer() {
-    RUNLOOP_OBSERVER_INSTALLED.get_or_init(|| {
-      let mut ctx = CFRunLoopObserverContext {
-        version: 0,
-        info: std::ptr::null_mut(),
-        retain: None,
-        release: None,
-        copy_description: None,
-      };
-      let obs = CFRunLoopObserverCreate(
-        std::ptr::null(),
-        K_CF_RUN_LOOP_BEFORE_WAITING,
-        1,
-        0,
-        before_waiting_callout,
-        &mut ctx,
-      );
-      if !obs.is_null() {
-        CFRunLoopAddObserver(CFRunLoopGetMain(), obs, kCFRunLoopCommonModes);
-      }
-    });
-  }
-
-  fn states() -> &'static Mutex<HashMap<usize, WindowTrafficLightState>> {
-    STATES.get_or_init(|| Mutex::new(HashMap::new()))
-  }
-
-  fn rect_differs(a: NSRect, b: NSRect) -> bool {
-    (a.origin.x - b.origin.x).abs() > 0.25
-      || (a.origin.y - b.origin.y).abs() > 0.25
-      || (a.size.width - b.size.width).abs() > 0.25
-      || (a.size.height - b.size.height).abs() > 0.25
-  }
-
-  unsafe fn apply_layout(ns_window: *mut AnyObject, x: f64, center_y: f64) {
-    if ns_window.is_null() {
-      return;
-    }
-    let already_running = IN_REPOSITION.with(|flag| {
-      if flag.get() {
-        true
-      } else {
-        flag.set(true);
-        false
-      }
-    });
-    if already_running {
-      return;
-    }
-
-    struct ResetGuard;
-    impl Drop for ResetGuard {
-      fn drop(&mut self) {
-        IN_REPOSITION.with(|flag| flag.set(false));
-      }
-    }
-    let _guard = ResetGuard;
-
-    const NS_WINDOW_STYLE_MASK_FULL_SCREEN: usize = 1 << 14;
-    let style_mask: usize = msg_send![ns_window, styleMask];
-    if (style_mask & NS_WINDOW_STYLE_MASK_FULL_SCREEN) != 0 {
-      return;
-    }
-
-    let close: *mut AnyObject = msg_send![ns_window, standardWindowButton: 0usize];
-    let mini: *mut AnyObject = msg_send![ns_window, standardWindowButton: 1usize];
-    let zoom: *mut AnyObject = msg_send![ns_window, standardWindowButton: 2usize];
-    if close.is_null() || mini.is_null() || zoom.is_null() {
-      return;
-    }
-    let titlebar_view: *mut AnyObject = msg_send![close, superview];
-    if titlebar_view.is_null() {
-      return;
-    }
-    let titlebar_container: *mut AnyObject = msg_send![titlebar_view, superview];
-    let win_frame: NSRect = msg_send![ns_window, frame];
-    let container_h = (center_y + 25.0).max(52.0);
-
-    if !titlebar_container.is_null() {
-      let theme_frame: *mut AnyObject = msg_send![titlebar_container, superview];
-      let container_y = if !theme_frame.is_null() {
-        let theme_flipped: Bool = msg_send![theme_frame, isFlipped];
-        if theme_flipped.as_bool() {
-          0.0
-        } else {
-          (win_frame.size.height - container_h).max(0.0)
-        }
-      } else {
-        (win_frame.size.height - container_h).max(0.0)
-      };
-      let new_container = NSRect::new(
-        NSPoint::new(0.0, container_y),
-        NSSize::new(win_frame.size.width, container_h),
-      );
-      let cur_container: NSRect = msg_send![titlebar_container, frame];
-      if rect_differs(cur_container, new_container) {
-        let _: () = msg_send![titlebar_container, setFrame: new_container];
-      }
-    }
-
-    let new_tb_frame = NSRect::new(
-      NSPoint::new(0.0, 0.0),
-      NSSize::new(win_frame.size.width, container_h),
-    );
-    let cur_tb_frame: NSRect = msg_send![titlebar_view, frame];
-    if rect_differs(cur_tb_frame, new_tb_frame) {
-      let _: () = msg_send![titlebar_view, setFrame: new_tb_frame];
-    }
-
-    let tb_frame: NSRect = msg_send![titlebar_view, frame];
-    let tb_h = if tb_frame.size.height > 0.0 {
-      tb_frame.size.height
-    } else {
-      container_h
-    };
-    let flipped: Bool = msg_send![titlebar_view, isFlipped];
-    let space = 20.0_f64;
-
-    for (idx, btn) in [close, mini, zoom].into_iter().enumerate() {
-      let btn_frame: NSRect = msg_send![btn, frame];
-      let btn_h = if btn_frame.size.height > 0.0 {
-        btn_frame.size.height
-      } else {
-        12.0
-      };
-      let target_x = x + (idx as f64) * space;
-      let target_y = if flipped.as_bool() {
-        (center_y - btn_h * 0.5).max(0.0)
-      } else {
-        (tb_h - center_y - btn_h * 0.5).max(0.0)
-      };
-      if (btn_frame.origin.x - target_x).abs() > 0.25 || (btn_frame.origin.y - target_y).abs() > 0.25
-      {
-        let _: () = msg_send![btn, setFrameOrigin: NSPoint::new(target_x, target_y)];
-      }
-    }
-  }
-
-  unsafe fn register_observer(
-    center: *mut AnyObject,
-    name: &str,
-    target: *mut AnyObject,
-    win_key: usize,
-  ) -> Option<usize> {
-    if target.is_null() {
-      return None;
-    }
-    let ns_name = NSString::from_str(name);
-    let block = block2::RcBlock::new(move |_note: *mut AnyObject| {
-      let coords = states()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&win_key).map(|s| (s.x, s.center_y)));
-      if let Some((tx, ty)) = coords {
-        apply_layout(win_key as *mut AnyObject, tx, ty);
-      }
-    });
-    let token: *mut AnyObject = msg_send![
-      center,
-      addObserverForName: &*ns_name,
-      object: target,
-      queue: std::ptr::null_mut::<AnyObject>(),
-      usingBlock: &*block
-    ];
-    if token.is_null() {
-      None
-    } else {
-      let _: *mut AnyObject = msg_send![token, retain];
-      Some(token as usize)
-    }
-  }
-
-  pub unsafe fn position_and_observe(ns_window: *mut AnyObject, x: f64, center_y: f64) {
-    if ns_window.is_null() {
-      return;
-    }
-    let win_key = ns_window as usize;
-    let should_install = if let Ok(mut map) = states().lock() {
-      let entry = map.entry(win_key).or_insert_with(|| WindowTrafficLightState {
-        x,
-        center_y,
-        installed: false,
-        observers: Vec::new(),
-      });
-      entry.x = x;
-      entry.center_y = center_y;
-      if !entry.installed {
-        entry.installed = true;
-        true
-      } else {
-        false
-      }
-    } else {
-      false
-    };
-
-    if should_install {
-      ensure_runloop_observer();
-      let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-      if !center.is_null() {
-        let mut tokens = Vec::new();
-        let close: *mut AnyObject = msg_send![ns_window, standardWindowButton: 0usize];
-        let mini: *mut AnyObject = msg_send![ns_window, standardWindowButton: 1usize];
-        let zoom: *mut AnyObject = msg_send![ns_window, standardWindowButton: 2usize];
-        let titlebar_view: *mut AnyObject = if !close.is_null() {
-          msg_send![close, superview]
-        } else {
-          std::ptr::null_mut()
-        };
-        let titlebar_container: *mut AnyObject = if !titlebar_view.is_null() {
-          msg_send![titlebar_view, superview]
-        } else {
-          std::ptr::null_mut()
-        };
-
-        for view in [close, mini, zoom, titlebar_view, titlebar_container] {
-          if !view.is_null() {
-            let _: () = msg_send![view, setPostsFrameChangedNotifications: Bool::YES];
-            if let Some(tok) =
-              register_observer(center, "NSViewFrameDidChangeNotification", view, win_key)
-            {
-              tokens.push(tok);
-            }
-          }
-        }
-
-        for notif in [
-          "NSWindowDidResizeNotification",
-          "NSWindowDidEndLiveResizeNotification",
-          "NSWindowDidBecomeKeyNotification",
-          "NSWindowDidResignKeyNotification",
-          "NSWindowDidExitFullScreenNotification",
-          "NSWindowDidDeminiaturizeNotification",
-          "NSWindowDidChangeScreenNotification",
-        ] {
-          if let Some(tok) = register_observer(center, notif, ns_window, win_key) {
-            tokens.push(tok);
-          }
-        }
-
-        let close_name = NSString::from_str("NSWindowWillCloseNotification");
-        let close_block = block2::RcBlock::new(move |_note: *mut AnyObject| {
-          let removed = states().lock().ok().and_then(|mut map| map.remove(&win_key));
-          if let Some(state) = removed {
-            let nc: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
-            for tok in state.observers {
-              let obj = tok as *mut AnyObject;
-              if !nc.is_null() {
-                let _: () = msg_send![nc, removeObserver: obj];
-              }
-              let _: () = msg_send![obj, release];
-            }
-          }
-        });
-        let close_tok: *mut AnyObject = msg_send![
-          center,
-          addObserverForName: &*close_name,
-          object: ns_window,
-          queue: std::ptr::null_mut::<AnyObject>(),
-          usingBlock: &*close_block
-        ];
-        if !close_tok.is_null() {
-          let _: *mut AnyObject = msg_send![close_tok, retain];
-          tokens.push(close_tok as usize);
-        }
-
-        if let Ok(mut map) = states().lock() {
-          if let Some(entry) = map.get_mut(&win_key) {
-            entry.observers = tokens;
-          }
-        }
-      }
-    }
-
-    apply_layout(ns_window, x, center_y);
-  }
-}
-
-#[cfg(target_os = "macos")]
-pub fn position_macos_traffic_lights(window: &tauri::Window, x: f64, center_y: f64) {
-  let win_clone = window.clone();
-  let _ = window.run_on_main_thread(move || unsafe {
-    let Ok(raw_win) = win_clone.ns_window() else {
-      return;
-    };
-    macos_traffic_lights::position_and_observe(raw_win.cast(), x, center_y);
-  });
-}
-
 #[cfg(windows)]
 pub fn raise_windows_webview_to_front(webview: &tauri::Webview) {
   let _ = webview.with_webview(|platform_wv| unsafe {
@@ -3829,7 +3464,7 @@ pub fn focus_main_window(app: &tauri::AppHandle) {
 
 #[cfg(target_os = "macos")]
 fn ensure_cue_callback_scheme_registered(app_data_dir: &Path) -> Result<(), String> {
-  const RELAY_MARKER: &str = "v4";
+  const RELAY_MARKER: &str = "v5";
   let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
   let _ = std::fs::create_dir_all(app_data_dir);
 
@@ -3846,6 +3481,7 @@ fn ensure_cue_callback_scheme_registered(app_data_dir: &Path) -> Result<(), Stri
 
   let relay_dir = app_data_dir.join("cue-relay");
   let _ = std::fs::create_dir_all(&relay_dir);
+  // Keep the registered callback path stable across branding changes.
   let relay_app = relay_dir.join("叠号.app");
   let plist_path = relay_app.join("Contents/Info.plist");
   let marker_path = relay_app.join("Contents/Resources/relay-version");
@@ -3890,8 +3526,8 @@ fn ensure_cue_callback_scheme_registered(app_data_dir: &Path) -> Result<(), Stri
     r#"[{"CFBundleURLName":"Cue Auth Callback","CFBundleURLSchemes":["cuedev"]}]"#;
   let plutil_args: [&[&str]; 5] = [
     &["-replace", "CFBundleIdentifier", "-string", "com.ldjx.accountmanager.cue-relay"],
-    &["-replace", "CFBundleName", "-string", "叠号"],
-    &["-replace", "CFBundleDisplayName", "-string", "叠号"],
+    &["-replace", "CFBundleName", "-string", "叠境 Strata"],
+    &["-replace", "CFBundleDisplayName", "-string", "叠境 Strata"],
     &["-replace", "LSUIElement", "-bool", "true"],
     &["-replace", "CFBundleURLTypes", "-json", url_types_json],
   ];
@@ -4210,9 +3846,9 @@ where
               return;
             }
             #[cfg(target_os = "android")]
-            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>叠号</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666;margin-bottom:20px\">正在自动返回「叠号」…</p><a href=\"hark-desktop://oauth-done\" style=\"display:inline-block;padding:10px 22px;background:#07c160;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">点击返回「叠号」</a><script>try{window.location.replace('hark-desktop://oauth-done');}catch(e){}setTimeout(function(){window.close()},500);</script></body></html>";
+            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>叠境</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666;margin-bottom:20px\">正在自动返回「叠境」…</p><a href=\"hark-desktop://oauth-done\" style=\"display:inline-block;padding:10px 22px;background:#07c160;color:#fff;border-radius:8px;text-decoration:none;font-weight:600\">点击返回「叠境」</a><script>try{window.location.replace('hark-desktop://oauth-done');}catch(e){}setTimeout(function(){window.close()},500);</script></body></html>";
             #[cfg(not(target_os = "android"))]
-            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>叠号</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666\">正在返回「叠号」，您可以关闭此页面。</p><script>setTimeout(function(){window.close()},500)</script></body></html>";
+            let body_html = "<!doctype html><html><head><meta charset=\"utf-8\"><title>叠境</title></head><body style=\"font-family:-apple-system,BlinkMacSystemFont,sans-serif;text-align:center;padding:64px 20px;color:#111\"><h3>Hark 授权已完成</h3><p style=\"color:#666\">正在返回「叠境」，您可以关闭此页面。</p><script>setTimeout(function(){window.close()},500)</script></body></html>";
             let resp = format!(
               "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
               body_html.len(),

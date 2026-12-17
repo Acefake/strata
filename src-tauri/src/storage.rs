@@ -1459,7 +1459,25 @@ impl GroupReplyTask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ToolActivity {
+  // A desktop operation may outlive the text reply. Never restore a live badge from disk.
+  #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+  pub executing: bool,
+  pub id: String,
+  pub name: String,
+  pub status: String,
+  pub parameters: String,
+  pub result: String,
+  pub started_at_ms: u64,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ended_at_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GroupChatMessage {
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub tool_activity: Vec<ToolActivity>,
   pub id: String,
   pub role: String,
   #[serde(default)]
@@ -3081,6 +3099,8 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
             media,
             pending_approval,
             remote_id,
+            tool_activity: msg_obj.get("toolActivity").or_else(|| msg_obj.get("tool_activity"))
+              .and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             note_actions,
             reply_to_id,
             task,

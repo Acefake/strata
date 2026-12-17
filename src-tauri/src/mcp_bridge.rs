@@ -1,3 +1,4 @@
+use crate::session_manager::muse_mcp;
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
 use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, execute_desktop_tool, DesktopToolRisk};
 use crate::session_manager::SessionManager;
@@ -631,6 +632,7 @@ impl McpClientPool {
     }
     let futs = enabled.into_iter().map(|srv| async move {
       let res = self.discover_single_server(&srv).await;
+      crate::runtime_status::record("external", if res.is_ok() { "connected" } else { "connectFailed" });
       (srv, res)
     });
     let results = futures_util::future::join_all(futs).await;
@@ -801,6 +803,7 @@ pub struct LocalMcpServerRuntime {
   server_stop: StdMutex<Option<oneshot::Sender<()>>>,
   server_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
   lifecycle_lock: tokio::sync::Mutex<()>,
+  muse: tokio::sync::OnceCell<Option<Arc<muse_mcp::Service>>>,
 }
 
 impl LocalMcpServerRuntime {
@@ -818,7 +821,12 @@ impl LocalMcpServerRuntime {
       server_stop: StdMutex::new(None),
       server_handle: tokio::sync::Mutex::new(None),
       lifecycle_lock: tokio::sync::Mutex::new(()),
+      muse: tokio::sync::OnceCell::new(),
     })
+  }
+
+  pub(crate) fn muse_requires_manual_approval(&self, id: &str) -> bool {
+    self.muse.get().and_then(Option::as_ref).is_some_and(|service| service.requires_manual_approval(id))
   }
 
   pub fn status(&self) -> LocalMcpStatus {
@@ -848,6 +856,7 @@ impl LocalMcpServerRuntime {
   pub async fn sync_with_config(
     self: &Arc<Self>,
     mgr: Arc<SessionManager>,
+    app: &tauri::AppHandle,
     mut next_cfg: LocalMcpServerConfig,
   ) {
     let _guard = self.lifecycle_lock.lock().await;
@@ -867,13 +876,17 @@ impl LocalMcpServerRuntime {
     if let Ok(mut err_g) = self.last_error.lock() {
       *err_g = None;
     }
-    if !next_cfg.enabled {
+    // Desktop token rotation must not orphan in-flight Muse jobs.
+    let muse = self.muse.get_or_init(|| muse_mcp::Service::load(&mgr, app, &next_cfg.token))
+      .await.clone().filter(|service| !service.authorized(&next_cfg.token));
+    if !next_cfg.enabled && muse.is_none() {
       return;
     }
     let bind_addr = format!("127.0.0.1:{}", next_cfg.port);
     let listener = match TcpListener::bind(&bind_addr).await {
       Ok(l) => l,
       Err(err) => {
+        crate::runtime_status::record("local", "bindFailed");
         if let Ok(mut err_g) = self.last_error.lock() {
           *err_g = Some(format!("绑定本地 MCP 端口 {bind_addr} 失败: {err}"));
         }
@@ -886,8 +899,9 @@ impl LocalMcpServerRuntime {
       *sg = Some(stop_tx);
     }
     self.running.store(true, Ordering::SeqCst);
+    crate::runtime_status::record("local", "started");
     let rt = Arc::clone(self);
-    let expected_token = next_cfg.token.clone();
+    let expected_token = if next_cfg.enabled { next_cfg.token } else { String::new() };
     let handle = tauri::async_runtime::spawn(async move {
       loop {
         tokio::select! {
@@ -897,11 +911,13 @@ impl LocalMcpServerRuntime {
               Ok((stream, _)) => {
                 let mgr_conn = Arc::clone(&mgr);
                 let tok = expected_token.clone();
+                let service = muse.clone();
                 tauri::async_runtime::spawn(async move {
-                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok).await;
+                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service).await;
                 });
               }
               Err(err) => {
+                crate::runtime_status::record("local", "connectFailed");
                 if let Ok(mut err_g) = rt.last_error.lock() {
                   *err_g = Some(format!("MCP 服务接收连接失败: {err}"));
                 }
@@ -912,6 +928,7 @@ impl LocalMcpServerRuntime {
         }
       }
       rt.running.store(false, Ordering::SeqCst);
+      crate::runtime_status::record("local", "stopped");
     });
     *self.server_handle.lock().await = Some(handle);
   }
@@ -1041,6 +1058,7 @@ async fn handle_local_mcp_http(
   mut stream: TcpStream,
   mgr: Arc<SessionManager>,
   expected_token: &str,
+  muse: Option<Arc<muse_mcp::Service>>,
 ) -> Result<(), String> {
   let (req_line, headers, body) = read_http_request(&mut stream).await?;
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
@@ -1049,9 +1067,13 @@ async fn handle_local_mcp_http(
     .or_else(|| auth_header.strip_prefix("bearer "))
     .map(str::trim)
     .unwrap_or("");
-  if expected_token.is_empty() || !constant_time_eq(presented_token, expected_token) {
+  let muse = muse.filter(|service| service.authorized(presented_token));
+  if muse.is_none() && (expected_token.is_empty() || !constant_time_eq(presented_token, expected_token)) {
     let _ = write_http_response(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
     return Ok(());
+  }
+  if muse.is_some() && !req_line.starts_with("POST /mcp ") {
+    return write_http_response(&mut stream, "405 Method Not Allowed", "{}").await.map_err(|e| e.to_string());
   }
   if req_line.starts_with("GET ") {
     let _ = write_http_response(
@@ -1084,6 +1106,11 @@ async fn handle_local_mcp_http(
     return Ok(());
   }
 
+  let source = if muse.is_some() { "muse" } else { "local" };
+  let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
+  if method == "tools/call" {
+    crate::runtime_status::tool(source, tool_name, "running");
+  }
   let reply = match method {
     "initialize" => json!({
       "jsonrpc": "2.0",
@@ -1094,6 +1121,18 @@ async fn handle_local_mcp_http(
         "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
+    "tools/list" if muse.is_some() => json!({
+      "jsonrpc": "2.0", "id": id, "result": { "tools": muse_mcp::tools() }
+    }),
+    "tools/call" if muse.is_some() => {
+      let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+      let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+      let result = match muse.unwrap().call(mgr, name, args).await {
+        Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value}),
+        Err(code) => json!({"content":[{"type":"text","text":code}],"isError":true}),
+      };
+      json!({"jsonrpc":"2.0","id":id,"result":result})
+    }
     "tools/list" => json!({
       "jsonrpc": "2.0",
       "id": id,
@@ -1108,13 +1147,13 @@ async fn handle_local_mcp_http(
           "jsonrpc": "2.0",
           "id": id,
           "result": {
-            "content": [{ "type": "text", "text": "叠号中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
+            "content": [{ "type": "text", "text": "叠境中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
             "isError": true
           }
         })
       } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
         (DesktopToolRisk::ReadOnly, _) => None,
-        (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠号设置中调整权限策略后再调用。"),
+        (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠境设置中调整权限策略后再调用。"),
         (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
         _ => None,
       } {
@@ -1161,6 +1200,12 @@ async fn handle_local_mcp_http(
     }),
   };
 
+  if method == "tools/call" {
+    let failed = reply.get("error").is_some() || reply["result"]["isError"] == true;
+    crate::runtime_status::tool(source, tool_name, if failed { "failed" } else { "done" });
+  } else if method == "initialize" {
+    crate::runtime_status::record(source, "connected");
+  }
   let _ = write_http_response(&mut stream, "200 OK", &reply.to_string()).await;
   Ok(())
 }

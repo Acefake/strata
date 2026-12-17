@@ -1110,7 +1110,7 @@ impl SessionManager {
       .map_err(|err| err.to_string())?
       .map_err(|err| format!("保存文件失败: {err}"))?;
       let name = destination.file_name().unwrap_or_default().to_string_lossy();
-      Ok(format!("叠号/Downloads/{name}"))
+      Ok(format!("叠境 Strata/Downloads/{name}"))
     }
   }
 
@@ -1376,6 +1376,7 @@ impl SessionManager {
                   media: Vec::new(),
                   pending_approval: None,
                   remote_id: Some(rid),
+                  tool_activity: Vec::new(),
                   note_actions: Vec::new(),
                   reply_to_id: None,
                   task: None,
@@ -1689,6 +1690,7 @@ impl SessionManager {
                   media: Vec::new(),
                   pending_approval: None,
                   remote_id: Some(rid),
+                  tool_activity: Vec::new(),
                   note_actions: Vec::new(),
                   reply_to_id: Some(initial_msg_id.clone()),
                   task: None,
@@ -2033,6 +2035,7 @@ impl SessionManager {
                           media: cached_media,
                           pending_approval: None,
                           remote_id: Some(m.id.clone()),
+                          tool_activity: Vec::new(),
                           note_actions: Vec::new(),
                           reply_to_id: None,
                           task: None,

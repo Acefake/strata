@@ -461,7 +461,7 @@ impl SessionManager {
       proxy_url.as_ref(),
       &cookie_header,
       bound_thread_url.as_deref(),
-      &self.auto_approve,
+      self.protocol_approval_flag(&member_key),
       true,
       initial_outcome,
       Some(prog_tx),
@@ -917,6 +917,27 @@ impl SessionManager {
 
   #[allow(clippy::too_many_arguments)]
   pub(super) async fn run_group_member_turn_inner(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    group_id: &str,
+    member_key: &AccountKey,
+    msg_id: &str,
+    user_msg_id: &str,
+    raw_user_content: &str,
+    stage_instruction: Option<&str>,
+    fallback_stage_instruction: Option<&str>,
+    attachment: Option<&GroupAttachment>,
+    hop_depth: u8,
+    allow_read_followup: bool,
+  ) -> Option<String> {
+    self.trace_turn(app, Some(group_id.to_owned()), msg_id.to_owned(), self.run_traced_member_turn(
+      app, group_id, member_key, msg_id, user_msg_id, raw_user_content, stage_instruction,
+      fallback_stage_instruction, attachment, hop_depth, allow_read_followup,
+    )).await
+  }
+
+  #[allow(clippy::too_many_arguments)]
+  async fn run_traced_member_turn(
     self: &Arc<Self>,
     app: &AppHandle,
     group_id: &str,
@@ -3345,6 +3366,7 @@ impl SessionManager {
             media: Vec::new(),
             pending_approval: None,
             remote_id: None,
+            tool_activity: Vec::new(),
             note_actions: Vec::new(),
             reply_to_id: None,
             task: Some(Box::new(next_task)),
@@ -3615,6 +3637,7 @@ impl SessionManager {
             media: Vec::new(),
             pending_approval: None,
             remote_id: None,
+            tool_activity: Vec::new(),
             note_actions: Vec::new(),
             reply_to_id: None,
             task: Some(Box::new(reply_task)),
@@ -3696,6 +3719,7 @@ impl SessionManager {
           media: Vec::new(),
           pending_approval: None,
           remote_id: None,
+          tool_activity: Vec::new(),
           note_actions: Vec::new(),
           reply_to_id: None,
           task: Some(Box::new(task)),

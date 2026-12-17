@@ -21,7 +21,33 @@ permissions:
   contents: read
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify release version and tag
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, tomllib
+          def load(path):
+              with pathlib.Path(path).open("rb") as stream:
+                  return tomllib.load(stream) if path.endswith((".toml", ".lock")) else json.load(stream)
+          version = load("package.json")["version"]
+          npm = load("package-lock.json")
+          crate = load("src-tauri/Cargo.toml")["package"]
+          locked = next(p for p in load("src-tauri/Cargo.lock")["package"] if p["name"] == crate["name"])
+          versions = {version, npm["version"], npm["packages"][""]["version"], crate["version"],
+                      locked["version"], load("src-tauri/tauri.conf.json")["version"]}
+          if len(versions) != 1 or not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              raise SystemExit(f"Inconsistent application versions: {versions}")
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit(f"Expected release tag v{version}")
+          PY
+
   desktop:
+    needs: version
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 70
@@ -135,7 +161,7 @@ jobs:
           dmg_out="$dmg_dir/account-manager-macos-universal.dmg"
           ok=0
           for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "叠号" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"; then
+            if hdiutil create -volname "叠境 Strata" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out"; then
               ok=1
               break
             fi
@@ -153,6 +179,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: version
     name: Android
     runs-on: ubuntu-24.04
     timeout-minutes: 70
@@ -320,6 +347,7 @@ jobs:
           if-no-files-found: error
 
   ios:
+    needs: version
     name: iOS (Unsigned IPA)
     runs-on: macos-15
     timeout-minutes: 60
@@ -553,7 +581,7 @@ jobs:
           )
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" "${files[@]}" --clobber
-            gh release edit "$RELEASE_TAG" --title "叠号 $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
+            gh release edit "$RELEASE_TAG" --title "叠境 Strata $RELEASE_TAG" --notes-file "$pub_dir/release-notes.txt"
           else
             extra_args=()
             if [ "${{ github.ref_type }}" != "tag" ]; then
@@ -561,6 +589,6 @@ jobs:
             fi
             gh release create "$RELEASE_TAG" "${files[@]}" \
               "${extra_args[@]}" \
-              --title "叠号 $RELEASE_TAG" \
+              --title "叠境 Strata $RELEASE_TAG" \
               --notes-file "$pub_dir/release-notes.txt"
           fi

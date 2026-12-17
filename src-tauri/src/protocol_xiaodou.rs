@@ -1276,6 +1276,7 @@ pub async fn send_and_stream_reply(
       return;
     }
     let data = data_lines.join("\n");
+    crate::session_manager::tool_activity::xiaodou(ev, &data);
     let changed = acc.push_event(ev, &data);
     if changed {
       if let Some(sender) = tx {

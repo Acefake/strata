@@ -7,44 +7,11 @@ use tauri::Emitter;
 use url::Url;
 
 const LATEST_MANIFEST_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases/latest/download/latest.json";
+  "https://github.com/Acefake/Strata/releases/latest/download/latest.json";
 const GITHUB_LATEST_API_URL: &str =
-  "https://api.github.com/repos/ldjx7/multi-agent-account-manager/releases/latest";
+  "https://api.github.com/repos/Acefake/Strata/releases/latest";
 const RELEASES_PAGE_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/releases";
-const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
-  Some(v) => v,
-  None => "",
-};
-
-fn is_allowed_http_loopback(url: &Url) -> bool {
-  url.scheme() == "http"
-    && url
-      .host_str()
-      .is_some_and(|h| h.eq_ignore_ascii_case("127.0.0.1") || h.eq_ignore_ascii_case("localhost"))
-}
-
-fn server_releases_url() -> Option<String> {
-  let clean = RAW_SERVER_URL.trim().trim_end_matches('/');
-  let parsed = Url::parse(clean).ok()?;
-  if parsed.scheme() == "https" || is_allowed_http_loopback(&parsed) {
-    Some(format!("{clean}/v1/releases/latest"))
-  } else {
-    None
-  }
-}
-
-fn is_allowed_server_host(host: &str) -> bool {
-  let clean = RAW_SERVER_URL.trim();
-  if clean.is_empty() {
-    return false;
-  }
-  Url::parse(clean)
-    .ok()
-    .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(host)))
-    .unwrap_or(false)
-}
-
+  "https://github.com/Acefake/Strata/releases";
 static UPDATE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
 struct UpdateLockGuard;
@@ -192,22 +159,10 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
   c.is_prerelease && !l.is_prerelease
 }
 
-fn is_allowed_github_host(host: &str) -> bool {
-  let lower = host.to_ascii_lowercase();
-  lower == "github.com"
-    || lower.ends_with(".github.com")
-    || lower == "githubusercontent.com"
-    || lower.ends_with(".githubusercontent.com")
-}
-
 fn validate_download_url(raw: &str) -> Result<Url, String> {
   let parsed = Url::parse(raw.trim()).map_err(|_| "无效的更新包下载地址".to_string())?;
-  if parsed.scheme() != "https" && !is_allowed_http_loopback(&parsed) {
-    return Err("仅允许通过 HTTPS 下载更新包".to_string());
-  }
-  let host = parsed.host_str().ok_or_else(|| "更新地址缺少主机名".to_string())?;
-  if !is_allowed_github_host(host) && !is_allowed_server_host(host) {
-    return Err(format!("不支持的更新源主机: {host}"));
+  if !parsed.as_str().starts_with(&format!("{RELEASES_PAGE_URL}/download/")) {
+    return Err("更新包必须来自 Acefake/Strata 的 GitHub Releases".to_string());
   }
   Ok(parsed)
 }
@@ -389,22 +344,6 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
   let current_version = app.package_info().version.to_string();
   let platform_key = crate::platform::current_platform_name();
   let user_agent = format!("multi-agent-account-manager/{current_version}");
-
-  if let Some(srv_url) = server_releases_url() {
-    if let Ok((200..=299, body)) =
-      fetch_text_with_status(app, &srv_url, &user_agent, Some("application/json")).await
-    {
-      if let Ok(val) = serde_json::from_str::<serde_json::Value>(&body) {
-        let manifest_val = val.get("manifest").cloned().unwrap_or(val);
-        if let Ok(manifest) = serde_json::from_value::<LatestManifest>(manifest_val) {
-          if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest)
-          {
-            return Ok(res);
-          }
-        }
-      }
-    }
-  }
 
   if let Ok((200..=299, body)) =
     fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
@@ -601,6 +540,7 @@ async fn download_to_updates_cache(
     format!("保存更新包失败: {e}")
   })?;
 
+  #[cfg(not(windows))]
   if let Ok(entries) = std::fs::read_dir(&updates_dir) {
     for entry in entries.flatten() {
       let p = entry.path();
@@ -882,6 +822,86 @@ async fn install_windows_update(
   })
 }
 
+#[cfg(any(windows, test))]
+fn windows_asset(req: &InstallUpdateRequest, latest: &UpdateCheckResult) -> Result<String, String> {
+  if !latest.has_update || latest.latest_version != req.version
+    || latest.download_url.as_deref() != Some(req.download_url.as_str())
+    || !req.download_url.ends_with("-setup.exe")
+  {
+    return Err("发布版本已变化，请重新检查更新".to_string());
+  }
+  let digest = extract_sha256_digest(latest.sha256.as_deref())
+    .ok_or("更新包缺少 SHA-256 校验值")?;
+  if extract_sha256_digest(req.sha256.as_deref()).as_ref() != Some(&digest) {
+    return Err("更新包校验值已变化，请重新检查更新".to_string());
+  }
+  Ok(digest)
+}
+
+#[cfg(test)]
+mod release_tests {
+  use super::*;
+
+  #[test]
+  fn only_accept_our_release_assets() {
+    assert!(validate_download_url("https://github.com/Acefake/Strata/releases/download/v1.0.1/app.exe").is_ok());
+    for url in [
+      "https://github.com/other/Strata/releases/download/v1.0.1/app.exe",
+      "http://github.com/Acefake/Strata/releases/download/v1.0.1/app.exe",
+      "https://github.com/Acefake/Strata/releases/download/../../other/app.exe",
+    ] {
+      assert!(validate_download_url(url).is_err());
+    }
+  }
+
+  #[test]
+  fn windows_requires_matching_version_asset_and_digest() {
+    let req = InstallUpdateRequest {
+      version: "1.0.1".into(),
+      download_url: format!("{RELEASES_PAGE_URL}/download/v1.0.1/strata-setup.exe"),
+      sha256: Some("a".repeat(64)), filename: None,
+    };
+    let mut latest = UpdateCheckResult {
+      current_version: "1.0.0".into(), latest_version: req.version.clone(),
+      has_update: true, release_notes: String::new(), pub_date: None,
+      download_url: Some(req.download_url.clone()), sha256: req.sha256.clone(),
+      filename: None, size: None, release_page_url: RELEASES_PAGE_URL.into(),
+    };
+    assert!(windows_asset(&req, &latest).is_ok());
+    latest.latest_version = "1.0.2".into();
+    assert!(windows_asset(&req, &latest).is_err());
+    latest.latest_version = req.version.clone();
+    latest.sha256 = Some("b".repeat(64));
+    assert!(windows_asset(&req, &latest).is_err());
+    latest.sha256 = None;
+    assert!(windows_asset(&req, &latest).is_err());
+  }
+}
+
+#[cfg(windows)]
+async fn cache_windows_update(app: &AppHandle, req: &InstallUpdateRequest) -> Result<(std::path::PathBuf, u64), String> {
+  let url = validate_download_url(&req.download_url)?;
+  let latest = check_for_updates(app).await?;
+  let digest = windows_asset(req, &latest)?;
+  let agent = format!("Strata/{}", latest.current_version);
+  download_to_updates_cache(app, url.as_str(), Some(&digest), "account-manager-windows-x64-setup.exe", &agent).await
+}
+
+#[cfg(windows)]
+pub async fn prefetch_update(app: &AppHandle, req: InstallUpdateRequest) -> Result<(), String> {
+  let _guard = UpdateLockGuard::try_acquire()?;
+  cache_windows_update(app, &req).await?;
+  Ok(())
+}
+
+#[cfg(windows)]
+pub async fn download_and_install_update(app: &AppHandle, req: InstallUpdateRequest) -> Result<InstallUpdateOutcome, String> {
+  let _guard = UpdateLockGuard::try_acquire()?;
+  let (path, downloaded) = cache_windows_update(app, &req).await?;
+  install_windows_update(app, &path, downloaded).await
+}
+
+#[cfg(not(windows))]
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
@@ -941,17 +961,6 @@ pub async fn download_and_install_update(
     #[cfg(target_os = "macos")]
     {
       match install_macos_update(app, &dest_path, downloaded).await {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-          emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
-          Err(err)
-        }
-      }
-    }
-
-    #[cfg(windows)]
-    {
-      match install_windows_update(app, &dest_path, downloaded).await {
         Ok(outcome) => Ok(outcome),
         Err(err) => {
           emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
@@ -1032,7 +1041,7 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「叠号」AI交流群".to_string(),
+    title: "加入「叠境」AI交流群".to_string(),
     subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,

@@ -40,6 +40,8 @@ ${StrLoc}
 
 !define MANUFACTURER "{{manufacturer}}"
 !define PRODUCTNAME "{{product_name}}"
+; Keep the existing installation and uninstall identity when upgrading.
+!define REGISTRYPRODUCT "叠号"
 !define INSTALLDIRNAME "Diehao"
 !define VERSION "{{version}}"
 !define VERSIONWITHBUILD "{{version_with_build}}"
@@ -65,9 +67,9 @@ ${StrLoc}
 !define WEBVIEW2BOOTSTRAPPERPATH "{{webview2_bootstrapper_path}}"
 !define WEBVIEW2INSTALLERPATH "{{webview2_installer_path}}"
 !define MINIMUMWEBVIEW2VERSION "{{minimum_webview2_version}}"
-!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
+!define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${REGISTRYPRODUCT}"
 !define MANUKEY "Software\${MANUFACTURER}"
-!define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
+!define MANUPRODUCTKEY "${MANUKEY}\${REGISTRYPRODUCT}"
 !define UNINSTALLERSIGNCOMMAND "{{uninstaller_sign_cmd}}"
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
@@ -688,6 +690,19 @@ Section WebView2
   ${EndIf}
 SectionEnd
 
+; Preserve the user's shortcut choices, including during passive updates.
+!macro MigrateBrandShortcut DIR
+  ${If} $OldMainBinaryName != ""
+  ${AndIf} ${FileExists} "${DIR}\${REGISTRYPRODUCT}.lnk"
+  ${AndIfNot} ${FileExists} "${DIR}\${PRODUCTNAME}.lnk"
+    !insertmacro IsShortcutTarget "${DIR}\${REGISTRYPRODUCT}.lnk" "$INSTDIR\$OldMainBinaryName"
+    Pop $0
+    ${If} $0 = 1
+      Rename "${DIR}\${REGISTRYPRODUCT}.lnk" "${DIR}\${PRODUCTNAME}.lnk"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -773,6 +788,12 @@ Section Install
     WriteRegStr SHCTX "${UNINSTKEY}" "URLUpdateInfo" "${HOMEPAGE}"
     WriteRegStr SHCTX "${UNINSTKEY}" "HelpLink" "${HOMEPAGE}"
   !endif
+
+  !insertmacro MigrateBrandShortcut "$SMPROGRAMS"
+  !if "${STARTMENUFOLDER}" != ""
+    !insertmacro MigrateBrandShortcut "$SMPROGRAMS\$AppStartMenuFolder"
+  !endif
+  !insertmacro MigrateBrandShortcut "$DESKTOP"
 
   ; Create start menu shortcut
   !insertmacro MUI_STARTMENU_WRITE_BEGIN Application

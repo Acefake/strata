@@ -1,0 +1,677 @@
+/* Native controls share these rules across React, mobile and the existing form templates. */
+#app {
+  --control-h: 34px;
+  --control-small: 28px;
+  --control-gap: 8px;
+  --control-font: 13px;
+  --control-fill: color-mix(in srgb, var(--ink) 5%, var(--canvas));
+  --choice-track: #eef0f3;
+  --choice-face: #fff;
+  --choice-text: #1c2026;
+  --choice-edge: #d9dce1;
+  --chrome: #f4f5f6;
+}
+[data-theme="dark"] #app {
+  --chrome: #151719;
+  --choice-track: #24262b;
+  --choice-face: #42454c;
+  --choice-text: #fff;
+  --choice-edge: #5b5e66;
+}
+[data-density="compact"] #app { --control-h: 30px; --control-small: 26px; }
+#app .wx-mobile { --control-h: 40px; --control-small: 34px; --control-font: 14px; }
+#app .wx-desktop :is(.glass-topbar,.wx-left-rail) { background: var(--chrome); border: 0; }
+#app .wx-desktop .wx-workspace-body { background: var(--canvas); }
+#app :is(button, input, select, textarea) { font-family: inherit; letter-spacing: normal; }
+#app button:disabled { cursor: not-allowed; }
+#app :is(.btn,.wx-btn,.wx-pill-btn,.mini-btn,.wx-tool-chip,.wx-toolbar-chip,.wx-drawer-btn,
+  .wx-limit-switch-btn,.preset-chip,.skill-preset-chip,.notify-preset-btn,.inline-relogin-btn,
+  .workflow-mode-btn,.workflow-hop-btn,.group-target-chip,.wx-chat-filter-pill):not(.group-send-btn,.direct-attach-btn,.icon-only) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  height: auto;
+  padding: 5px 12px;
+  border-radius: var(--control-r);
+  font-size: var(--control-font);
+  font-weight: 500;
+  line-height: 1.4;
+  box-shadow: none;
+  text-align: center;
+}
+#app :is(.btn,.wx-btn,.wx-pill-btn,.mini-btn,.wx-tool-chip,.wx-drawer-btn,.preset-chip,.skill-preset-chip,
+  .notify-preset-btn):not(.primary,.active,.danger,.danger-outline,.danger-btn,.danger-text,.warn-btn,.warn-text,.has-alert,.direct-attach-btn,.primary-text) {
+  color: var(--ink);
+  background: var(--control-fill);
+  border: 1px solid transparent;
+}
+#app :is(.btn.mini-test-btn,.mini-btn,.wx-tool-chip,.wx-toolbar-chip,.wx-drawer-btn,.preset-chip,
+  .skill-preset-chip,.notify-preset-btn,.workflow-mode-btn,.workflow-hop-btn,.group-target-chip,.wx-chat-filter-pill):not(.icon-only) {
+  min-height: var(--control-small);
+  padding: 3px 8px;
+  font-size: var(--control-font);
+  border-radius: var(--control-r);
+}
+#app :is(.btn,.wx-pill-btn,.mini-btn,.wx-tool-chip,.wx-drawer-btn,.preset-chip,.skill-preset-chip):not(.primary,.danger,.danger-outline,.active):enabled:hover {
+  background: var(--picked);
+}
+#app :is(.wx-hdr-btn.icon-only,.wx-plus-btn,.action-icon-btn,.wx-drawer-corner-btn,.wx-group-add-btn,.ghost-icon-btn):not(.mobile-sort-btn,.has-label) {
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0;
+  border-radius: var(--control-r);
+  box-shadow: none;
+}
+
+#app { --field-line: color-mix(in srgb, var(--ink) 21%, transparent); }
+#app :is(.wx-search-box,.wx-mob-search-bar,.chat-search-input,.modal-input,.modal-textarea,.group-relay-tpl-select,.wx-task-status-select,.cmd-palette-input,
+  .group-hops-input,.workflow-commander-select,.webdav-interval-select,.setting-select,.modal-card select) {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: var(--control-h);
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-r);
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+  padding: 6px 10px;
+  line-height: 1.45;
+  font-size: var(--control-font);
+}
+#app :is(.wx-search-box,.wx-mob-search-bar) { gap: var(--control-gap); color: var(--secondary); }
+#app :is(input:not([type]),input[type="text"],input[type="search"],input[type="password"],
+  input[type="email"],input[type="url"],input[type="number"],input[type="tel"],textarea,select):not(
+  .wx-search-input,.mobile-search-input,.group-chat-input,:where(#settings-search),.appearance-custom-color-input) {
+  background-color: transparent;
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-r);
+  box-shadow: none;
+}
+#app :is(.wx-search-box,.wx-mob-search-bar,.settings-search,.wx-group-composer .group-input-row) {
+  background-color: transparent;
+  border: 1px solid var(--field-line);
+}
+#app .modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+#app .modal-field > :is(span,label) { line-height: 1.45; }
+#app .modal-card :is(.modal-desc,.modal-title,.sync-section-title) + :is(.modal-input,.modal-textarea,.sync-inline-row) {
+  margin-top: 4px;
+}
+#app .wx-search-box > svg { flex: none; }
+#app :is(.wx-search-input,.mobile-search-input) {
+  background: transparent;
+  color: var(--ink);
+  border: none;
+  padding: 0;
+  font-size: var(--control-font);
+  box-shadow: none;
+}
+#app .wx-search-box .wx-search-input:focus-visible { outline: none; }
+#app .wx-search-clear { display: inline-flex; align-items: center; justify-content: center; padding: 0; }
+#app .wx-search-clear svg { width: 15px; height: 15px; }
+#app :is(.wx-search-box,.wx-mob-search-bar,.chat-search-input,.modal-input,.modal-textarea,.modal-card select,.settings-search,.cmd-palette-input,.group-input-row):focus-within {
+  border-color: var(--primary);
+  background-color: transparent;
+  outline: 2px solid color-mix(in srgb, var(--primary) 12%, transparent);
+}
+#app :is(.wx-mode-seg,.glass-seg-pill,.appearance-seg,.workflow-mode-group,.workflow-hops-group,.dash-filter-group) {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 0;
+  border-radius: var(--control-r);
+  background: var(--choice-track);
+  box-shadow: none;
+}
+#app :is(.wx-mode-opt,.glass-seg-btn,.appearance-seg-btn,.workflow-mode-btn,.workflow-hop-btn,.dash-filter-group .wx-tool-chip) {
+  min-height: var(--control-small);
+  height: auto;
+  padding: 3px 9px;
+  border: none;
+  border-radius: var(--control-r);
+  background: transparent;
+  font-size: var(--control-font);
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--secondary);
+  white-space: nowrap;
+  box-shadow: none;
+}
+#app :is(.wx-mode-opt,.glass-seg-btn,.appearance-seg-btn,.workflow-mode-btn,.workflow-hop-btn):not(.active):hover { background: var(--hover); }
+#app :is(.wx-stage-mode-pill,.wx-stage-quota-pill,.wx-stage-route-pill,.group-status-pill,.cue-proto-pill,
+  .ext-remote-pill,.ext-local-pill,.shortcut-status-pill,.group-summary-pill,.group-count-pill,.group-stage-pill,
+  .cu-perm-pill,.group-round-chip,.pool-acc-tag,.ui-pill,.ext-cap-badge,.update-version-pill,.cue-sub-pill,
+  .cue-agent-pill,.dash-cookie-pill,.dash-status-pill,.group-auto-pill,.note-tag-pill,.lightweight-pill,
+  .proxy-pill,.quota-extra-pill,.shortcut-pill,.thread-bound-pill,.wx-deliv-pill,.wx-pill) {
+  border-radius: var(--control-r);
+  padding: 3px 7px;
+  font-size: var(--control-font);
+  line-height: 1.4;
+  font-weight: 500;
+  box-shadow: none;
+}
+#app :is(.wx-stage-mode-pill,.wx-stage-quota-pill,.wx-stage-route-pill,.ui-pill):not(.critical,.low,.warn,.limited,.danger) {
+  background: var(--control-fill);
+  color: var(--secondary);
+  border: none;
+}
+#app :is(.settings-tabs,.knowledge-tabs,.pool-source-tabs,.pool-tabs-row) {
+  display: flex;
+  flex-wrap: wrap;
+}
+/* Only variable-length lists wrap. Fixed choices share the full track equally. */
+#app :is(.sync-tabs,.settings-tabs,.knowledge-tabs,.account-auth-tabs,.pool-source-tabs,
+  .xiaodou-login-tabs,.self-hosted-mode-tabs,.cloud-provider-tabs,.pool-tabs-row) {
+  align-items: stretch;
+  gap: 3px;
+  background: var(--choice-track);
+  border: 0;
+  border-radius: var(--control-r);
+  padding: 3px;
+  margin: 0 0 10px;
+  box-shadow: none;
+}
+#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+  .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn) {
+  flex: 0 1 auto;
+  min-height: var(--control-small);
+  padding: 3px 8px;
+  background: transparent;
+  border: none;
+  border-radius: var(--control-r);
+  box-shadow: none;
+  color: var(--secondary);
+  font-size: var(--control-font);
+  font-weight: 500;
+  text-align: center;
+}
+#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+  .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn):not(.active):enabled:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+
+#app .knowledge-tabs { container-type: inline-size; }
+#app .knowledge-tabs .knowledge-tab {
+  flex: 1 1 0;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 660px) {
+  #app .knowledge-tabs:has(> :nth-child(6)) .knowledge-tab { flex-basis: 30%; }
+}
+@container (max-width: 440px) {
+  #app .knowledge-tabs:not(:has(> :nth-child(5))) .knowledge-tab { flex-basis: 45%; }
+}
+@container (max-width: 350px) {
+  #app .knowledge-tabs:has(> :nth-child(6)) .knowledge-tab { flex-basis: 45%; }
+}
+#app .pool-source-header .pool-source-tabs { flex: 1 1 210px; min-width: 0; margin: 0; }
+#app .pool-tabs-row { background: transparent; padding: 0; }
+#app .pool-tabs-row .pool-tab-btn { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+#app .settings-shell .setting-field .preset-chips > .preset-chip:not(:hover,:focus-visible,.active) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--secondary);
+}
+#app .settings-shell .appearance-seg { max-width: 100%; }
+#app .account-form > .settings-tabs,
+#app .pool-source-header .pool-source-tabs,
+#app .settings-shell .appearance-seg {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+}
+#app :is(.sync-tabs,.xiaodou-login-tabs,.account-auth-tabs,.self-hosted-mode-tabs,.cloud-provider-tabs,
+  .pool-source-tabs,.settings-shell .appearance-seg,.account-form > .settings-tabs) > button {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#app .account-form { gap: 7px; }
+#app .account-form .modal-desc + :is(.modal-input,.modal-textarea) { margin-top: 0; }
+#app .account-form :is(.account-label, label.modal-desc) {
+  font-size: var(--control-font);
+  font-weight: 500;
+  color: var(--ink);
+  margin: 7px 0 0;
+}
+#app .account-form .modal-check-row { margin: 0; }
+#app .account-help { color: var(--secondary); font-size: 12px; line-height: 1.6; }
+#app .account-help summary { cursor: pointer; width: fit-content; }
+#app .account-help summary:hover { color: var(--ink); }
+#app .account-help .modal-hint { overflow-wrap: anywhere; }
+#app .account-help .preset-chips { margin-block: 6px; }
+#app .account-form .cookie-import-section { gap: 6px; margin: 0; }
+#app .account-form .modal-footer { padding-top: 8px; }
+
+#app .right-placeholder:has(> .account-login) {
+  overflow-y: auto;
+  justify-content: safe center;
+  padding: clamp(16px, 4vw, 36px);
+}
+#app .right-placeholder > .account-login { flex: none; height: auto; }
+#app .account-login > .progress-track { width: 100%; }
+#app .account-login :is(.cue-meta-rows,.update-error-box) { overflow-wrap: anywhere; }
+#app .account-login .cue-token-head { gap: 8px; flex-wrap: wrap; }
+#app .account-login .cue-stage-actions > button { white-space: normal; overflow-wrap: anywhere; }
+#app .account-login {
+  width: min(100%, 400px);
+  align-items: stretch;
+  text-align: left;
+  gap: 18px;
+}
+#app .account-login .cue-stage-heading { justify-content: flex-start; gap: 10px; }
+#app .account-login .stage-logo-tile img { max-width: 100%; max-height: 100%; }
+#app .account-login :is(.cue-stage-avatar-img,.stage-logo-tile) {
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  border-radius: var(--control-r);
+}
+#app .account-login .placeholder-title { font-size: 18px; font-weight: 600; }
+#app .login-alias { font-size: var(--control-font); color: var(--secondary); overflow-wrap: anywhere; }
+#app .account-login .xiaodou-login-tabs { margin: 0; }
+#app .account-login .xiaodou-login-tab { min-height: 30px; }
+#app .account-login :is(.cue-stage-desc,.placeholder-desc) { color: var(--secondary); font-size: var(--control-font); line-height: 1.6; }
+#app .account-login .cue-meta-rows:not(:has(> *)) { display: none; }
+#app .account-login .cue-stage-actions { align-items: center; margin: 0; gap: 10px; }
+#app .account-login .cue-stage-actions .primary { width: 100%; min-height: 36px; }
+#app .account-login .mini-link-btn { color: var(--secondary); font-size: var(--control-font); }
+#app .account-login .mini-link-btn:enabled:hover { color: var(--ink); text-decoration: underline; }
+#app .account-login .mini-link-btn.danger:enabled:hover { color: var(--danger); }
+#app .login-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  border-top: 1px solid var(--rule);
+  padding-top: 12px;
+}
+#app .login-footer .danger { margin-inline-start: auto; }
+
+/* Use section headings and spacing to group related fields. */
+#app :is(.sync-section,.sync-account-picker,.sync-collapse-box,.cloud-cfg-box,.webdav-auto-box,
+  .self-hosted-auth-card,.sync-account-picker-list,.pool-source-box,.pool-account-list,.pool-test-list,
+  .relay-proxy-card,.appearance-section,.bridge-settings-card,.cu-settings-box,.mcp-section-box,
+  .account-panel-section,.notify-sound-panel,.wx-drawer-card,.wx-drawer-context-box,.note-preview-box,
+  .skill-card,.skill-editor-box,.ext-agent-card,.group-picker-section,.cookie-import-section,
+  .cue-subroles-box,.wx-pool-card,.dash-kpi-card) {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: 0;
+  padding-inline: 0;
+}
+#app .workspace-dialog .sync-modal-card { padding: 8px 18px 20px; gap: 10px; }
+#app .sync-modal-card > * { flex-shrink: 0; }
+#app .sync-modal-card :is(.sync-account-picker,.sync-section) { margin: 0; padding-block: 0; gap: 10px; }
+#app .sync-modal-card .sync-section { margin-top: 12px; }
+#app .sync-section-title { font-size: 15px; line-height: 1.5; font-weight: 600; color: var(--ink); }
+#app .sync-inline-row { gap: var(--control-gap); align-items: center; }
+#app .sync-inline-row .modal-input { flex: 1 1 150px; }
+@media (max-width: 540px) {
+  #app .sync-inline-row { flex-wrap: wrap; }
+}
+
+/* Text actions, including the legacy form and toolbar variants. */
+#app button:is(.btn,.wx-btn,.wx-pill-btn,.mini-btn,.mini-link-btn,.wx-hdr-btn,.wx-tool-chip,
+  .wx-toolbar-chip,.wx-drawer-btn,.wx-limit-switch-btn,.preset-chip,.skill-preset-chip,
+  .notify-preset-btn,.inline-relogin-btn,.workflow-mode-btn,.workflow-hop-btn,.group-target-chip,
+  .wx-chat-filter-pill,.wx-mode-opt,.glass-seg-btn,.appearance-seg-btn,.sync-tab-btn,.settings-tab-btn,
+  .knowledge-tab,.account-auth-tab,.pool-source-tab,.xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn,
+  .lg-topbar-chip,.download-toast-action,.desktop-control-stop-btn,.md-copy-code-btn,.wx-deliv-pill,
+  .cue-agent-pill-btn,.group-task-summary-act,.group-task-summary-manage,.inline-rename-link) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  font-size: var(--control-font);
+  font-weight: 500;
+  line-height: 1.4;
+  gap: 6px;
+}
+#app button:is(.wx-mode-opt,.appearance-seg-btn,.workflow-mode-btn,.workflow-hop-btn,.glass-seg-btn).active {
+  opacity: 1;
+  cursor: default;
+}
+#app :is(.btn,.mini-btn,.wx-pill-btn,.wx-hdr-btn,.wx-tool-chip,.wx-toolbar-chip) > svg {
+  display: block;
+  margin: 0;
+  flex-shrink: 0;
+}
+#app .wx-desktop :is(.wx-middle-col > .wx-search-bar,.wx-split-social-list-col > .wx-search-bar,
+  .wx-stage-header,.wx-group-header,.cue-direct-header) {
+  box-sizing: border-box;
+  min-height: 54px;
+  flex-basis: 54px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--rule);
+}
+#app .wx-desktop :is(.wx-middle-col,.wx-split-social-list-col) {
+  border-right: 1px solid color-mix(in srgb,var(--ink) 14%,var(--canvas));
+}
+#app .wx-desktop .wx-detail-drawer { border-left: 1px solid var(--rule); }
+#app .wx-desktop .wx-webview-mount-hole { border-right: 1px solid var(--rule); }
+#app .wx-webview-mount-hole + .wx-detail-drawer { border-left: 0; }
+#app .wx-left-rail :is(.workspace-nav,.wx-rail-footer) { position: relative; }
+#app .wx-left-rail .workspace-nav { padding-bottom: 0; }
+#app .workspace-nav #rail-brain-btn { position: relative; }
+
+/* WorkspaceDialog lifts the title out of the card into its shared caption. */
+#app .workspace-dialog:has(.brain-modal-card) .dialog-caption {
+  height: 58px;
+  padding-left: 20px;
+}
+#app .workspace-dialog:has(.brain-modal-card) .dialog-caption h2 {
+  background: url("/logos/brain.svg") no-repeat left center / 34px 34px;
+  padding-left: 44px;
+  line-height: 38px;
+  font-size: 17px;
+}
+#app .wx-desktop .workspace-dialog .brain-modal-card {
+  width: min(660px, calc(100vw - 48px));
+  max-height: calc(100dvh - 108px);
+  padding: 0 22px 16px;
+  gap: 12px;
+  overflow: hidden;
+}
+#app .brain-modal-card > .modal-desc { margin: 0; color: var(--secondary); }
+#app .brain-modal-card .settings-tabs {
+  flex: none;
+  align-self: flex-start;
+  max-width: 100%;
+  margin: 0;
+}
+#app .brain-modal-card .settings-tab-btn { flex: none; }
+#app .brain-modal-card .settings-tab-btn.active { color: var(--primary); font-weight: 600; }
+#app .brain-modal-card .settings-tab-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding-block: 4px;
+  gap: 12px;
+}
+#app .brain-modal-card :is(.brain-accounts h3,.brain-api-heading) {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  font-weight: 600;
+  color: var(--ink);
+}
+#app .brain-accounts .setting-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#app .brain-accounts h3 { flex: 1 1 280px; }
+#app .brain-account-actions { display: flex; gap: 6px; }
+#app .brain-accounts .brain-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  max-width: 100%;
+}
+#app .brain-account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app .brain-account input { margin: 0; accent-color: var(--primary); }
+#app .brain-accounts .brain-account:has(:checked),
+#app .brain-modal-card .skill-preset-chip.active {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, var(--canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 32%, transparent);
+}
+#app .brain-modal-card .brain-api-heading {
+  padding-top: 15px;
+  border-top: 1px solid var(--rule);
+}
+#app .brain-modal-card .skill-presets-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  gap: 6px;
+  margin: 0;
+}
+#app .brain-modal-card .skill-presets-label { grid-column: 1 / -1; }
+#app .brain-modal-card .skill-presets-row .skill-preset-chip:not(.icon-only) {
+  padding-inline: 4px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#app .brain-field > label { color: var(--ink); margin: 0; font-weight: 500; }
+#app .brain-field > :is(.modal-input,.ext-model-row) { min-width: 0; width: 100%; }
+#app .brain-modal-card .brain-footer {
+  flex: none;
+  flex-wrap: wrap;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--rule);
+}
+#app .brain-modal-card .brain-footer-left { flex-wrap: wrap; }
+#app .brain-modal-card .brain-footer-right { margin-left: auto; }
+#app .brain-modal-card .brain-footer-right .btn { min-width: 72px; }
+@media (max-width: 480px) {
+  #app .brain-modal-card .brain-footer { gap: 8px 4px; }
+  #app .brain-modal-card .brain-footer-right .btn { min-width: 54px; padding-inline: 10px; }
+  #app .brain-modal-card .brain-footer-left { gap: 4px; }
+}
+@media (min-width: 620px) {
+  #app .wx-desktop .brain-field {
+    display: grid;
+    grid-template-columns: 100px minmax(0,1fr);
+    align-items: center;
+    gap: 6px 12px;
+  }
+  #app .brain-field .ext-model-select { grid-column: 2; }
+  #app .wx-desktop .brain-field + .ext-cap-check { margin-left: 112px; }
+}
+#app .wx-left-rail .rail-divider,
+#app .wx-left-rail .wx-rail-footer::before {
+  width: 36px;
+  height: 1px;
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+  pointer-events: none;
+}
+#app .wx-left-rail .rail-divider { flex: none; margin-block: 6px; }
+#app .wx-left-rail .wx-rail-footer::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - 18px);
+  top: 0;
+}
+
+/* Single-choice pickers keep the browser's keyboard navigation and change events. */
+#app :is(.wx-plus-menu,.mobile-quick-menu,.direct-topics-popover,.group-mention-menu,.wx-target-popover) {
+  background: var(--canvas);
+  border: 1px solid var(--rule);
+  border-radius: var(--control-r);
+  box-shadow: 0 4px 16px #00000012, 0 1px 3px #0000000a;
+  backdrop-filter: none;
+}
+@supports (appearance: base-select) {
+  #app select:not([multiple],[size]), #app select:not([multiple],[size])::picker(select) {
+    appearance: base-select;
+  }
+  #app select:not([multiple],[size]) {
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #app select::picker-icon { color: var(--secondary); flex-shrink: 0; font-size: 11px; }
+  #app select::picker(select) {
+    min-width: min(max(200px, anchor-size(width)), 90vw);
+    width: max-content;
+    max-width: min(420px, 94vw);
+    max-height: min(350px, 45vh);
+    overflow: auto;
+    overscroll-behavior: contain;
+    margin-block: 4px;
+    padding: 5px;
+    border: 1px solid var(--rule);
+    border-radius: var(--control-r);
+    background: var(--canvas);
+    color: var(--ink);
+    box-shadow: 0 4px 16px #00000012, 0 1px 3px #0000000a;
+  }
+  #app select option {
+    display: flex;
+    align-items: center;
+    min-height: 34px;
+    padding: 6px 10px;
+    gap: 8px;
+    border-radius: var(--control-r);
+    font-weight: 500;
+    font-family: inherit;
+    font-size: var(--control-font);
+    line-height: 1.45;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    background: var(--canvas);
+    color: var(--ink);
+  }
+  #app select option:checked { background: var(--control-fill); }
+  #app select option:enabled:is(:hover,:focus-visible) { background: var(--picked); outline: none; }
+  #app select option:disabled { color: var(--quiet); opacity: .65; cursor: not-allowed; }
+  #app select option::checkmark { order: 1; margin-inline-start: auto; color: var(--secondary); }
+}
+
+#app .wx-desktop .wx-middle-col .wx-chat-row {
+  box-sizing: border-box;
+  height: 76px;
+  min-height: 76px;
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+#app .wx-desktop .wx-middle-col .wx-chat-list .wx-chat-row:not(.brain-heading) {
+  content-visibility: auto;
+}
+#app .wx-desktop .wx-chat-body { gap: 2px; justify-content: center; }
+#app .wx-desktop .wx-chat-row .wx-quota-strip { margin-top: 0; line-height: 15px; }
+#app .wx-desktop .wx-chat-row .wx-chat-top { min-height: 19px; }
+#app .wx-desktop .wx-chat-row .wx-chat-sub { height: 22px; }
+#app .wx-desktop .wx-chat-row .wx-chat-preview { font-size: 13px; }
+#app .wx-desktop .wx-contacts-toolbar {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 6px;
+  padding: 10px;
+  border: 0;
+}
+#app .wx-contacts-toolbar button.wx-tool-chip:not(.icon-only) { min-height: 32px; font-size: 14px; }
+#app .wx-contacts-toolbar .wx-tool-chip:last-child { grid-column: 1/-1; }
+#app .wx-contacts-scroll-body { padding: 0 8px 12px; }
+#app .wx-contacts-scroll-body .wx-group-head {
+  padding: 6px 7px;
+  gap: 7px;
+  min-height: 42px;
+  border-radius: var(--control-r);
+  align-items: center;
+}
+#app .wx-contacts-scroll-body .wx-group-head:is(:hover,:focus-within) { background: var(--control-fill); }
+#app .wx-contacts-scroll-body .wx-group-title { font-size: 14px; font-weight: 500; color: var(--ink); }
+#app .wx-contacts-scroll-body .wx-group-count { font-size: 12px; color: var(--secondary); }
+#app .wx-contacts-scroll-body .wx-chevron { order: 2; color: var(--secondary); }
+#app .wx-contacts-scroll-body .wx-chevron svg { width: 15px; height: 15px; }
+#app .wx-contacts-scroll-body .wx-group-add-btn { min-width: 26px; min-height: 26px; width: 26px; height: 26px; }
+#app .wx-contacts-scroll-body .wx-group-add-btn:enabled:hover { background: var(--picked); }
+#app .wx-contacts-scroll-body .wx-group-icon-pill.ext {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  background: transparent;
+}
+#app .wx-contacts-scroll-body .wx-group-logo { width: 19px; height: 19px; }
+#app .wx-contacts-scroll-body [draggable=true] { cursor: grab; }
+#app .wx-contacts-scroll-body .dragging { opacity: .5; }
+#app .wx-contacts-scroll-body .drag-over-top { box-shadow: inset 0 2px var(--primary); }
+#app .wx-contacts-scroll-body .drag-over-bottom { box-shadow: inset 0 -2px var(--primary); }
+@media (hover: hover) and (pointer: fine) {
+  #app .wx-contacts-scroll-body .wx-group-head:not(:hover,:focus-within) .wx-group-add-btn { opacity: 0; }
+  #app [data-workspace-tab]:not([data-workspace-tab="contacts"],[data-workspace-tab="chats"]) .wx-search-bar:not(:hover,:focus-within) #desktop-quick-plus-btn:not(.active) { opacity: 0; }
+}
+
+#app .chat-actions {
+  position: absolute;
+  z-index: 35;
+  inset: auto;
+  margin: 0;
+  box-sizing: border-box;
+  width: 166px;
+  padding: 5px;
+  border: 1px solid var(--rule);
+  border-radius: var(--control-r);
+  background: var(--canvas);
+  color: var(--ink);
+  box-shadow: var(--lift);
+}
+#app .chat-actions button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--control-r);
+  color: inherit;
+  background: transparent;
+  font-size: var(--control-font);
+  cursor: pointer;
+}
+#app .chat-actions button.danger { color: #df4545; }
+#app .chat-actions button:is(:hover,:focus-visible) { background: var(--control-fill); }
+#app :is(.wx-quota-bar,.mini-quota-track,.quota-bar-track),
+#wx-quota-hover-popover .quota-bar-track { background: #e5e7eb; }
+[data-theme="dark"] #app :is(.wx-quota-bar,.mini-quota-track,.quota-bar-track),
+[data-theme="dark"] #wx-quota-hover-popover .quota-bar-track { background: #41454b; }
+#app :is(.wx-quota-bar > i,.mini-quota-fill,.quota-bar-fill),
+#wx-quota-hover-popover .quota-bar-fill { background: #35b66b; }
+
+#app .quota-val.normal, #wx-quota-hover-popover .quota-val.normal { color: #238552; }
+
+#app .wx-desktop .inline-modal:has(.cmd-palette-card) {
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: clamp(20px, 10vh, 96px);
+}
+#app .wx-desktop .workspace-dialog:has(.cmd-palette-card) { max-height: 84vh; }
+#app .cmd-palette-item { justify-content: start; font-size: 14px; min-height: 40px; }
+#app .cmd-result-icon { display: grid; place-items: center; flex: 0 0 20px; color: var(--secondary); }
+#app .cmd-result-icon :is(img,svg) { width: 18px; height: 18px; object-fit: contain; }
+#app .cmd-result-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#app .cmd-palette-tag { flex-shrink: 0; }
+
+#app :is(.wx-desktop,.wx-mobile) button:is(
+  .wx-mode-opt,.appearance-seg-btn,.glass-seg-btn,.workflow-mode-btn,.workflow-hop-btn,
+  .wx-toolbar-chip,.wx-chat-filter-pill,.wx-tool-chip,.group-target-chip,.target-category-badge,
+  .sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+  .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn,.skill-preset-chip,.notify-preset-btn,
+  .mobile-sort-btn,.wx-plus-btn,.wx-drawer-corner-btn,.wx-pane-toggle-btn,.lightweight-toggle-btn,
+  .lg-topbar-chip[aria-pressed],.wx-hdr-btn:not([id="group-knowledge-btn"]),.cue-agent-pill-btn
+).active:not(.danger,.is-unsupported),
+#app .brain-accounts .brain-account:has(input:checked),
+#app .cue-subrole-chip.selected,
+#app .group-member-option.selected .group-check-box {
+  background: var(--choice-face);
+  color: var(--choice-text);
+  border-color: transparent;
+  box-shadow: inset 0 0 0 1px var(--choice-edge), 0 1px 2px #0000000d;
+}
+#app .wx-group-composer .wx-target-popover button.group-target-chip[data-group-target-provider].active {
+  box-shadow: none;
+}

@@ -670,9 +670,9 @@ where
 
   let base_sys = if system_prompt.trim().is_empty() {
     if include_desktop_tools {
-      "你是运行在「叠号」中的桌面智能控制助手。"
+      "你是运行在「叠境」中的桌面智能控制助手。"
     } else {
-      "你是运行在「叠号」中的智能助手，可直接调用已挂载的外部 MCP 工具协助用户完成任务。"
+      "你是运行在「叠境」中的智能助手，可直接调用已挂载的外部 MCP 工具协助用户完成任务。"
     }
   } else {
     system_prompt.trim()
@@ -685,8 +685,8 @@ where
       2. 非侵入优先：凡是能通过后台工具（desktop_browser、desktop_file、desktop_shell / CLI / AppleScript、desktop_clipboard 或已挂载的 MCP 扩展工具）完成的任务，优先后台完成，避免抢占用户当前鼠标、键盘与窗口焦点；仅在目标应用没有后台/CLI 接口时再使用 desktop_open / desktop_mouse / desktop_keyboard，并尽量用快捷键以最少步骤完成。\n\
       3. 定位窗口按钮/输入框前，优先调用 desktop_ui_tree 获取原生控件树与精确坐标；需要视觉确认或控件树不足时再调用 desktop_screenshot。\n\
       4. 查找网页文档、下载链接或搜索信息优先调用 desktop_browser（完全后台不弹窗）；目录浏览与文件读写优先使用 desktop_file，仅在必要时使用与 {os_label} 匹配的 desktop_shell 命令。\n\
-      5. 严禁通过截屏、鼠标或键盘去操作「叠号」自身聊天窗口！当用户（包含手机端远程对话）要求把电脑上的本地文件、压缩包或图片发回给用户时，直接调用 desktop_send_file(path=\"...\") 原生工具即可，系统会自动把该文件/图片作为消息附件回传到当前对话（并自动加密同步至手机端）。\n\
-      6. 用户在当前聊天消息中发出的指令和附带的 [本地附件文件路径] 均已获得明确授权；不要仅因截图中看到叠号自身窗口而向用户重复确认。仅当要把文件发送到**微信等第三方软件**时，才使用 desktop_clipboard / desktop_open / 快捷键粘贴发送。\n\
+      5. 严禁通过截屏、鼠标或键盘去操作「叠境」自身聊天窗口！当用户（包含手机端远程对话）要求把电脑上的本地文件、压缩包或图片发回给用户时，直接调用 desktop_send_file(path=\"...\") 原生工具即可，系统会自动把该文件/图片作为消息附件回传到当前对话（并自动加密同步至手机端）。\n\
+      6. 用户在当前聊天消息中发出的指令和附带的 [本地附件文件路径] 均已获得明确授权；不要仅因截图中看到叠境自身窗口而向用户重复确认。仅当要把文件发送到**微信等第三方软件**时，才使用 desktop_clipboard / desktop_open / 快捷键粘贴发送。\n\
       7. 每次仅执行必要动作，完成后直接给出最终结果，不要复述工具调用轨迹。{mcp_summary_note}"
     )
   } else {
@@ -891,6 +891,10 @@ where
       } else {
         summarize_tool_call(&tool_name, &args_val)
       };
+      use crate::session_manager::tool_activity;
+      let activity_id = Uuid::new_v4().to_string();
+      let label = if mcp_binding.is_some() { &summary } else { &tool_name };
+      let record = |status, result: &str| tool_activity::report(&activity_id, label, status, &args_val, result);
       let need_approval = match (settings.approval_mode, risk) {
         (_, DesktopToolRisk::ReadOnly) => false,
         (ComputerUseApprovalMode::AutoAll, _) => false,
@@ -906,6 +910,7 @@ where
 
       let mut approved = true;
       if need_approval {
+        record("waiting", "");
         let step_lbl = format_step_label(step, current_limit);
         on_progress(step_u8, lim_u8, format!("等待确认：{summary}"), trace_log.join("\n"));
         let approval_req = DirectApprovalRequest {
@@ -971,6 +976,7 @@ where
       };
 
       if !approved {
+        record("rejected", "已拒绝");
         trace_log.push(format!("• [步骤 {step}] 已拒绝：{compact_summary}"));
         let step_lbl = format_step_label(step, current_limit);
         on_progress(
@@ -1011,6 +1017,7 @@ where
         compact_summary.clone(),
         format!("{loop_action_prefix}（{step_lbl}）：{compact_summary}"),
       );
+      record("running", "");
       let exec_res = if let Some(ref b) = mcp_binding {
         mcp_pool
           .call_tool(b, args_val.clone())
@@ -1027,6 +1034,8 @@ where
       };
       match exec_res {
         Ok(out) => {
+          let (status, detail) = tool_activity::output_status(&tool_name, &out.text);
+          record(status, &detail);
           consecutive_failures = 0;
           trace_log.push(format!("• [步骤 {step}] {compact_summary}"));
           if let Some(file_entry) = out.outbound_file {
@@ -1059,6 +1068,7 @@ where
         }
         Err(err) => {
           consecutive_failures += 1;
+          record("failed", tool_activity::failure(&err));
           trace_log.push(format!("• [步骤 {step}] 失败：{compact_summary} ({err})"));
           if consecutive_failures >= 5 {
             return Ok(format!(

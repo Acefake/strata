@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <style>
+    @keyframes breathe {
+      0%, 100% { transform: scale(.945); }
+      46% { transform: scale(1.025); }
+    }
+    @keyframes pulse {
+      0%, 100% { transform: scale(.81); opacity: .78; }
+      40% { transform: scale(1.12); opacity: 1; }
+    }
+    @keyframes signal {
+      0%, 100% { opacity: .45; }
+      53% { opacity: 1; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .brain, .core { transform-origin: 50px 50px; }
+      .brain { animation: breathe 3.6s ease-in-out infinite; }
+      .core { animation: pulse 3.6s ease-in-out infinite; }
+      .circuits { animation: signal 3.6s ease-in-out infinite; }
+    }
+  </style>
+  <defs>
+    <linearGradient id="blue" x2=".65" y2="1">
+      <stop stop-color="#54edff"/><stop offset=".34" stop-color="#009cff"/>
+      <stop offset=".68" stop-color="#1445e8"/><stop offset="1" stop-color="#14268a"/>
+    </linearGradient>
+    <linearGradient id="violet" x2=".65" y2="1">
+      <stop stop-color="#deabff"/><stop offset=".34" stop-color="#9961ff"/>
+      <stop offset=".68" stop-color="#5924e6"/><stop offset="1" stop-color="#241690"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="white"/><stop offset=".34" stop-color="#b9ffff"/>
+      <stop offset=".55" stop-color="#00cfff"/><stop offset="1" stop-color="#345aff" stop-opacity="0"/>
+    </radialGradient>
+    <path id="lobe" d="M46 18C46 5 29 5 24 18Q11 20 12 35C2 41 3 56 10 62Q8 76 22 80C28 96 46 94 46 82V68L31 52Q29 50 31 48L46 32Z"/>
+    <g id="trace" stroke="#c4faff" fill="none" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M36 21V29L25 40H15M16 56H23L35 68V78"/>
+      <circle cx="36" cy="21" r="2" fill="white"/>
+      <circle cx="35" cy="78" r="2" fill="white"/>
+    </g>
+  </defs>
+  <g class="brain">
+    <use href="#lobe" fill="url(#blue)"/>
+    <use href="#lobe" transform="translate(100) scale(-1 1)" fill="url(#violet)"/>
+    <g class="circuits">
+      <use href="#trace"/>
+      <use href="#trace" transform="translate(100) scale(-1 1)"/>
+    </g>
+    <g class="core">
+      <path d="M50 34 65 50 50 66 35 50Z" fill="#142aab"/>
+      <circle cx="50" cy="50" r="19" fill="url(#light)"/>
+      <path d="M50 40 57 50 50 60 43 50Z" fill="white"/>
+    </g>
+  </g>
+</svg>

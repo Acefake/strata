@@ -774,6 +774,7 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: None,
         task: None,
@@ -1078,6 +1079,7 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: Some(parent_msg_id.to_string()),
         task: None,
@@ -1252,8 +1254,12 @@ impl SessionManager {
         },
       );
 
+      use super::tool_activity;
+      let activity_id = Uuid::new_v4().to_string();
+      let record = |status, result: &str| tool_activity::report(&activity_id, &act.tool, status, &act.args, result);
       let mut approved = true;
       if need_approval {
+        record("waiting", "");
         let approval_id = Uuid::new_v4().hyphenated().to_string();
         let req = DirectApprovalRequest {
           provider: "desktop".to_string(),
@@ -1384,6 +1390,7 @@ impl SessionManager {
       }
 
       if !approved {
+        record("rejected", "已拒绝");
         result_blocks.push(format!("[工具 {}] 用户拒绝执行（{summary}）", act.tool));
         continue;
       }
@@ -1399,9 +1406,11 @@ impl SessionManager {
         },
       );
 
+      record("executing", "");
       let remote_dest =
         Self::resolve_remote_host_target(act.target.as_deref(), &remote_hosts, !local_enabled);
       if remote_dest.is_none() && !local_enabled {
+        record("failed", "没有可用设备");
         result_blocks.push(format!(
           "[工具 {}] 未找到匹配的在线远程电脑（可用设备：{}）",
           act.tool,
@@ -1419,10 +1428,12 @@ impl SessionManager {
           if let Err(err) =
             crate::extensions::verify_remote_control_sync_access(app, &webdav_cfg.url).await
           {
+            record("failed", tool_activity::failure(&err));
             result_blocks.push(format!("[工具 {}] {err}", act.tool));
             continue;
           }
           if local_dev_id.is_empty() {
+            record("failed", "设备未初始化");
             result_blocks.push(format!("[工具 {}] 本机同步设备标识未初始化", act.tool));
             continue;
           }
@@ -1455,11 +1466,14 @@ impl SessionManager {
             Ok(Ok(remote_out)) => {
               let clipped: String = remote_out.text.chars().take(6000).collect();
               if remote_out.ok {
+                let (status, detail) = tool_activity::output_status(&act.tool, &remote_out.text);
+                record(status, &detail);
                 result_blocks.push(format!(
                   "[远程:{target_dev_name} · {} · {summary}]\n{clipped}",
                   act.tool
                 ));
               } else {
+                record("failed", tool_activity::failure(&remote_out.text));
                 result_blocks.push(format!(
                   "[远程:{target_dev_name} · {} 执行失败 · {summary}]\n{clipped}",
                   act.tool
@@ -1501,9 +1515,11 @@ impl SessionManager {
               }
             }
             Ok(Err(_)) => {
+              record("failed", "连接失败");
               result_blocks.push(format!("[远程:{target_dev_name} · {}] 远程响应通道已关闭", act.tool));
             }
             Err(_) => {
+              record("failed", "执行超时");
               result_blocks.push(format!(
                 "[远程:{target_dev_name} · {}] 等待远程电脑执行超时（120 秒）",
                 act.tool
@@ -1513,6 +1529,8 @@ impl SessionManager {
         }
         None => match execute_desktop_tool(&act.tool, &act.args, &cu_settings).await {
           Ok(out) => {
+            let (status, detail) = tool_activity::output_status(&act.tool, &out.text);
+            record(status, &detail);
             let clipped: String = out.text.chars().take(6000).collect();
             result_blocks.push(format!("[工具 {} · {summary}]\n{clipped}", act.tool));
             if let Some(b64) = out.screenshot_jpeg_b64 {
@@ -1541,6 +1559,7 @@ impl SessionManager {
             }
           }
           Err(err) => {
+            record("failed", tool_activity::failure(&err));
             result_blocks.push(format!("[工具 {} 执行失败 · {summary}]\n{err}", act.tool));
           }
         },
@@ -1689,6 +1708,7 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: None,
         task: None,
@@ -2076,6 +2096,7 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: Some(parent_msg_id.to_string()),
         task: None,

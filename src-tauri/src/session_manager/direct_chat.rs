@@ -211,7 +211,7 @@ impl SessionManager {
       self
         .send_muse_side_chat_with_tracking(
           target_key,
-          "叠号网关旁聊",
+          "叠境网关旁聊",
           proxy_url.as_ref(),
           &cookie_header,
           prompt,
@@ -283,7 +283,7 @@ impl SessionManager {
       proxy_url.as_ref(),
       &cookie_header,
       None,
-      &self.auto_approve,
+      self.protocol_approval_flag(&target_key),
       true,
       initial_outcome,
       progress_tx,
@@ -784,6 +784,107 @@ impl SessionManager {
     }
   }
 
+  fn direct_web_target(locked: &InnerState, key: &AccountKey) -> DirectWebTarget {
+    locked.store.cue_direct_chats.iter()
+      .find(|chat| chat.provider_id.as_ref() == Some(&key.provider_id) && chat.account_uuid == key.uuid)
+      .map(|chat| DirectWebTarget {
+        topic_id: chat.active_topic_id.clone(),
+        url: chat.thread_url.clone().filter(|url| Self::is_direct_thread_url(&key.provider_id, url)),
+      })
+      .unwrap_or_default()
+  }
+
+  #[cfg(desktop)]
+  fn park_direct_page(app: &AppHandle, locked: &mut InnerState, key: &AccountKey) {
+    let Some(entry) = locked.warm_pool.get_mut(key) else { return };
+    if let Some(popup) = entry.popup_label.take().and_then(|label| app.get_webview_window(&label)) {
+      let _ = popup.close();
+    }
+    let url = app.get_webview(&entry.webview_label).and_then(|wv| wv.url().ok())
+      .filter(|url| Self::is_direct_thread_url(&key.provider_id, url.as_str()));
+    // Remember the protocol selection even if the hidden browser later redirects.
+    let mut topic = Self::direct_web_target(locked, key);
+    if let Some(url) = &url {
+      topic.url = Some(url.to_string());
+    }
+    if let Some(entry) = locked.warm_pool.get_mut(key) {
+      entry.parked_direct_topic = Some(topic);
+    }
+    let Some(url) = url else { return };
+    if let Some(chat) = locked.store.cue_direct_chats.iter_mut()
+      .find(|chat| chat.provider_id.as_ref() == Some(&key.provider_id) && chat.account_uuid == key.uuid)
+    {
+      chat.thread_url = Some(url.to_string());
+    } else {
+      locked.store.cue_direct_chats.push(CueDirectChatRecord {
+        provider_id: Some(key.provider_id.clone()),
+        account_uuid: key.uuid.clone(),
+        thread_url: Some(url.to_string()),
+        last_remote_event_id: None,
+        active_topic_id: None,
+        active_topic_title: None,
+        archived_topics: Vec::new(),
+        messages: Vec::new(),
+      });
+    }
+  }
+
+  #[cfg(desktop)]
+  pub(super) fn same_direct_page(
+    provider: &ProviderId,
+    current_url: impl FnOnce() -> Option<Url>,
+    target: &DirectWebTarget,
+    parked: Option<&DirectWebTarget>,
+  ) -> bool {
+    // Do not round-trip to a hidden WebView when the protocol selection is unchanged.
+    if parked == Some(target) {
+      return true;
+    }
+    if target.url.is_none() && parked.is_some_and(|old| old.topic_id != target.topic_id) {
+      return false;
+    }
+    let Some(current) = current_url() else { return false };
+    if !Self::is_direct_thread_url(provider, current.as_str()) {
+      return target.url.is_none();
+    }
+    target.url.as_deref().and_then(|url| Url::parse(url).ok()).is_some_and(|url| {
+      current.origin() == url.origin() && current.path().trim_end_matches('/') == url.path().trim_end_matches('/')
+    })
+  }
+
+  // True only when the committed page was restored in place, without an account switch.
+  fn prepare_web_return(app: &AppHandle, locked: &mut InnerState, key: &AccountKey) -> bool {
+    let target = Self::direct_web_target(locked, key);
+    locked.pending_open_urls.remove(key);
+    #[cfg(desktop)]
+    if let Some(entry) = locked.warm_pool.get_mut(key) {
+      let parked = entry.parked_direct_topic.take();
+      let reusable = app.get_webview(&entry.webview_label).is_some_and(|wv| {
+        Self::same_direct_page(&key.provider_id, || wv.url().ok(), &target, parked.as_ref())
+      });
+      if reusable {
+        if entry.paint_ready && locked.active_group_id.is_none() &&
+          locked.active_slot.as_ref().is_some_and(|slot| {
+            slot.committed && slot.account_key == *key && slot.view_instance_id == entry.view_instance_id
+          })
+        {
+          entry.last_used_ms = now_ms();
+          entry.probe_notify.notify_one();
+          Self::apply_desktop_layout_locked(app, locked);
+          return true;
+        }
+        return false;
+      }
+      if let Some(entry) = locked.warm_pool.remove(key) {
+        Self::close_warm_entry(app, entry);
+      }
+    }
+    if let Some(url) = target.url {
+      locked.pending_open_urls.insert(key.clone(), url);
+    }
+    false
+  }
+
   pub async fn set_account_lightweight_chat(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -806,7 +907,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
-    let (is_active, is_authed, snap) = {
+    let (needs_switch, is_authed, snap) = {
       let mut locked = self.inner.lock().await;
       let idx = locked
         .store
@@ -815,6 +916,9 @@ impl SessionManager {
         .position(|a| a.provider_id == provider_id && a.uuid == uuid)
         .ok_or_else(|| "未找到对应的账号记录".to_string())?;
       let changed = locked.store.accounts[idx].lightweight_chat != enabled;
+      if !changed && cfg!(desktop) {
+        return Ok(Self::snapshot_from_locked(&locked));
+      }
       let mut store_dirty = false;
       if changed {
         locked.store.accounts[idx].lightweight_chat = enabled;
@@ -824,68 +928,27 @@ impl SessionManager {
         .active_slot
         .as_ref()
         .is_some_and(|s| s.account_key == key);
+      let mut restored = false;
       let is_authed = locked.store.accounts[idx].auth_state == AuthState::Authenticated;
       let alias = locked.store.accounts[idx].alias.clone();
       if enabled {
         #[cfg(desktop)]
         {
-          if let Some(entry) = locked.warm_pool.remove(&key) {
-            if let Some(wv) = app.get_webview(&entry.webview_label) {
-              if let Ok(cur_url) = wv.url() {
-                if Self::is_direct_thread_url(&provider_id, cur_url.as_str()) {
-                  let url_str = cur_url.to_string();
-                  if let Some(chat) = locked.store.cue_direct_chats.iter_mut().find(|c| {
-                    c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &provider_id
-                      && c.account_uuid == uuid
-                  }) {
-                    if chat.thread_url.as_deref() != Some(url_str.as_str()) {
-                      chat.thread_url = Some(url_str);
-                      store_dirty = true;
-                    }
-                  } else {
-                    locked.store.cue_direct_chats.push(CueDirectChatRecord {
-                      provider_id: Some(provider_id.clone()),
-                      account_uuid: uuid.clone(),
-                      thread_url: Some(url_str),
-                      last_remote_event_id: None,
-                      active_topic_id: None,
-                      active_topic_title: None,
-                      archived_topics: Vec::new(),
-                      messages: Vec::new(),
-                    });
-                    store_dirty = true;
-                  }
-                }
-              }
-            }
-            Self::close_warm_entry(app, entry);
-          }
+          Self::park_direct_page(app, &mut locked, &key);
           if is_active {
             Self::apply_desktop_layout_locked(app, &locked);
           }
         }
         locked.pending_open_urls.remove(&key);
         if changed {
-          locked.notice = Some(format!("已为「{}」开启原生轻量单聊，已释放网页视图", alias));
+          locked.notice = Some(format!("已为「{}」开启原生轻量单聊", alias));
         }
       } else {
         if provider_id.is_dot() && locked.dot_browser_waiting_uuid.as_deref() == Some(uuid.as_str()) {
           locked.dot_browser_waiting_uuid = None;
           locked.dot_oauth_authorize_url = None;
         }
-        if let Some(thread_url) = locked
-          .store
-          .cue_direct_chats
-          .iter()
-          .find(|c| {
-            c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &provider_id
-              && c.account_uuid == uuid
-          })
-          .and_then(|c| c.thread_url.clone())
-          .filter(|tu| Self::is_direct_thread_url(&provider_id, tu))
-        {
-          locked.pending_open_urls.insert(key.clone(), thread_url);
-        }
+        restored = Self::prepare_web_return(app, &mut locked, &key);
         if changed {
           locked.notice = Some(format!("已将「{}」切换回网页端模式", alias));
         }
@@ -894,14 +957,23 @@ impl SessionManager {
         locked.persist_metadata()?;
       }
       let snap = Self::snapshot_from_locked(&locked);
-      (is_active, is_authed, snap)
+      (is_active && !restored, is_authed, snap)
     };
     if provider_id.is_dot() && !enabled {
       self.cancel_pending_dot_oauth_for_uuid(&uuid);
     }
     self.emit_snapshot(app, &snap);
-    if !enabled && is_active {
+    if !enabled && needs_switch {
       return self.switch_account_internal(app, key, true).await;
+    }
+    #[cfg(desktop)]
+    if enabled && is_authed && provider_id.is_xiaodou() {
+      let mgr = Arc::clone(self);
+      let app = app.clone();
+      tauri::async_runtime::spawn(async move {
+        let _ = mgr.refresh_lightweight_account_status(&app, key, false).await;
+      });
+      return Ok(snap);
     }
     if enabled && (!is_authed || provider_id.is_dot() || provider_id.is_xiaodou()) {
       let _ = self.refresh_lightweight_account_status(app, key, false).await;
@@ -923,12 +995,13 @@ impl SessionManager {
         if !acc.provider_id.is_muse() && !acc.provider_id.is_hark() {
           continue;
         }
-        target_keys.push((acc.provider_id.clone(), acc.uuid.clone()));
         if acc.lightweight_chat != enabled {
+          target_keys.push((acc.provider_id.clone(), acc.uuid.clone()));
           acc.lightweight_chat = enabled;
           changed_count += 1;
         }
       }
+      let mut restored_active = false;
       if enabled {
         for (provider_id, uuid) in &target_keys {
           let key = AccountKey {
@@ -937,33 +1010,7 @@ impl SessionManager {
           };
           locked.pending_open_urls.remove(&key);
           #[cfg(desktop)]
-          if let Some(entry) = locked.warm_pool.remove(&key) {
-            if let Some(wv) = app.get_webview(&entry.webview_label) {
-              if let Ok(cur_url) = wv.url() {
-                if Self::is_direct_thread_url(provider_id, cur_url.as_str()) {
-                  let url_str = cur_url.to_string();
-                  if let Some(chat) = locked.store.cue_direct_chats.iter_mut().find(|c| {
-                    c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == provider_id
-                      && c.account_uuid == *uuid
-                  }) {
-                    chat.thread_url = Some(url_str);
-                  } else {
-                    locked.store.cue_direct_chats.push(CueDirectChatRecord {
-                      provider_id: Some(provider_id.clone()),
-                      account_uuid: uuid.clone(),
-                      thread_url: Some(url_str),
-                      last_remote_event_id: None,
-                      active_topic_id: None,
-                      active_topic_title: None,
-                      archived_topics: Vec::new(),
-                      messages: Vec::new(),
-                    });
-                  }
-                }
-              }
-            }
-            Self::close_warm_entry(app, entry);
-          }
+          Self::park_direct_page(app, &mut locked, &key);
         }
         #[cfg(desktop)]
         Self::apply_desktop_layout_locked(app, &locked);
@@ -973,19 +1020,7 @@ impl SessionManager {
             provider_id: provider_id.clone(),
             uuid: uuid.clone(),
           };
-          if let Some(thread_url) = locked
-            .store
-            .cue_direct_chats
-            .iter()
-            .find(|c| {
-              c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == provider_id
-                && c.account_uuid == *uuid
-            })
-            .and_then(|c| c.thread_url.clone())
-            .filter(|tu| Self::is_direct_thread_url(provider_id, tu))
-          {
-            locked.pending_open_urls.insert(key, thread_url);
-          }
+          restored_active |= Self::prepare_web_return(app, &mut locked, &key);
         }
       }
       if changed_count > 0 {
@@ -999,12 +1034,12 @@ impl SessionManager {
       } else {
         locked.notice = Some("当前没有需要切换的账号".to_string());
       }
-      let need_switch_key = if !enabled {
+      let need_switch_key = if !enabled && !restored_active {
         locked
           .active_slot
           .as_ref()
           .map(|s| s.account_key.clone())
-          .filter(|k| k.provider_id.is_muse() || k.provider_id.is_hark())
+          .filter(|k| target_keys.iter().any(|(provider, uuid)| provider == &k.provider_id && uuid == &k.uuid))
       } else {
         None
       };
@@ -1335,10 +1370,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠号已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端叠境已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠号保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端叠境保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());
@@ -1425,6 +1460,7 @@ impl SessionManager {
         media: user_media,
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: None,
         task: None,
@@ -1450,6 +1486,7 @@ impl SessionManager {
         media: Vec::new(),
         pending_approval: None,
         remote_id: None,
+        tool_activity: Vec::new(),
         note_actions: Vec::new(),
         reply_to_id: None,
         task: None,
@@ -2009,7 +2046,7 @@ impl SessionManager {
       proxy_url.as_ref(),
       &cookie_header,
       bound_thread_url,
-      &mgr.auto_approve,
+      mgr.protocol_approval_flag(&target_key),
       true,
       initial_outcome,
       Some(prog_tx),
@@ -2052,7 +2089,7 @@ impl SessionManager {
     let mgr = Arc::clone(self);
     let app_handle = app.clone();
     let orig_content = content.clone();
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn(self.trace_turn(app, None, assistant_msg_id.clone(), async move {
       let cancel_key = (key.provider_id.clone(), key.uuid.clone(), assistant_msg_id.clone());
       let resolved_targets = if !brain_targets.is_empty() {
         brain_targets
@@ -2763,7 +2800,7 @@ impl SessionManager {
             proxy_url.as_ref(),
             &cookie_header,
             bound_thread_url.as_deref(),
-            &mgr.auto_approve,
+            mgr.protocol_approval_flag(&key),
             true,
             initial_outcome,
             Some(prog_tx),
@@ -3013,7 +3050,7 @@ impl SessionManager {
           }
         }
       }
-    });
+    }));
   }
 
   pub(super) async fn finalize_cancelled_direct_reply(
@@ -3182,10 +3219,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠号已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端叠境已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠号保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端叠境保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());
@@ -3352,6 +3389,7 @@ impl SessionManager {
       let target_msg = &mut locked.store.cue_direct_chats[pos].messages[msg_idx];
       target_msg.status = GroupReplyStatus::Sending;
       target_msg.content.clear();
+      target_msg.tool_activity.clear();
       target_msg.error = None;
       target_msg.stage_label = Some("思考中…".to_string());
       target_msg.media.clear();
@@ -3638,7 +3676,7 @@ impl SessionManager {
     let mgr = Arc::clone(self);
     let app_handle = app.clone();
     let mid = msg_id.to_string();
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn(self.trace_turn(app, None, mid.clone(), async move {
       let cancel_key = (key.provider_id.clone(), key.uuid.clone(), mid.clone());
       let cookie_header = mgr
         .read_protocol_cookie_header_for_key(&app_handle, &key)
@@ -3765,7 +3803,7 @@ impl SessionManager {
             proxy_url.as_ref(),
             &cookie_header,
             bound_thread_url.as_deref(),
-            &mgr.auto_approve,
+            mgr.protocol_approval_flag(&key),
             !is_negative_approval_decision(&clean_decision),
             initial_outcome,
             Some(prog_tx),
@@ -3903,7 +3941,7 @@ impl SessionManager {
             .await;
         }
       }
-    });
+    }));
 
     Ok(snap)
   }
@@ -4093,7 +4131,7 @@ impl SessionManager {
     let app_handle = app.clone();
     let gid = group_id.clone();
     let mid = msg_id.clone();
-    tauri::async_runtime::spawn(async move {
+    tauri::async_runtime::spawn(self.trace_turn(app, Some(gid.clone()), mid.clone(), async move {
       let base_key = base_account_key(&member_key);
       let cookie_header = mgr
         .read_protocol_cookie_header_for_key(&app_handle, &base_key)
@@ -4210,7 +4248,7 @@ impl SessionManager {
         proxy_url.as_ref(),
         &cookie_header,
         bound_thread_url.as_deref(),
-        &mgr.auto_approve,
+        mgr.protocol_approval_flag(&member_key),
         !is_negative_approval_decision(&clean_decision),
         initial_outcome,
         Some(prog_tx),
@@ -4365,7 +4403,7 @@ impl SessionManager {
             .await;
         }
       }
-    });
+    }));
 
     Ok(snap)
   }
@@ -4427,6 +4465,10 @@ impl SessionManager {
     if chat.messages.is_empty() {
       return;
     }
+    Self::store_direct_topic(chat);
+  }
+
+  fn store_direct_topic(chat: &mut CueDirectChatRecord) {
     let topic_id = chat
       .active_topic_id
       .take()
@@ -4436,7 +4478,9 @@ impl SessionManager {
       .active_topic_title
       .take()
       .filter(|s| !s.trim().is_empty())
-      .unwrap_or_else(|| Self::build_topic_title_from_messages(&chat.messages));
+      .unwrap_or_else(|| {
+        if chat.messages.is_empty() { String::new() } else { Self::build_topic_title_from_messages(&chat.messages) }
+      });
     let archived = DirectChatTopic {
       id: topic_id.clone(),
       title,
@@ -4517,6 +4561,20 @@ impl SessionManager {
     Ok(snap)
   }
 
+  pub(super) fn activate_direct_topic(chat: &mut CueDirectChatRecord, topic_id: &str) -> Result<(), String> {
+    let pos = chat.archived_topics.iter().position(|t| t.id == topic_id)
+      .ok_or_else(|| "未找到目标历史话题".to_string())?;
+    let target = chat.archived_topics.remove(pos);
+    // Switching must retain even an empty conversation. Legacy records get an ID here.
+    Self::store_direct_topic(chat);
+    chat.active_topic_id = Some(target.id);
+    chat.active_topic_title = (!target.title.is_empty()).then_some(target.title);
+    chat.thread_url = target.thread_url;
+    chat.last_remote_event_id = target.last_remote_event_id;
+    chat.messages = target.messages;
+    Ok(())
+  }
+
   pub async fn switch_direct_chat_topic(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -4543,20 +4601,9 @@ impl SessionManager {
             && c.account_uuid == uuid
         })
         .ok_or_else(|| "未找到对应的直聊记录".to_string())?;
-      let pos = chat
-        .archived_topics
-        .iter()
-        .position(|t| t.id == topic_id)
-        .ok_or_else(|| "未找到目标历史话题".to_string())?;
-      let target = chat.archived_topics.remove(pos);
-      Self::archive_current_direct_topic(chat);
-      let switched_title = target.title.clone();
-      let role_agent_uid = target.id.strip_prefix("cue-agent-").map(str::to_string);
-      chat.active_topic_id = Some(target.id);
-      chat.active_topic_title = Some(target.title);
-      chat.thread_url = target.thread_url;
-      chat.last_remote_event_id = target.last_remote_event_id;
-      chat.messages = target.messages;
+      Self::activate_direct_topic(chat, topic_id)?;
+      let switched_title = chat.active_topic_title.clone().unwrap_or_else(|| "新对话".to_string());
+      let role_agent_uid = topic_id.strip_prefix("cue-agent-").map(str::to_string);
       if provider_id.is_cue() {
         if let Some(agent_uid) = role_agent_uid {
           if let Some(acc) = locked

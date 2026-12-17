@@ -199,8 +199,10 @@ async fn ensure_side_chat_session(
   Ok(sid)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MuseAccountStatus {
+  pub reset_at: Option<u64>,
+  pub unlimited: bool,
   pub quota_text: Option<String>,
   pub quota_percent: Option<u8>,
   pub quota_detail: Option<QuotaDetail>,
@@ -365,7 +367,7 @@ fn format_muse_reset_epoch(raw_ts: f64) -> Option<String> {
   Some(format!("约 {days} 天后重置"))
 }
 
-fn map_muse_subscription_value(node: &Value) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+fn map_muse_subscription_value(node: &Value) -> Option<MuseAccountStatus> {
   let s = if node.get("subscription").and_then(|sub| sub.get("usage")).is_some() {
     node.get("subscription")?
   } else {
@@ -513,10 +515,21 @@ fn map_muse_subscription_value(node: &Value) -> Option<(Option<String>, Option<u
     extra_subtext,
     extra_used_percent,
   };
-  Some((Some(plan_value), rem_pct, detail))
+  let reset_at = u.get("resetsAt").or_else(|| u.get("resets_at"))
+    .and_then(Value::as_f64).filter(|v| *v > 1_000_000_000.0)
+    .map(|v| if v > 100_000_000_000.0 { v / 1000.0 } else { v })
+    .map(|v| v.round() as u64);
+  let exhausted = matches!(q_status, "DEPLETED" | "EXHAUSTED") || matches!(state_str, "DEPLETED" | "EXHAUSTED");
+  Some(MuseAccountStatus {
+    quota_text: Some(plan_value),
+    quota_percent: if exhausted { Some(0) } else { rem_pct },
+    quota_detail: Some(detail),
+    reset_at,
+    unlimited: !exhausted && state_str == "UNLIMITED",
+  })
 }
 
-fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<MuseAccountStatus> {
   if depth > 4 {
     return None;
   }
@@ -543,7 +556,7 @@ fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<(Option<String>, Opt
   None
 }
 
-fn parse_muse_subscription_response(body: &str) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+fn parse_muse_subscription_response(body: &str) -> Option<MuseAccountStatus> {
   for line in body.lines() {
     let trimmed = line.trim();
     let Some(start) = trimmed.find(['{', '[']) else {
@@ -623,7 +636,7 @@ async fn post_muse_sub_action(
   client: &reqwest::Client,
   cookie_header: &str,
   action_id: &str,
-) -> Option<(Option<String>, Option<u8>, QuotaDetail)> {
+) -> Option<MuseAccountStatus> {
   let mut h = muse_headers(cookie_header);
   h.insert(
     reqwest::header::ACCEPT,
@@ -660,11 +673,7 @@ pub async fn fetch_account_status(
     ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}
   }
   let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
-    return ProtocolOutcome::Ok(MuseAccountStatus {
-      quota_text: None,
-      quota_percent: None,
-      quota_detail: None,
-    });
+    return ProtocolOutcome::Ok(MuseAccountStatus::default());
   };
   let action_id = MUSE_SUB_ACTION_ID
     .get_or_init(|| Mutex::new(None))
@@ -685,15 +694,7 @@ pub async fn fetch_account_status(
     }
   }
 
-  let (quota_text, quota_percent, quota_detail) = match parsed {
-    Some((qt, qp, qd)) => (qt, qp, Some(qd)),
-    None => (None, None, None),
-  };
-  ProtocolOutcome::Ok(MuseAccountStatus {
-    quota_text,
-    quota_percent,
-    quota_detail,
-  })
+  ProtocolOutcome::Ok(parsed.unwrap_or_default())
 }
 
 async fn post_muse_json_with_retry(
@@ -2625,7 +2626,7 @@ fn percent_encode_path_segment(input: &str) -> String {
   out
 }
 
-fn detect_mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn detect_mime_from_magic(bytes: &[u8]) -> Option<&'static str> {
   if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
     Some("image/png")
   } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -4161,6 +4162,9 @@ async fn process_muse_event_line(
       }
     }
   }
+  if ev_low.starts_with("tool.") || ev_low.starts_with("tool_call") || ev_low.starts_with("tool_use") {
+    crate::session_manager::tool_activity::native(&ev_low, if payload.is_object() { payload } else { &ev });
+  }
   let ev_agent_id_opt = payload
     .get("agent_id")
     .or_else(|| ev.get("agent_id"))
@@ -4833,6 +4837,17 @@ async fn stream_muse_reply(
   .await
 }
 
+pub(crate) const ACCOUNT_LIMIT: &str = "Muse 账号额度受限，生成请求被拒绝";
+
+fn rejected_for_account_limit(status: u64, body: &[u8]) -> bool {
+  if status != 429 { return false; }
+  let Ok(value) = serde_json::from_slice::<Value>(body) else { return false; };
+  let error = value.get("error").unwrap_or(&value);
+  matches!(error.get("code").and_then(Value::as_str),
+    Some("ACCOUNT_RATE_LIMITED" | "ACCOUNT_QUOTA_EXCEEDED" | "account_rate_limited" | "account_quota_exceeded"))
+    || error.get("scope").and_then(Value::as_str) == Some("account")
+}
+
 async fn stream_muse_reply_with_session(
   conn: &mut MuseNoiseConn,
   proxy_url: Option<&url::Url>,
@@ -5125,6 +5140,10 @@ async fn stream_muse_reply_with_session(
           chat_stream_err_status = Some(status);
           chat_stream_err_body.extend_from_slice(&body);
           if end_body {
+            if state.execution_id.is_none() && !state.had_progress_event && state.reply_text.is_empty()
+              && state.media.is_empty() && rejected_for_account_limit(status, &chat_stream_err_body) {
+              return ProtocolOutcome::FallbackWebView(ACCOUNT_LIMIT.into());
+            }
             let detail = serde_json::from_slice::<Value>(&chat_stream_err_body)
               .map(|v| format_muse_fs_error_detail(&v))
               .unwrap_or_else(|_| {
@@ -5166,6 +5185,10 @@ async fn stream_muse_reply_with_session(
           if let Some(status) = chat_stream_err_status {
             chat_stream_err_body.extend_from_slice(&data);
             if end_body {
+              if state.execution_id.is_none() && !state.had_progress_event && state.reply_text.is_empty()
+                && state.media.is_empty() && rejected_for_account_limit(status, &chat_stream_err_body) {
+                return ProtocolOutcome::FallbackWebView(ACCOUNT_LIMIT.into());
+              }
               let detail = serde_json::from_slice::<Value>(&chat_stream_err_body)
                 .map(|v| format_muse_fs_error_detail(&v))
                 .unwrap_or_else(|_| {
@@ -5360,7 +5383,7 @@ fn side_chat_account_lock(account_uuid: &str) -> Arc<tokio::sync::Mutex<()>> {
   )
 }
 
-pub const BRAIN_SIDE_CHAT_TITLE: &str = "叠号内置大脑旁聊";
+pub const BRAIN_SIDE_CHAT_TITLE: &str = "叠境内置大脑旁聊";
 
 pub async fn send_side_chat_prompt(
   account_uuid: &str,
@@ -5368,7 +5391,7 @@ pub async fn send_side_chat_prompt(
   cookie_header: &str,
   prompt: &str,
 ) -> ProtocolOutcome<ProtocolReply> {
-  send_side_chat_prompt_with_title(account_uuid, "叠号翻译旁聊", proxy_url, cookie_header, prompt)
+  send_side_chat_prompt_with_title(account_uuid, "叠境翻译旁聊", proxy_url, cookie_header, prompt)
     .await
 }
 
@@ -5973,9 +5996,34 @@ mod tests {
   }
 
   #[test]
+  fn muse_mcp_retries_only_account_rejections() {
+    let body = br#"{"error":{"code":"ACCOUNT_RATE_LIMITED"}}"#;
+    assert!(rejected_for_account_limit(429, body));
+    assert!(!rejected_for_account_limit(503, body));
+    assert!(!rejected_for_account_limit(429, br#"{"scope":"service"}"#));
+    assert!(!rejected_for_account_limit(429, b"try later"));
+  }
+
+  #[test]
+  fn muse_mcp_quota() {
+    for ts in [1800000000_u64, 1800000000000] {
+      let status = map_muse_subscription_value(&serde_json::json!({
+        "usage":{"state":"UNLIMITED","resetsAt":ts},"statusSubtitle":"later"
+      })).unwrap();
+      assert_eq!(status.reset_at, Some(1800000000));
+      assert!(status.unlimited);
+    }
+    let exhausted = map_muse_subscription_value(&serde_json::json!({
+      "usage":{"state":"ACTIVE","quotaStatus":"EXHAUSTED","percentUsed":98}
+    })).unwrap();
+    assert_eq!(exhausted.quota_percent, Some(0));
+  }
+
+  #[test]
   fn parse_muse_subscription_rsc_extracts_usage_and_topup() {
     let rsc = "0:[\"$\",\"$L1\",null,{}]\n1:{\"subscription\":{\"subscriptionType\":\"PAID\",\"tier\":{\"name\":\"Plus\"},\"usage\":{\"state\":\"ACTIVE\",\"percentUsed\":42.4,\"quotaStatus\":\"NORMAL\"},\"topupBalance\":30,\"topupTotal\":100}}\n";
-    let (qt, rem, detail) = parse_muse_subscription_response(rsc).expect("should parse rsc");
+    let status = parse_muse_subscription_response(rsc).expect("should parse rsc");
+    let (qt, rem, detail) = (status.quota_text, status.quota_percent, status.quota_detail.unwrap());
     assert_eq!(qt.as_deref(), Some("已使用 42%"));
     assert_eq!(rem, Some(58));
     assert_eq!(detail.plan_label, "Plus");

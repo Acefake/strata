@@ -503,7 +503,7 @@ impl Database {
         (copy, index)
       }
       SCHEMA => Reader::load(&transaction, false)?,
-      _ => return Err("数据库版本不兼容，请使用更新版本的叠号".into()),
+      _ => return Err("数据库版本不兼容，请使用更新版本的叠境".into()),
     };
     transaction.commit()?;
     connection.execute_batch("PRAGMA journal_mode=WAL;")?;
@@ -721,6 +721,7 @@ mod tests {
       media: Vec::new(),
       pending_approval: None,
       remote_id: None,
+      tool_activity: Vec::new(),
       note_actions: Vec::new(),
       reply_to_id: None,
       task: None,
@@ -748,6 +749,28 @@ mod tests {
       relay_templates: Vec::new(),
       automation: Default::default(),
     }
+  }
+
+  #[test]
+  fn tool_activity_survives_message_only_save_and_reopen() {
+    let dir = TempDir::new("tools");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, _) = AccountStorage::open(&legacy);
+    let msg = make_msg("r1", "assistant", "answer", GroupReplyStatus::Done);
+    assert!(serde_json::to_value(&msg).unwrap().get("toolActivity").is_none());
+    store.group_chats.push(make_group("g1", vec![msg]));
+    storage.save(&mut store, MessageWrites::All).unwrap();
+    store.group_chats[0].messages[0].tool_activity.push(crate::storage::ToolActivity {
+      executing: false,
+      id: "step".into(), name: "search".into(), parameters: "query".into(), result: "ok".into(),
+      status: "done".into(), started_at_ms: 10, ended_at_ms: Some(100),
+    });
+    storage.save(&mut store, MessageWrites::Only("r1")).unwrap();
+    drop(storage);
+    let (_, reopened, _) = AccountStorage::open(&legacy);
+    let row = &reopened.group_chats[0].messages[0];
+    assert_eq!(row.tool_activity, store.group_chats[0].messages[0].tool_activity);
+    assert_eq!(row.content, "answer");
   }
 
   #[test]

@@ -1,0 +1,64 @@
+#app .runtime-bar {
+  flex: none;
+  min-width: 0;
+  color: var(--secondary);
+  background: var(--sidebar);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid var(--rule);
+}
+.runtime-line, .runtime-panel header, .runtime-memory, #app .runtime-bar button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.runtime-line { height: 25px; padding: 0 8px; gap: 12px; }
+#app .runtime-bar button {
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  padding: 0 6px;
+  min-height: 0;
+  height: 21px;
+  cursor: pointer;
+  box-shadow: none;
+}
+#app .runtime-bar button:is(:hover, [aria-expanded=true], [aria-pressed=true]) {
+  background: var(--hover);
+  color: var(--ink);
+}
+#app .runtime-bar button:disabled { opacity: .55; cursor: default; }
+.runtime-line i { width: 7px; height: 7px; border-radius: 50%; background: var(--quiet); }
+.runtime-line i:is([data-state=on], [data-state=muse]) { background: #1ca562; }
+.runtime-line i[data-state=error] { background: #df5148; }
+.runtime-external { border-left: 1px solid var(--rule); padding-left: 12px; }
+.runtime-memory, .runtime-clear, .runtime-panel strong:only-of-type + button:last-child { margin-left: auto; }
+.runtime-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: min(160px, 30vh);
+  background: var(--canvas);
+  border-bottom: 1px solid var(--rule);
+}
+.runtime-panel header { flex: none; height: 32px; padding: 0 8px 0 14px; }
+.runtime-panel strong { color: var(--ink); margin-right: 10px; font-weight: 600; }
+.runtime-panel p { margin: 0; padding: 4px 14px 12px; }
+.runtime-events { height: 128px; overflow: auto; user-select: text; }
+.runtime-event {
+  display: grid;
+  grid-template-columns: 68px 92px minmax(0, 1fr) auto;
+  gap: 10px;
+  padding: 4px 14px;
+  border-top: 1px solid var(--rule);
+}
+.runtime-event span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.runtime-event span:nth-child(3) { color: var(--ink); }
+.runtime-error { color: #c93732; }
+[data-theme=dark] .runtime-error { color: #ff8983; }
+@media (max-width: 520px) {
+  .runtime-line { gap: 4px; padding: 0 4px; }
+  .runtime-external, .runtime-memory span { display: none; }
+}

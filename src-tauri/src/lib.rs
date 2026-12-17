@@ -10,6 +10,7 @@ mod im_channel;
 #[cfg(desktop)]
 mod mcp_bridge;
 mod note_agent;
+mod runtime_status;
 mod platform;
 mod protocol_client;
 mod protocol_cue;
@@ -1020,9 +1021,9 @@ async fn set_app_language(
   #[cfg(desktop)]
   {
     let (toggle, quit, tooltip) = if english {
-      ("Show / Hide Window", "Quit 叠号", "叠号 · AI Account Manager")
+      ("Show / Hide Window", "Quit Strata", "Strata · AI Account Manager")
     } else {
-      ("显示 / 隐藏窗口", "退出叠号", "叠号 · AI 助手账号切换器")
+      ("显示 / 隐藏窗口", "退出叠境", "叠境 Strata · AI 助手账号切换器")
     };
     let items = app.state::<TrayItems>();
     items.toggle.set_text(toggle).map_err(|err| err.to_string())?;
@@ -1606,6 +1607,30 @@ async fn get_browser_bridge_status(
 }
 
 #[tauri::command]
+async fn get_runtime_status(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  include_logs: bool,
+) -> Result<runtime_status::Status, String> {
+  if webview.label() != "manager" {
+    return Err("manager only".into());
+  }
+  #[cfg(desktop)]
+  return Ok(runtime_status::snapshot(&mgr, include_logs).await);
+  #[cfg(not(desktop))]
+  Err("desktop only".into())
+}
+
+#[tauri::command]
+fn clear_runtime_logs(webview: tauri::Webview) -> Result<(), String> {
+  if webview.label() != "manager" {
+    return Err("manager only".into());
+  }
+  runtime_status::clear();
+  Ok(())
+}
+
+#[tauri::command]
 async fn get_local_mcp_status(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
@@ -1710,7 +1735,9 @@ async fn test_mcp_server(
   }
   #[cfg(desktop)]
   {
-    match mcp_bridge::list_server_tools(&config).await {
+    let result = mcp_bridge::list_server_tools(&config).await;
+    runtime_status::record("external", if result.is_ok() { "connected" } else { "connectFailed" });
+    match result {
       Ok(tools) => Ok(McpToolTestResult {
         ok: true,
         tools,
@@ -2277,7 +2304,7 @@ async fn account_auth(
   is_register: bool,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
-    return Err("仅账号管理页可以登录叠号账号".to_string());
+    return Err("仅账号管理页可以登录叠境账号".to_string());
   }
   mgr
     .account_auth(&app, server_url, username, password, invite_code, is_register)
@@ -2328,7 +2355,7 @@ async fn account_logout(
   webview: tauri::Webview,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
-    return Err("仅账号管理页可以退出叠号账号".to_string());
+    return Err("仅账号管理页可以退出叠境账号".to_string());
   }
   mgr.account_logout(&app).await
 }
@@ -2888,6 +2915,17 @@ async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> 
 }
 
 #[tauri::command]
+async fn prefetch_update(app: AppHandle, request: InstallUpdateRequest) -> Result<(), String> {
+  #[cfg(windows)]
+  return updater::prefetch_update(&app, request).await;
+  #[cfg(not(windows))]
+  {
+    let _ = (app, request);
+    Err("仅 Windows 支持后台下载更新".into())
+  }
+}
+
+#[tauri::command]
 async fn download_and_install_update(
   app: AppHandle,
   request: InstallUpdateRequest,
@@ -3055,7 +3093,7 @@ pub fn run() {
 
         let toggle_item = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏窗口", true, None::<&str>)?;
         let sep_item = PredefinedMenuItem::separator(app)?;
-        let quit_item = MenuItem::with_id(app, "tray_quit", "退出叠号", true, None::<&str>)?;
+        let quit_item = MenuItem::with_id(app, "tray_quit", "退出叠境", true, None::<&str>)?;
         let tray_menu = Menu::with_items(app, &[&toggle_item, &sep_item, &quit_item])?;
         let tray_icon = match app.default_window_icon().cloned() {
           Some(icon) => icon,
@@ -3064,7 +3102,7 @@ pub fn run() {
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
-          .tooltip("叠号 · AI 助手账号切换器")
+          .tooltip("叠境 Strata · AI 助手账号切换器")
           .show_menu_on_left_click(false)
           .on_menu_event(|app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
@@ -3095,20 +3133,10 @@ pub fn run() {
           .title(APP_TITLE)
           .inner_size(1240.0, 800.0)
           .min_inner_size(760.0, 520.0);
-        #[cfg(target_os = "macos")]
-        let main_window_builder = main_window_builder
-          .title_bar_style(tauri::TitleBarStyle::Overlay)
-          .hidden_title(true);
         #[cfg(windows)]
         let main_window_builder = main_window_builder.decorations(false);
         let main_window = main_window_builder.build()?;
         let initial_zoom = session_mgr.ui_zoom_factor();
-        #[cfg(target_os = "macos")]
-        platform::position_macos_traffic_lights(
-          &main_window,
-          28.0 * initial_zoom,
-          39.0 * initial_zoom,
-        );
 
         let manager_builder =
           tauri::webview::WebviewBuilder::new("manager", tauri::WebviewUrl::App("index.html".into()))
@@ -3135,11 +3163,6 @@ pub fn run() {
           tauri::WindowEvent::Resized(_)
           | tauri::WindowEvent::Moved(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
-            #[cfg(target_os = "macos")]
-            if let Some(win) = app_for_resize.get_window("main") {
-              let z = mgr_for_resize.ui_zoom_factor();
-              platform::position_macos_traffic_lights(&win, 28.0 * z, 39.0 * z);
-            }
             let app_inner = app_for_resize.clone();
             let mgr_inner = Arc::clone(&mgr_for_resize);
             tauri::async_runtime::spawn(async move {
@@ -3148,11 +3171,6 @@ pub fn run() {
           }
           tauri::WindowEvent::Focused(focused) => {
             mgr_for_resize.set_main_window_focused(*focused);
-            #[cfg(target_os = "macos")]
-            if let Some(win) = app_for_resize.get_window("main") {
-              let z = mgr_for_resize.ui_zoom_factor();
-              platform::position_macos_traffic_lights(&win, 28.0 * z, 39.0 * z);
-            }
             if *focused {
               let app_inner = app_for_resize.clone();
               let mgr_inner = Arc::clone(&mgr_for_resize);
@@ -3354,6 +3372,8 @@ pub fn run() {
       update_computer_use_settings,
       stop_desktop_control,
       resolve_desktop_approval,
+      get_runtime_status,
+      clear_runtime_logs,
       get_local_mcp_status,
       update_local_mcp_server,
       upsert_mcp_server,
@@ -3367,6 +3387,7 @@ pub fn run() {
       save_site_adapter_overrides,
       reset_site_adapter_overrides,
       check_for_updates,
+      prefetch_update,
       download_and_install_update,
       get_community_qr,
       window_control,
