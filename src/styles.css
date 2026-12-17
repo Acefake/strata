@@ -9734,7 +9734,7 @@ body,
   color: #07c160;
 }
 
-.wx-desktop > .inline-modal {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal {
   position: fixed;
   inset: 0;
   z-index: 90;
@@ -9745,37 +9745,37 @@ body,
   background: rgba(15, 23, 42, 0.42);
 }
 
-.wx-desktop > .inline-modal .modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card {
   width: min(500px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   overflow-y: auto;
   margin: 0;
 }
 
-.wx-desktop > .inline-modal .sync-modal-card,
-.wx-desktop > .inline-modal .group-modal-card,
-.wx-desktop > .inline-modal .group-knowledge-modal-card,
-.wx-desktop > .inline-modal .proxy-pool-modal,
-.wx-desktop > .inline-modal .ext-agents-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .sync-modal-card,
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .group-modal-card,
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .group-knowledge-modal-card,
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .proxy-pool-modal,
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .ext-agents-card {
   width: min(620px, calc(100vw - 48px));
 }
 
-.wx-desktop > .inline-modal .settings-modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .settings-modal-card {
   width: min(680px, calc(100vw - 48px));
   height: min(640px, 82vh, calc(100vh - 48px));
   max-height: min(82vh, 700px);
   overflow: hidden;
 }
 
-.wx-desktop > .inline-modal .dashboard-modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .dashboard-modal-card {
   width: min(860px, calc(100vw - 48px));
 }
 
-.wx-desktop > .inline-modal .note-editor-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .note-editor-card {
   width: min(680px, calc(100vw - 48px));
 }
 
-.wx-desktop > .inline-modal .media-preview-modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .media-preview-modal-card {
   width: min(860px, calc(100vw - 48px));
 }
 
@@ -12265,7 +12265,7 @@ body.wx-col-resizing * {
   box-shadow: 0 0 0 1.5px var(--bg-rail, #eef2f7);
 }
 
-.wx-desktop > .inline-modal .brain-modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .brain-modal-card {
   width: min(580px, calc(100vw - 48px));
   max-height: min(84vh, 700px);
   overflow: hidden;
@@ -12543,14 +12543,14 @@ body.wx-col-resizing * {
   width: 4px;
 }
 
-.wx-desktop > .inline-modal {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   background: rgba(15, 23, 42, 0.24);
   z-index: 40;
 }
 
-.wx-desktop > .inline-modal .modal-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card {
   background: var(--glass-surface-strong);
   border: 1px solid var(--glass-border);
   border-radius: var(--control-r);
@@ -12561,19 +12561,19 @@ body.wx-col-resizing * {
 
 
 
-:root[data-theme="dark"] .wx-desktop > .inline-modal .modal-card {
+:root[data-theme="dark"] :is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card {
   background: var(--glass-surface-strong);
   border-color: var(--glass-border);
 }
 
 /* Modal FLIP content fade-in (160ms cubic-bezier(.2,.8,.2,1)) */
-.wx-desktop > .inline-modal .modal-card.lg-morph-card > * {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card.lg-morph-card > * {
   opacity: 0;
   transform: translate3d(0, 4px, 0) scale(0.985);
   transition: opacity 160ms var(--lg-ease), transform 160ms var(--lg-ease);
 }
 
-.wx-desktop > .inline-modal .modal-card.lg-morph-card.lg-morph-ready > * {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card.lg-morph-card.lg-morph-ready > * {
   opacity: 1;
   transform: translate3d(0, 0, 0) scale(1);
 }
@@ -12690,7 +12690,7 @@ body.wx-col-resizing * {
 :root[data-perf-mode="true"] .wx-desktop .wx-stage,
 :root[data-perf-mode="true"] .wx-desktop .glass-topbar,
 :root[data-perf-mode="true"] .wx-desktop .glass-split-left-card,
-:root[data-perf-mode="true"] .wx-desktop > .inline-modal .modal-card,
+:root[data-perf-mode="true"] :is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card,
 :root[data-perf-mode="true"] .wx-desktop .wx-plus-menu {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -13480,7 +13480,7 @@ body.wx-col-resizing * {
 }
 
 /* Two-Column Frosted Settings Modal (Desktop) */
-.wx-desktop > .inline-modal .settings-modal-card.is-two-col {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .settings-modal-card.is-two-col {
   width: min(780px, calc(100vw - 48px));
   height: min(610px, 84vh, calc(100vh - 48px));
   max-height: min(84vh, 660px);
@@ -13633,7 +13633,7 @@ body.wx-col-resizing * {
 }
 
 /* Quick Command Palette Modal */
-.wx-desktop > .inline-modal .cmd-palette-card {
+:is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .cmd-palette-card {
   width: min(560px, calc(100vw - 48px));
   padding: 14px;
   display: flex;
@@ -14594,7 +14594,7 @@ body.wx-split-dragging {
   height: 44px;
   border-radius: 12px;
   background: var(--primary, #2563eb);
-  color: #fff;
+  color: var(--on-action, #fff);
   font-size: 18px;
   font-weight: 700;
   display: flex;
@@ -14618,7 +14618,7 @@ body.wx-split-dragging {
   padding: 5px 12px;
   border-radius: var(--control-r);
   background: var(--primary, #2563eb);
-  color: #fff;
+  color: var(--on-action, #fff);
   font-size: 12px;
   font-weight: 600;
   flex-shrink: 0;
@@ -14702,7 +14702,7 @@ body.wx-split-dragging {
   height: 44px;
   border-radius: 50%;
   background: var(--primary, #2563eb);
-  color: #fff;
+  color: var(--on-action, #fff);
   font-size: 18px;
   font-weight: 700;
   display: flex;
@@ -14861,6 +14861,7 @@ body.wx-split-dragging {
   line-height: 1.55;
 }
 .tool-activity > summary {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -14871,6 +14872,9 @@ body.wx-split-dragging {
   user-select: none;
 }
 .tool-activity > summary::-webkit-details-marker { display: none; }
+.tool-activity .activity-title { overflow-wrap: anywhere; }
+.tool-activity > summary svg, .tool-activity > summary::after { flex-shrink: 0; }
+.tool-activity .tool-detail { white-space: pre-wrap; }
 .tool-activity > summary:hover { color: var(--text-main); }
 .tool-activity > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 .tool-activity > summary::after {

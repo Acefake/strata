@@ -1226,16 +1226,21 @@ impl SessionManager {
         let key_act = key.clone();
         let proxy_act = proxy_url.cloned();
         tauri::async_runtime::spawn(async move {
+          let turn_id = mid.clone();
           mgr_act
-            .handle_direct_reply_desktop_actions(
-              &app_act,
-              &key_act,
-              &proxy_act,
-              &acc_tz,
-              "",
-              &mid,
-              &raw_reply,
-            )
+            .trace_turn(&app_act, None, turn_id, async {
+              mgr_act
+                .handle_direct_reply_desktop_actions(
+                  &app_act,
+                  &key_act,
+                  &proxy_act,
+                  &acc_tz,
+                  "",
+                  &mid,
+                  &raw_reply,
+                )
+                .await;
+            })
             .await;
         });
       }

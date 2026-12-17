@@ -1858,16 +1858,10 @@ impl SessionManager {
       return Err("该账号暂无可复制的 Cookie，请先登录".to_string());
     };
 
-    let result = async {
-      platform::verify_desktop_profile_binding(&webview, uuid, &profile_dir).await?;
-      Self::read_windows_webview_cookies(webview.clone(), url).await
-    }
-    .await;
-    if permit.is_some() {
-      let _ = webview.close();
-    }
-    drop(permit);
-    result
+    // A caller can cancel the read while WebView2 is still responding.
+    let _temporary = platform::PendingWebview(permit.as_ref().map(|_| webview.clone()));
+    platform::verify_desktop_profile_binding(&webview, uuid, &profile_dir).await?;
+    Self::read_windows_webview_cookies(webview, url).await
   }
 
   #[cfg(windows)]

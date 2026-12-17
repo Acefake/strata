@@ -14,9 +14,9 @@ function key(node: Node): string | undefined {
 function patchElement(current: Element, next: Element) {
   // Read form defaults before changing attributes. An edit can be ahead of a snapshot.
   const updateValue = current instanceof HTMLInputElement && next instanceof HTMLInputElement
-    && current.type !== "file" && current.defaultValue !== next.defaultValue;
+    && current.type !== "file" && (current.defaultValue !== next.defaultValue || current !== document.activeElement);
   const updateText = current instanceof HTMLTextAreaElement && next instanceof HTMLTextAreaElement
-    && current.defaultValue !== next.defaultValue;
+    && (current.defaultValue !== next.defaultValue || current !== document.activeElement);
   for (const attr of Array.from(current.attributes)) {
     if (!next.hasAttribute(attr.name) && attr.name !== "data-prog-scroll-expected" &&
         attr.name !== "data-user-scrolled" && attr.name !== "data-user-interacted") {
@@ -78,7 +78,7 @@ export function patchChildren(parent: Element, next: ParentNode) {
     }
     if (old instanceof Element && child instanceof Element) {
       // isEqualNode compares attributes, not the live state of a checkbox or select.
-      if (!old.isEqualNode(child) || old.matches("select,input") || old.querySelector("select,input")) {
+      if (!old.isEqualNode(child) || old.matches("select,input,textarea") || old.querySelector("select,input,textarea")) {
         patchElement(old, child);
       }
     } else if (old.nodeValue !== child.nodeValue) old.nodeValue = child.nodeValue;

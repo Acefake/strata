@@ -25,15 +25,11 @@ export function installReplay(state: ManagerSnapshot) {
             state.activeGroupId = String(args.groupId);
             return structuredClone(state);
           case "get_manager_state": return structuredClone(state);
-          case "stop_group_relay":
           case "retry_group_message": {
             const group = state.groupChats.find(g => g.id === args.groupId);
             if (!group) throw Error("Wrong group");
             for (const msg of group.messages) {
-              if (cmd === "stop_group_relay" && msg.status === "streaming") {
-                msg.status = "error";
-                msg.error = "cancelled";
-              } else if (cmd === "retry_group_message" && msg.id === args.msgId) {
+              if (msg.id === args.msgId) {
                 msg.status = "streaming";
                 msg.error = null;
               }
@@ -169,9 +165,17 @@ export async function replay({ scenario, ticks }: { scenario: string, ticks: num
     if (textFor(msg.id).trim() !== msg.content) throw Error("Pre-terminal mismatch " + msg.id);
   }
   if (scenario === "S2") {
-    find("#group-stop-relay-btn, [data-stop-group-relay]").click();
+    // Simulate cancellation by the backend. The chat no longer exposes a stop control.
+    if (document.querySelector("#group-stop-relay-btn, [data-stop-group-relay], .tool-activity")) {
+      throw Error("Unexpected chat controls");
+    }
+    for (const msg of streams) {
+      msg.status = "error";
+      msg.error = "cancelled";
+    }
+    emit("manager-state-changed", structuredClone(state));
     await paint();
-    if (streams.some(m => m.status !== "error")) throw Error("Stop did not reach every stream");
+    if (document.querySelectorAll("[data-retry-msg-id]").length < streams.length) throw Error("Missing retry actions");
     emit("manager-stream-text", ["group:g0", "s0", "late after stop"]);
     await paint();
     if (textFor("s0").includes("late after stop")) throw Error("Late update overwrote stop");

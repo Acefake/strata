@@ -1,5 +1,5 @@
-import { rememberToolDisclosure, renderToolActivity } from "./modules/chat/toolActivity";
 /// <reference types="vite/client" />
+import { isUpgrade, settingsKeywords } from "./ui/settingsHelpers";
 import { version as appVersion } from "../src-tauri/tauri.conf.json";
 import licenseText from "../LICENSE?raw";
 import { resendGroupMessage } from "./modules/group-chat";
@@ -1669,6 +1669,7 @@ function ensureXiaodouQrLifecycle(
 }
 let harkStageBusy = false;
 let harkStageError = "";
+let directSearchRevision = 0;
 let directSearchOpen = false;
 let directSearchQuery = "";
 let groupSearchOpen = false;
@@ -1874,7 +1875,7 @@ const EXTERNAL_AGENT_PRESETS: Array<{
 ];
 
 declare const __UI_ICONS__: typeof import("../scripts/ui-icons").uiIcons;
-const ICON_STOP_CHAT = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>';
+
 const uiIcons = __UI_ICONS__;
 const {
   ICON_PROXY_STATUS, ICON_REFRESH, ICON_EDIT, ICON_TRASH, ICON_USER_PLUS, ICON_UPDATE,
@@ -2759,7 +2760,7 @@ function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
     const key = `${width.toFixed(1)}|${topOffset.toFixed(1)}|${rightInset.toFixed(1)}|${bottomInset.toFixed(1)}|${vw.toFixed(1)}|${vh.toFixed(1)}`;
     if (lastSyncedDesktopLayoutKey === key) return;
     lastSyncedDesktopLayoutKey = key;
-    void invoke<void>("set_desktop_left_pane_width", {
+    desktopLayoutPending = invoke<void>("set_desktop_left_pane_width", {
       width,
       topOffset,
       rightInset,
@@ -2992,7 +2993,6 @@ function setDesktopSplitViewMode(next: DesktopSplitViewMode): void {
     splitTab.onSplitActivate?.(buildDesktopExtensionContext(snapshot));
   }
   lastSyncedDesktopLayoutKey = "";
-  syncDesktopOverlayActive();
   rerenderPreservingScroll();
   syncDesktopLeftPaneWidthToBackend(true);
 }
@@ -3027,7 +3027,6 @@ function computeDesktopSplitLayout(): {
 }
 let groupTargetPopoverOpen = false;
 const groupTaskSummaryExpanded: Record<string, boolean> = {};
-let groupStoppingId = "";
 type DesktopChatSortMode = "manual" | "recent";
 function loadDesktopChatSortMode(): DesktopChatSortMode {
   try {
@@ -3126,6 +3125,8 @@ function computeDockNavAvailableHeight(selector = ".wx-left-rail.lg-dock-rail"):
 }
 
 let lastSyncedDesktopOverlayActive = false;
+let lastPopoverOpen = false;
+let desktopLayoutPending = Promise.resolve();
 
 function unreadKeyForExtensionTarget(target: ExtensionUnreadTarget): string {
   return target.kind === "group"
@@ -3195,7 +3196,7 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
     searchQuery: desktopSearchQuery,
     splitLeftVisible: isDesktopSplitLeftVisible(),
     splitRightVisible: isDesktopSplitRightVisible(),
-    hasOverlayModal: modal.kind !== "none" || hasActiveExtensionModal(),
+    hasOverlayModal: modal.kind !== "none" || hasActiveExtensionModal() || statusPopoverOpen(),
     ensureSplitRightVisible() {
       if (isDesktopSplitWorkspaceActive() && desktopSplitViewMode === "left") {
         desktopSplitViewMode = "both";
@@ -3214,7 +3215,6 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
       if (snapshot) {
         findDesktopExtensionTab(tab)?.onSelect?.(buildDesktopExtensionContext(snapshot));
       }
-      syncDesktopOverlayActive();
       rerenderPreservingScroll();
     },
     rerender: rerenderPreservingScroll,
@@ -3278,12 +3278,21 @@ document.addEventListener("toggle", event => {
 function syncDesktopOverlayActive(): void {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
   const shouldHide = modal.kind !== "none" || workspaceHidesWebview(snapshot);
-  if (lastSyncedDesktopOverlayActive === shouldHide) return;
+  const hideExtra = statusPopoverOpen();
+  if (lastSyncedDesktopOverlayActive === shouldHide && lastPopoverOpen === hideExtra) return;
   lastSyncedDesktopOverlayActive = shouldHide;
-  void invoke<ManagerSnapshot>("set_modal_active", { active: shouldHide })
-    .catch(() => {
-      if (lastSyncedDesktopOverlayActive === shouldHide) lastSyncedDesktopOverlayActive = !shouldHide;
-    });
+  lastPopoverOpen = hideExtra;
+  const sync = async () => {
+    if (!shouldHide) {
+      syncDesktopLeftPaneWidthToBackend(true);
+      await desktopLayoutPending;
+      if (lastSyncedDesktopOverlayActive) return;
+    }
+    await invoke<ManagerSnapshot>("set_modal_active", { active: shouldHide, hideExtra });
+  };
+  void sync().catch(() => {
+    if (lastSyncedDesktopOverlayActive === shouldHide) lastSyncedDesktopOverlayActive = !shouldHide;
+  });
 }
 
 function canShowDesktopDrawer(): boolean {
@@ -4208,7 +4217,6 @@ function revealConversation(): void {
     desktopSplitViewMode = "both";
     saveDesktopSplitSocialState();
   }
-  syncDesktopOverlayActive();
 }
 
 function selectWorkspaceTab(next: DesktopTab): void {
@@ -4229,7 +4237,6 @@ function selectWorkspaceTab(next: DesktopTab): void {
   if (extTab && snapshot) {
     extTab.onSelect?.(buildDesktopExtensionContext(snapshot));
   }
-  syncDesktopOverlayActive();
   rerenderPreservingScroll();
   syncDesktopLeftPaneWidthToBackend(true);
 }
@@ -6896,7 +6903,7 @@ function saveUpdateSetting(key: string, value: string): boolean {
 function showUpgradeNotes(): void {
   const previous = readUpdateSetting(versionKey);
   if (previous === appVersion) return;
-  const upgraded = previous && appVersion.localeCompare(previous, "en", { numeric: true }) > 0;
+  const upgraded = previous && isUpgrade(previous, appVersion);
   if (upgraded && readUpdateSetting(changelogKey) !== "false") {
     if (modal.kind !== "none" || hasActiveExtensionModal()) {
       window.setTimeout(showUpgradeNotes, 1000);
@@ -7135,7 +7142,8 @@ async function setModal(
   const wasOverlay = wasActive;
   const nextOverlay = isActive || Boolean(snapshot && !isMobilePlatform(snapshot.platform) && workspaceHidesWebview(snapshot));
   modal = next;
-  if (wasOverlay !== nextOverlay) {
+  // Desktop render measures the restored stage before revealing native views.
+  if (wasOverlay !== nextOverlay && (nextOverlay || !snapshot || isMobilePlatform(snapshot.platform))) {
     lastSyncedDesktopOverlayActive = nextOverlay;
     suppressStateChangedRenderDuringSetModal = true;
     try {
@@ -8516,7 +8524,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         <span class="settings-nav-icon" aria-hidden="true">${tb.id === "update" ? ICON_UPDATE : tb.id === "sync" ? ICON_SYNC : uiIcons[tb.id]}</span>
                         <span>${escapeHtml(tb.label)}</span>
                         ${tb.id === "update" && updateState.result?.hasUpdate ? '<span class="settings-update-dot" aria-hidden="true"></span>' : ""}
-                        <span hidden class="settings-keywords">${tb.id === "pools" ? [t("全局前置代理"), t("订阅节点"), t("手动节点"), "TUN IPv6"].map(escapeHtml).join(" ") : tb.id === "update" ? [t("检查更新"), t("许可协议"), t("问题反馈"), "Apache-2.0", "ldjx7", "Acefake"].map(escapeHtml).join(" ") : ""}${escapeHtml(Array.from(panels[tb.id].matchAll(/class="(?:setting-label|appearance-title|settings-group-title|modal-desc|modal-hint|appearance-sub)"[^>]*>([^<]+)/g), m => m[1]).join(" "))}</span>
+                        <span hidden class="settings-keywords">${escapeHtml(settingsKeywords(tb.id, t))} ${escapeHtml(Array.from(panels[tb.id].matchAll(/class="(?:setting-label|appearance-title|settings-group-title|modal-desc|modal-hint|appearance-sub)"[^>]*>([^<]+)/g), m => m[1]).join(" "))}</span>
                       </button>
                     `
                   )
@@ -12457,6 +12465,12 @@ function chatPage(state: ManagerSnapshot, owner: string, recent: GroupChatMessag
 
 const loadingHistory = new Set<string>();
 
+function renderReplyPlaceholder(msg: GroupChatMessage, hasBody: boolean): string {
+  if (hasBody || msg.error || msg.pendingApproval || (msg.status !== "sending" && msg.status !== "streaming")) return "";
+  const label = msg.stageLabel || (msg.status === "sending" ? t("思考中…") : t("输入中…"));
+  return `<span class="reply-placeholder" role="status" aria-label="${escapeHtml(tBackend(label))}"><i></i><i></i><i></i></span>`;
+}
+
 function renderHistory({ owner, before, history }: ReturnType<typeof chatPage>): string {
   const button = before > 0
     ? `<button class="mini-link-btn" type="button" data-history-owner="${escapeHtml(owner)}" data-history-before="${before}" ${loadingHistory.has(owner) ? "disabled" : ""}>${tHtml("加载更早的消息")}</button>`
@@ -12469,7 +12483,6 @@ function renderHistory({ owner, before, history }: ReturnType<typeof chatPage>):
       <div class="group-msg-col">
         <div class="group-msg-head">${escapeHtml(name)} · ${escapeHtml(formatChatDividerTime(message.createdAtMs))}</div>
         <div class="group-bubble ${role}">
-          ${role === "assistant" ? renderToolActivity(message, getLanguage() === "en") : ""}
           <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(content || message.error || "", [])}</div>
           ${renderMessageMediaHtml(message.media ?? [])}
         </div>
@@ -12531,7 +12544,6 @@ async function loadHistory(button: HTMLButtonElement): Promise<void> {
   }
 }
 
-document.addEventListener("click", rememberToolDisclosure, true);
 
 function renderDirectMessageActions(msg: GroupChatMessage, mobile: boolean): string {
   const id = escapeHtml(msg.id);
@@ -12550,16 +12562,17 @@ function renderDirectMessageActions(msg: GroupChatMessage, mobile: boolean): str
   return buttons.length ? `<div class="chat-msg-actions ${user ? "user" : "assistant"}">${buttons.join("")}</div>` : "";
 }
 
-function swapDirectTopicDraft(key: string, before: CueDirectChatRecord | undefined, after: CueDirectChatRecord) {
-  // The first topic can receive its id only when the backend archives it.
+function swapDirectTopicDraft(key: string, previous: string | undefined, after: CueDirectChatRecord, roleIds: string[]) {
   const prefix = `${key}:topic:`;
-  const previous = before?.activeTopicId || after.archivedTopics?.[0]?.id;
   const restored = prefix + after.activeTopicId;
   const retained = new Set(after.archivedTopics?.map(topic => prefix + topic.id));
+  // Empty role conversations are not archived, but may still have unsent drafts.
+  for (const id of roleIds) retained.add(prefix + "cue-agent-" + id);
   function swap<T>(drafts: Record<string, T>) {
     if (previous && drafts[key]) drafts[prefix + previous] = drafts[key];
     delete drafts[key];
     if (drafts[restored]) drafts[key] = drafts[restored];
+    delete drafts[restored];
     for (const id of Object.keys(drafts)) {
       if (id.startsWith(prefix) && !retained.has(id)) delete drafts[id];
     }
@@ -12568,13 +12581,30 @@ function swapDirectTopicDraft(key: string, before: CueDirectChatRecord | undefin
   swap(directAttachedFiles);
 }
 
-async function changeDirectTopic(state: ManagerSnapshot, providerId: ProviderId, uuid: string, topicId?: string) {
+type CueRoleChange = { run: () => Promise<ManagerSnapshot>; deleting?: string };
+
+async function changeDirectTopic(state: ManagerSnapshot, providerId: ProviderId, uuid: string, action?: string | CueRoleChange) {
   const generation = navSwitchGen;
+  const searchRevision = directSearchRevision;
   const target = (c: CueDirectChatRecord) => (c.providerId ?? "cue") === providerId && c.accountUuid === uuid;
-  const before = state.cueDirectChats?.find(target);
+  const live = snapshot ?? state;
+  const before = live.cueDirectChats?.find(target);
+  const cueAccount = (s: ManagerSnapshot) => providerId === "cue"
+    ? s.accounts.find(a => a.providerId === "cue" && a.uuid === uuid) : undefined;
+  const account = cueAccount(live);
+  const activeRole = account?.activeCueAgentUid || account?.cueAgents?.[0]?.agentUid;
+  const previous = before?.activeTopicId || (activeRole ? "cue-agent-" + activeRole : undefined);
+  const role = typeof action === "object" ? action : undefined;
   const key = `${providerId}:${uuid}`;
   if (loadingDirectAttachments.has(key)) throw new Error(t("正在读取附件，请稍后再试。"));
-  if (!topicId && !before?.messages.length && (cueDirectDrafts[key] || directAttachedFiles[key]?.length)) {
+  const deleting = role?.deleting ? "cue-agent-" + role.deleting : undefined;
+  const hasDraft = (id: string) => Boolean(cueDirectDrafts[id]?.trim() || directAttachedFiles[id]?.length);
+  const deletingDraft = deleting && hasDraft(deleting === previous ? key : key + ":topic:" + deleting);
+  // Empty temporary topics are discarded by the backend when a role is selected.
+  const retainedRole = account?.cueAgents?.some(agent => previous === "cue-agent-" + agent.agentUid);
+  const changesRole = role && (!role.deleting || role.deleting === activeRole);
+  const losesEmptyTopic = !before?.messages.length && (!action || (changesRole && !retainedRole));
+  if (deletingDraft || (losesEmptyTopic && hasDraft(key))) {
     throw new Error(t("当前新对话有未发送的内容，请先发送或清空后再切换话题。"));
   }
   if (cueDirectSending || topicBusy(before)) {
@@ -12584,15 +12614,22 @@ async function changeDirectTopic(state: ManagerSnapshot, providerId: ProviderId,
   switchingTopicKey = key;
   try {
     rerenderPreservingScroll();
-    const next = topicId
-      ? await invoke<ManagerSnapshot>("switch_direct_chat_topic", { providerId, uuid, topicId })
+    const next = role ? await role.run() : action
+      ? await invoke<ManagerSnapshot>("switch_direct_chat_topic", { providerId, uuid, topicId: action })
       : await invoke<ManagerSnapshot>("clear_direct_chat", { providerId, uuid });
     // The backend already switched this account, even if the user navigated away.
     const after = next.cueDirectChats?.find(target);
-    if (after) swapDirectTopicDraft(key, before, after);
+    const changed = !role || (changesRole && after?.activeTopicId !== previous);
+    if (after && changed) {
+      const archived = !role || before?.messages.length ? after.archivedTopics?.[0]?.id : undefined;
+      swapDirectTopicDraft(key, before?.activeTopicId || archived || previous, after,
+        cueAccount(next)?.cueAgents?.map(agent => agent.agentUid) ?? []);
+    }
     if (generation !== navSwitchGen) return false;
-    directSearchOpen = false;
-    directSearchQuery = "";
+    if (changed && searchRevision === directSearchRevision) {
+      directSearchOpen = false;
+      directSearchQuery = "";
+    }
     snapshot = next;
     return true;
   } finally {
@@ -12694,16 +12731,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                 `${cfg.providerId}:${cfg.uuid}`,
                 msg
               );
-              const bodyContent =
-                displayDirectContent.trim() || mediaHtml
-                  ? `${displayDirectContent.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayDirectContent, [])}</div>` : ""}${mediaHtml}`
-                  : hasNoteActions || !isMobile
-                    ? ""
-                    : msg.status === "sending"
-                      ? `<div class="group-msg-pending">${tHtml("已建立连接，正在思考…")}</div>`
-                      : msg.status === "streaming"
-                        ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
-                        : "";
+              const placeholder = renderReplyPlaceholder(msg, Boolean(displayDirectContent.trim() || mediaHtml || hasNoteActions));
+              const bodyContent = (displayDirectContent.trim()
+                ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayDirectContent, [])}</div>`
+                : "") + mediaHtml;
               const approvalHtml =
                 msg.status === "waiting_approval" && msg.pendingApproval
                   ? `<div class="direct-approval-card">
@@ -12730,19 +12761,13 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                       </div>
                     </div>`
                   : "";
-              const cancelBtnHtml =
-                msg.status === "sending" || msg.status === "streaming" || msg.status === "queued"
-                  ? `<button class="mini-link-btn" data-direct-cancel-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("停止")}</button>`
-                  : "";
-              const mobileMeta = isMobile && (statusPill || cancelBtnHtml)
-                ? `<div class="group-msg-meta">${statusPill}${cancelBtnHtml}</div>`
+              const progressLabel = placeholder ? "" : msg.status === "queued" ? tHtml("排队中…") : statusPill;
+              const mobileMeta = isMobile && progressLabel
+                ? `<div class="group-msg-meta">${progressLabel}</div>`
                 : "";
-              const progressLabel = !isMobile && cancelBtnHtml && msg.stageLabel
-                ? escapeHtml(tBackend(msg.stageLabel))
-                : msg.status === "queued" ? tHtml("排队中…") : statusPill;
               const progress = isMobile ? "" : `
-                <div class="brain-progress"${cancelBtnHtml ? ' role="status"' : ""}>
-                  ${progressLabel ? `<span>${progressLabel}</span>` : ""}${cancelBtnHtml}
+                <div class="brain-progress">
+                  ${progressLabel ? `<span role="status">${progressLabel}</span>` : ""}
                   <time>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</time>
                 </div>`;
               return `
@@ -12752,7 +12777,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                   <div class="group-msg-main">
                     ${mobileMeta}
                     <div class="group-bubble assistant ${msg.status === "needs_auth" || msg.status === "waiting_approval" ? "needs-auth" : msg.status === "error" ? "has-error" : ""}">
-                      ${renderToolActivity(msg, getLanguage() === "en")}
+                      ${placeholder}
                       ${bodyContent}
                       ${approvalHtml}
                       ${noteActionsHtml}
@@ -12898,11 +12923,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
               title="${escapeHtml(inputPlaceholder)}"
             >${escapeHtml(draftVal)}</textarea>
           </div>
-          ${
-            hasBusyMsg
-              ? `<button id="cue-direct-stop-btn" class="btn primary group-send-btn" type="button" title="${tHtml("停止")}" aria-label="${tHtml("停止")}" data-stop-msg-id="${escapeHtml(allMessages.slice().reverse().find((m) => m.status === "sending" || m.status === "streaming" || m.status === "queued")?.id ?? "")}">${ICON_STOP_CHAT}</button>`
-              : `<button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button" title="${tHtml(cueDirectSending ? "发送中…" : "发送")}" aria-label="${tHtml(cueDirectSending ? "发送中…" : "发送")}" ${cueDirectSending ? "disabled" : ""}>${ICON_SEND}</button>`
-          }
+          <button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button"
+            title="${tHtml("发送")}" aria-label="${tHtml("发送")}" ${hasBusyMsg || cueDirectSending ? "disabled" : ""}>${ICON_SEND}</button>
         </div>
       </div>
     </${wrapTag}>
@@ -14242,23 +14264,6 @@ function computeGroupMemberAliasesForRender(
   );
 }
 
-function hasActiveGroupRelay(group: GroupChatRecord): boolean {
-  return group.messages.some(
-    (m) =>
-      m.role === "assistant" &&
-      (m.status === "queued" ||
-        m.status === "sending" ||
-        m.status === "streaming" ||
-        m.status === "waiting_approval")
-  );
-}
-
-function renderGroupStopButtonHtml(group: GroupChatRecord, inline = false): string {
-  if (!hasActiveGroupRelay(group)) return "";
-  const stopping = groupStoppingId === group.id;
-  return `<button ${inline ? 'data-stop-group-relay="1"' : 'id="group-stop-relay-btn"'} class="btn primary group-send-btn" type="button" aria-label="${stopping ? tHtml("停止中...") : tHtml("停止")}" title="${tHtml("立即中止当前群聊所有进行中与排队接力")}" ${stopping ? "disabled" : ""}>${ICON_STOP_CHAT}</button>`;
-}
-
 function renderGroupTaskSummaryBarHtml(state: ManagerSnapshot, group: GroupChatRecord): string {
   if (!hasProExtensions()) return "";
   const cards = group.taskCards ?? [];
@@ -14369,7 +14374,6 @@ function renderGroupRoundStatusBarHtml(state: ManagerSnapshot, group: GroupChatR
       return `<span class="group-round-chip ${cls}"><span class="group-round-name">${escapeHtml(name)}</span><span class="group-round-badge">${escapeHtml(badge)}</span></span>`;
     })
     .join("");
-  const quickStop = renderGroupStopButtonHtml(group, true);
   return `
     <div class="group-round-status-bar">
       <span class="group-round-label">${tHtml("本轮状态")}</span>
@@ -14377,7 +14381,6 @@ function renderGroupRoundStatusBarHtml(state: ManagerSnapshot, group: GroupChatR
         ${chipsHtml}
         ${overflow > 0 ? `<span class="group-round-more">+${overflow}</span>` : ""}
       </div>
-      ${quickStop ? `<div class="group-round-ops">${quickStop}</div>` : ""}
     </div>
   `;
 }
@@ -14541,18 +14544,12 @@ function renderGroupMessagesHtml(
               activeGroup.id,
               msg
             );
-            const bodyContent =
-              displayGroupContent.trim() || mediaHtml
-                ? `${displayGroupContent.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayGroupContent, memberAliases)}</div>` : ""}${mediaHtml}`
-                : hasNoteActions || !isMobile
-                  ? ""
-                  : msg.status === "queued"
-                    ? `<div class="group-msg-pending">${tHtml("正在协调成员次序，稍后接入发言…")}</div>`
-                    : msg.status === "sending"
-                      ? `<div class="group-msg-pending">${tHtml("已收到问题，正在组织思路…")}</div>`
-                      : msg.status === "streaming"
-                        ? `<div class="group-msg-pending">${tHtml("正在输入回复内容…")}</div>`
-                        : "";
+            const placeholder = waitingDispatch ? "" : renderReplyPlaceholder(msg, Boolean(displayGroupContent.trim() || mediaHtml || hasNoteActions));
+            const bodyContent = displayGroupContent.trim() || mediaHtml
+              ? `${displayGroupContent.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayGroupContent, memberAliases)}</div>` : ""}${mediaHtml}`
+              : !hasNoteActions && isMobile && msg.status === "queued"
+                ? `<div class="group-msg-pending">${tHtml("正在协调成员次序，稍后接入发言…")}</div>`
+                : "";
 
             const canSyncReply = Boolean(
               senderKey &&
@@ -14647,12 +14644,11 @@ function renderGroupMessagesHtml(
                     <span class="group-msg-name">${escapeHtml(senderDisplayName)}</span>
                     ${meta ? `<span class="group-provider-tag">${escapeHtml(meta.providerShort)}</span>` : ""}
                     ${msg.autoRoutedChannel ? `<span class="group-auto-pill" title="${tHtml("由渠道按剩余额度自动选号")}">${tHtml("自动选号")}</span>` : ""}
-                    ${stagePill}
-                    ${statusPill}
+                    ${placeholder ? "" : stagePill + statusPill}
                   </div>
                   ` : ""}
                   <div class="group-bubble assistant ${msg.status === "needs_auth" || msg.status === "waiting_approval" ? "needs-auth" : msg.status === "error" ? "has-error" : ""}">
-                    ${renderToolActivity(msg, getLanguage() === "en")}
+                    ${placeholder}
                     ${bodyContent}
                     ${noteActionsHtml}
                     ${groupApprovalCard}
@@ -14668,7 +14664,7 @@ function renderGroupMessagesHtml(
                       ${jumpAttrs
                         ? `<button type="button" class="group-progress-sender" title="${memberTitle}" ${jumpAttrs}>${escapeHtml(senderLabel)}</button>`
                         : `<span class="group-progress-sender">${escapeHtml(senderLabel)}</span>`}
-                      ${progressLabel ? `<span role="status">${progressLabel}</span>` : ""}
+                      ${!placeholder && progressLabel ? `<span role="status">${progressLabel}</span>` : ""}
                       ${msg.autoRoutedChannel ? `<small title="${tHtml("由渠道按剩余额度自动选号")}">${tHtml("自动选号")}</small>` : ""}
                       <time>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</time>
                     </div>
@@ -15047,7 +15043,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
   const desktopToolbar = isMobile ? "" : `
           <div class="wx-composer-toolbar">
             <div class="wx-toolbar-left">
-              <span class="wx-toolbar-stop-wrap">${renderGroupStopButtonHtml(activeGroup)}</span>
               <button id="wx-group-target-popover-btn" class="wx-toolbar-chip composer-action ${hasRecipients || groupTargetPopoverOpen ? "active" : ""}" type="button" aria-expanded="${groupTargetPopoverOpen}" aria-label="${tHtml("指定接收成员（输入 @ 也可快捷点名）")} · ${escapeHtml(selectedTargetLabel)}" title="${tHtml("指定接收成员（输入 @ 也可快捷点名）")} · ${escapeHtml(selectedTargetLabel)}">${uiIcons.ICON_MENTION}${hasRecipients ? `<span>${escapeHtml(selectedTargetLabel.replace(/^@/, ""))}</span>` : ""}</button>
               <button class="wx-toolbar-chip composer-action ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" aria-pressed="${crossMemberContext}" type="button" aria-label="${tHtml("成员互看")}" title="${tHtml("成员互看")} · ${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${crossMemberContext ? uiIcons.ICON_EYE : uiIcons.ICON_EYE_OFF}</button>
             </div>
@@ -15120,7 +15115,6 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               ? `<button class="workflow-mode-btn ${allowRelayReturn ? "active" : ""}" data-toggle-relay-return="1" aria-pressed="${allowRelayReturn}" type="button">${tHtml("允许退回")}</button>`
               : ""
           }
-          <span class="wx-toolbar-stop-wrap">${renderGroupStopButtonHtml(activeGroup)}</span>
           ${relayTemplateSelectHtml}
           <button class="workflow-mode-btn ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" aria-pressed="${crossMemberContext}" type="button" title="${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${tHtml("成员互看")}</button>
         </div>
@@ -15383,7 +15377,12 @@ function render(): void {
     dialogOwner: modal,
     dialog: renderModal(snapshot, provider),
     blocked: isModalCloseBlocked(modal),
-    onClose: () => { if (!isModalCloseBlocked(modal)) void closeCurrentModal(); },
+    onClose: () => {
+      if (isModalCloseBlocked(modal)) return;
+      if (modal.kind === "none") {
+        if (closeActiveExtensionModal()) rerenderPreservingScroll();
+      } else void closeCurrentModal();
+    },
   };
   if (isMobile) {
     syncDesktopNoticeAutoDismiss(snapshot);
@@ -15596,28 +15595,6 @@ function bindGroupLiveStatusEvents(): void {
         status: nextStatus,
         owner: null,
       });
-    }, options);
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("#group-stop-relay-btn, [data-stop-group-relay]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (groupStoppingId === gid) return;
-      groupStoppingId = gid;
-      if (snapshot && activeGroup) {
-        const liveSlot = document.querySelector<HTMLElement>("#group-live-status-slot");
-        if (liveSlot) patchHtml(liveSlot, renderGroupLiveStatusSlotHtml(snapshot, activeGroup));
-        const stopWrap = document.querySelector<HTMLElement>(".wx-toolbar-stop-wrap");
-        if (stopWrap) patchHtml(stopWrap, renderGroupStopButtonHtml(activeGroup));
-        bindGroupLiveStatusEvents();
-      }
-      try {
-        await callCommand("stop_group_relay", { groupId: gid });
-      } finally {
-        if (groupStoppingId === gid) {
-          groupStoppingId = "";
-        }
-        rerenderPreservingScroll();
-      }
     }, options);
   });
 }
@@ -16450,7 +16427,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       desktopSplitSocialListVisible = !desktopSplitSocialListVisible;
       saveDesktopSplitSocialState();
       lastSyncedDesktopLayoutKey = "";
-      rerenderPreservingScroll();
+    rerenderPreservingScroll();
       syncDesktopLeftPaneWidthToBackend(true);
     }, options);
   });
@@ -16480,7 +16457,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     saveDesktopSplitSocialState();
     socialTab.onSelect?.(buildDesktopExtensionContext(snapshot));
     lastSyncedDesktopLayoutKey = "";
-    syncDesktopOverlayActive();
     rerenderPreservingScroll();
     syncDesktopLeftPaneWidthToBackend(true);
   }, options);
@@ -16553,7 +16529,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           extTab.onSelect?.(buildDesktopExtensionContext(snapshot));
         }
       }
-      syncDesktopOverlayActive();
       rerenderPreservingScroll();
     }, options);
   });
@@ -16594,10 +16569,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           return firstGroup ? { kind: "group", groupId: firstGroup.id } : null;
         }
         if (next === "external") {
-          if (viewMode === "provider" && curSnap.activeAccount && isExternalProviderId(curSnap.activeAccount.providerId)) {
-            return null;
-          }
-          const firstExt = (curSnap.externalAgents ?? [])[0];
+          const current = viewMode === "provider" && curSnap.activeAccount && isExternalProviderId(curSnap.activeAccount.providerId)
+            ? curSnap.activeAccount : null;
+          if (current && pendingFilterSwitch?.generation !== navSwitchGen) return null;
+          const firstExt = curSnap.externalAgents?.find(agent => agent.id === current?.uuid) ?? curSnap.externalAgents?.[0];
           if (!firstExt) return null;
           const pid: ProviderId = firstExt.kind === "openai_api" ? "api" : "cli";
           return { kind: "account", providerId: pid, uuid: firstExt.id, warm: true };
@@ -16649,7 +16624,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         desktopSidebarLayout.listVisible = true;
         saveDesktopSidebarLayout();
       }
-      if (isDesktop) syncDesktopOverlayActive();
       if (isDesktop && targetSwitch?.kind === "account") {
         viewMode = "provider";
         cueStageError = "";
@@ -18947,6 +18921,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const draft = currentSettingsDraft(modal);
       if (!draft || !nextTab) return;
       draft.searchQuery = "";
+      if (settingsSearch) {
+        settingsSearch.value = "";
+        settingsSearch.dispatchEvent(new Event("input"));
+      }
       if (nextTab === "pools") {
         if (modal.kind !== "proxy-pool") void openProxyPoolModal();
         return;
@@ -21101,6 +21079,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     };
 
     document.querySelector("#direct-search-toggle-btn")?.addEventListener("click", () => {
+      directSearchRevision++;
       directSearchOpen = !directSearchOpen;
       if (!directSearchOpen) {
         directSearchQuery = "";
@@ -21111,6 +21090,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     }, options);
     document.querySelector<HTMLInputElement>("#direct-search-input")?.addEventListener("input", (ev) => {
+      directSearchRevision++;
       directSearchQuery = (ev.currentTarget as HTMLInputElement).value;
       rerenderPreservingScroll();
     }, options);
@@ -21342,25 +21322,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }, options);
     });
 
-    const cancelDirectMsg = (msgId: string) => {
-      if (!msgId) return;
-      void runCueStageAction(async () => {
-        snapshot = await invoke<ManagerSnapshot>("cancel_direct_message", {
-          providerId: activeDirectPid,
-          uuid: activeCueUuid,
-          msgId,
-        });
-      });
-    };
-    document.querySelector("#cue-direct-stop-btn")?.addEventListener("click", (ev) => {
-      const msgId = (ev.currentTarget as HTMLButtonElement).dataset.stopMsgId ?? "";
-      cancelDirectMsg(msgId);
-    }, options);
-    document.querySelectorAll<HTMLButtonElement>("[data-direct-cancel-msg-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        cancelDirectMsg(btn.dataset.directCancelMsgId ?? "");
-      }, options);
-    });
     document.querySelectorAll<HTMLButtonElement>("[data-direct-retry-msg-id]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const msgId = btn.dataset.directRetryMsgId ?? "";
@@ -21468,13 +21429,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       void runCueStageAction(async () => {
-        snapshot = await invoke<ManagerSnapshot>("save_cue_custom_role", {
-          uuid: activeCueUuid,
-          roleId: null,
-          name: roleName,
-          sessionUid: cueRoleSessionDraft.trim() || null,
-          rolePrompt: cueRolePromptDraft.trim() || null,
-        });
+        if (!await changeDirectTopic(state, "cue", activeCueUuid, {
+          run: () => invoke<ManagerSnapshot>("save_cue_custom_role", {
+            uuid: activeCueUuid,
+            roleId: null,
+            name: roleName,
+            sessionUid: cueRoleSessionDraft.trim() || null,
+            rolePrompt: cueRolePromptDraft.trim() || null,
+          }),
+        })) return;
         cueRoleComposerOpen = false;
         cueRoleNameDraft = "";
         cueRoleSessionDraft = "";
@@ -21487,9 +21450,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const agentUid = btn.dataset.selectCueAgent;
         if (!agentUid) return;
         void runCueStageAction(async () => {
-          snapshot = await invoke<ManagerSnapshot>("select_cue_agent", {
-            uuid: activeCueUuid,
-            agentUid,
+          await changeDirectTopic(state, "cue", activeCueUuid, {
+            run: () => invoke<ManagerSnapshot>("select_cue_agent", {
+              uuid: activeCueUuid,
+              agentUid,
+            }),
           });
         });
       }, options);
@@ -21501,9 +21466,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const roleId = btn.dataset.deleteCueRole;
         if (!roleId) return;
         void runCueStageAction(async () => {
-          snapshot = await invoke<ManagerSnapshot>("delete_cue_custom_role", {
-            uuid: activeCueUuid,
-            roleId,
+          await changeDirectTopic(state, "cue", activeCueUuid, {
+            deleting: roleId,
+            run: () => invoke<ManagerSnapshot>("delete_cue_custom_role", {
+              uuid: activeCueUuid,
+              roleId,
+            }),
           });
         });
       }, options);
@@ -21650,7 +21618,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     const cueDirectInput = document.querySelector<HTMLTextAreaElement>("#cue-direct-input");
     const submitCueDirect = async () => {
-      if (cueDirectSending || switchingTopicKey === activeDraftKey || document.querySelector("#cue-direct-stop-btn")) return;
+      if (cueDirectSending || switchingTopicKey === activeDraftKey || document.querySelector<HTMLButtonElement>("#cue-direct-send-btn")?.disabled) return;
       const baseText = (cueDirectInput?.value ?? cueDirectDrafts[activeDraftKey] ?? "").trim();
       const files = directAttachedFiles[activeDraftKey] ?? [];
       if (!baseText && files.length === 0) return;
@@ -21759,13 +21727,39 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const topicId = btn.dataset.deleteTopicId;
         if (!topicId) return;
         void runCueStageAction(async () => {
-          snapshot = await invoke<ManagerSnapshot>("delete_direct_chat_topic", {
-            providerId: activeDirectPid,
-            uuid: activeCueUuid,
-            topicId,
-          });
-          if (topicId === "__current__") {
-            directTopicsOpen = false;
+          if (switchingTopicKey) return;
+          const clearing = topicId === "__current__";
+          if (clearing && loadingDirectAttachments.has(activeDraftKey)) {
+            throw new Error(t("正在读取附件，请稍后再试。"));
+          }
+          if (clearing && (cueDirectDrafts[activeDraftKey]?.trim() || directAttachedFiles[activeDraftKey]?.length)) {
+            throw new Error(t("当前新对话有未发送的内容，请先发送或清空后再切换话题。"));
+          }
+          const generation = navSwitchGen;
+          const searchRevision = directSearchRevision;
+          switchingTopicKey = activeDraftKey;
+          try {
+            rerenderPreservingScroll();
+            const next = await invoke<ManagerSnapshot>("delete_direct_chat_topic", {
+              providerId: activeDirectPid,
+              uuid: activeCueUuid,
+              topicId,
+            });
+            if (clearing) {
+              delete cueDirectDrafts[activeDraftKey];
+              delete directAttachedFiles[activeDraftKey];
+            }
+            if (generation !== navSwitchGen) return;
+            snapshot = next;
+            if (clearing) {
+              if (searchRevision === directSearchRevision) {
+                directSearchOpen = false;
+                directSearchQuery = "";
+              }
+              directTopicsOpen = false;
+            }
+          } finally {
+            switchingTopicKey = null;
           }
         });
       }, options);
@@ -26092,10 +26086,6 @@ async function bootstrap(): Promise<void> {
         if (liveSlot) {
           patchHtml(liveSlot, renderGroupLiveStatusSlotHtml(snapshot, nextGroup));
         }
-        const stopWrap = document.querySelector<HTMLElement>(".wx-toolbar-stop-wrap");
-        if (stopWrap) {
-          patchHtml(stopWrap, renderGroupStopButtonHtml(nextGroup));
-        }
         bindGroupLiveStatusEvents();
         bindChatMessageScrollTracking();
         restoreScrollPosition();
@@ -26395,7 +26385,6 @@ async function bootstrap(): Promise<void> {
     }
     if (ev.key === "Escape" && closeActiveExtensionModal()) {
       ev.preventDefault();
-      syncDesktopOverlayActive();
       rerenderPreservingScroll();
       return;
     }

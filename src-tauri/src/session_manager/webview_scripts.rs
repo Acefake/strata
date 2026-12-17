@@ -1146,7 +1146,7 @@ pub(super) const LOGIN_CAPTURE_INIT_JS: &str = r#"(() => {
             }
           }
         }
-        const aid = window.__maamSubActionId || '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+        const aid = window.__maamSubActionId || '40b8543b16fd341fb0eabb78dda06647b09e0e8472';
         if (callServerFn && aid) {
           const res = await callServerFn(aid, [{ includeAgreement: true }]);
           inspectNode(res, 0, true);

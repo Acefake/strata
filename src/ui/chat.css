@@ -131,6 +131,37 @@
 #app .brain-feed .brain-progress .group-status-pill { color: inherit; }
 #app .brain-feed .group-bubble.assistant { width: 100%; border: 0; box-shadow: none; }
 #app .brain-feed .group-bubble.assistant:not(:has(> *)) { display: none; }
+#app .group-bubble.assistant .reply-placeholder {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: 4px;
+  padding: 18px 15px;
+  border-radius: 999px;
+  background: #e9eaec;
+  color: #999c9f;
+}
+#app .reply-placeholder i {
+  width: 8px;
+  height: 8px;
+  background: currentColor;
+  border-radius: 50%;
+}
+#app .reply-placeholder i + i { opacity: .32; }
+/* Only the pending reply indicator opts out of the desktop motion reset. */
+#app .group-bubble.assistant .reply-placeholder > i {
+  animation: reply-dot-hop 1.2s ease-in-out var(--hop-delay, 0s) infinite both !important;
+}
+#app .reply-placeholder > i:nth-child(2) { --hop-delay: 150ms; }
+#app .reply-placeholder > i:nth-child(3) { --hop-delay: 300ms; }
+@keyframes reply-dot-hop {
+  0%, 40%, 100% { transform: translateY(0); opacity: .32; }
+  20% { transform: translateY(-5px); opacity: 1; }
+}
+[data-theme="dark"] #app .group-bubble.assistant .reply-placeholder {
+  background: #292c31;
+  color: #b3b6bc;
+}
 #app .brain-feed .group-msg-text { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
 #app .brain-feed .md-inline-code {
   background: color-mix(in srgb, var(--ink) 9%, transparent);

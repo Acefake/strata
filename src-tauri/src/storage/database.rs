@@ -761,7 +761,7 @@ mod tests {
     store.group_chats.push(make_group("g1", vec![msg]));
     storage.save(&mut store, MessageWrites::All).unwrap();
     store.group_chats[0].messages[0].tool_activity.push(crate::storage::ToolActivity {
-      executing: false,
+      kind: None, executing: false,
       id: "step".into(), name: "search".into(), parameters: "query".into(), result: "ok".into(),
       status: "done".into(), started_at_ms: 10, ended_at_ms: Some(100),
     });

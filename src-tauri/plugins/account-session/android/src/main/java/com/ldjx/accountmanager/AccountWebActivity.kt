@@ -987,7 +987,7 @@ class AccountWebActivity : AppCompatActivity() {
                             }
                           }
                         }
-                        const aid = window.__maamSubActionId || '40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63';
+                        const aid = window.__maamSubActionId || '40b8543b16fd341fb0eabb78dda06647b09e0e8472';
                         if (callServerFn && aid && typeof window.__maamMapSub === 'function') {
                           const res = await callServerFn(aid, [{ includeAgreement: true }]);
                           const mapped = window.__maamMapSub(res);

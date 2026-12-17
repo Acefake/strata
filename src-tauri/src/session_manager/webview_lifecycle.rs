@@ -109,7 +109,7 @@ impl SessionManager {
       let locked = self.inner.lock().await;
       let auto_approve = locked.store.settings.auto_approve;
       locked.warm_pool.get(&key).map(|e| {
-        Self::resume_warm_entry_if_needed(app, e, auto_approve);
+        Self::resume_warm_entry_if_needed(app, e, locked.webview_auto_approve_for_key(&key, auto_approve));
         e.webview_label.clone()
       })
     };
@@ -125,13 +125,19 @@ impl SessionManager {
     &self,
     app: &AppHandle,
     active: bool,
+    hide_extra: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let mut locked = self.inner.lock().await;
     locked.modal_active = active;
     #[cfg(desktop)]
+    if let Some(hide) = hide_extra {
+      locked.popover_extra_blocked = hide;
+      self.sync_visible_extra_view_ids(&locked);
+    }
+    #[cfg(desktop)]
     Self::apply_desktop_layout_locked(app, &locked);
     #[cfg(not(desktop))]
-    let _ = app;
+    let _ = (app, hide_extra);
     Ok(Self::snapshot_from_locked(&locked))
   }
 
@@ -537,7 +543,7 @@ impl SessionManager {
           })
           .map(|(k, v)| {
             if force {
-              Self::resume_warm_entry_if_needed(app, v, auto_approve);
+              Self::resume_warm_entry_if_needed(app, v, locked.webview_auto_approve_for_key(k, auto_approve));
             }
             (k.clone(), v.webview_label.clone(), v.view_instance_id)
           })
@@ -1627,7 +1633,8 @@ impl SessionManager {
     .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
     .initialization_script(&format!(
       "window.__maamAutoApprove = {}; window.__maamProtoCapture = {};",
-      if self.auto_approve.load(Ordering::SeqCst) {
+      // Initialization scripts replay on navigation. Enable Muse only after the live check on load.
+      if !key_for_load.provider_id.is_muse() && self.auto_approve.load(Ordering::SeqCst) {
         "true"
       } else {
         "false"
@@ -1823,6 +1830,7 @@ impl SessionManager {
       let mgr_popup_load = Arc::clone(&mgr_for_popup);
       let spec_popup_nav = spec_for_popup.clone();
       let key_popup_nav = key_for_popup.clone();
+      let key_popup_load = key_for_popup.clone();
 
       let popup_title = Self::format_popup_title(&url);
 
@@ -1833,7 +1841,7 @@ impl SessionManager {
 
       let popup_auto_approve_js = format!(
         "window.__maamAutoApprove = {};",
-        if mgr_for_popup.auto_approve.load(Ordering::SeqCst) {
+        if !key_for_popup.provider_id.is_muse() && mgr_for_popup.auto_approve.load(Ordering::SeqCst) {
           "true"
         } else {
           "false"
@@ -1883,7 +1891,7 @@ impl SessionManager {
           if let Some(win) = app_popup_load.get_webview_window(&popup_label_for_load) {
             let sync_js = format!(
               "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
-              if mgr_popup_load.auto_approve.load(Ordering::SeqCst) {
+              if mgr_popup_load.webview_auto_approve_for_key(&key_popup_load, mgr_popup_load.auto_approve.load(Ordering::SeqCst)) {
                 "true"
               } else {
                 "false"
@@ -1993,7 +2001,7 @@ impl SessionManager {
         tauri::webview::PageLoadEvent::Finished => {
           let sync_auto_js = format!(
             "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
-            if mgr_for_load.auto_approve.load(Ordering::SeqCst) {
+            if mgr_for_load.webview_auto_approve_for_key(&key_for_load, mgr_for_load.auto_approve.load(Ordering::SeqCst)) {
               "true"
             } else {
               "false"
@@ -4188,6 +4196,7 @@ impl SessionManager {
               .as_ref()
               .is_some_and(|s| s.account_key == key)
               || (!locked.desktop_extra_blocked
+                && !locked.popover_extra_blocked
                 && locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key));
             locked.warm_pool.get(&key).and_then(|e| {
               if e.view_instance_id == view_instance_id && e.alive_flag.load(Ordering::SeqCst) {

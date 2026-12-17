@@ -1459,7 +1459,18 @@ impl GroupReplyTask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum ReplyActivityKind {
+  Turn,
+  Thinking,
+  Summary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolActivity {
+  // Missing on existing records and real tool calls.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub kind: Option<ReplyActivityKind>,
   // A desktop operation may outlive the text reply. Never restore a live badge from disk.
   #[serde(default, skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
   pub executing: bool,

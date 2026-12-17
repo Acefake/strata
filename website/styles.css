@@ -1634,6 +1634,17 @@ button {
   background: var(--glass-bg-strong);
 }
 
+.lightbox-close-btn {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: 1.4rem/1 sans-serif;
+  cursor: pointer;
+}
+
 .lightbox-head {
   display: flex;
   align-items: center;
@@ -2063,7 +2074,7 @@ button {
 
 .community-links {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.55rem;
   margin-top: 0.9rem;
 }

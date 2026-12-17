@@ -63,6 +63,10 @@ export function tHtml(source: string, ...values: MessageValue[]): string {
 const CJK_RE = /[\u4e00-\u9fff]/;
 
 const BACKEND_EXACT_EN: Readonly<Record<string, string>> = {
+  "更新包必须来自 Acefake/Strata 的 GitHub Releases": "Updates must come from Acefake/Strata on GitHub Releases.",
+  "发布版本已变化，请重新检查更新": "The release has changed. Check for updates again.",
+  "更新包缺少 SHA-256 校验值": "The update is missing its SHA-256 checksum.",
+  "更新包校验值已变化，请重新检查更新": "The update checksum has changed. Check for updates again.",
   "每日上限": "Daily limit",
   "每月上限": "Monthly limit",
   "周限额": "Weekly limit",

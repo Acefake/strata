@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 const MUSE_ORIGIN: &str = "https://muse.ai";
 const DEFAULT_MUSE_NOISE_WS: &str = "wss://hatch.metaaivm.com/v1/noise";
-const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+const DEFAULT_MUSE_SUB_ACTION_ID: &str = "40b8543b16fd341fb0eabb78dda06647b09e0e8472";
 const NOISE_PATTERN: &str = "Noise_XX_25519_AESGCM_SHA256";
 const MAX_NOISE_CHUNK: usize = 60_000;
 const MUSE_FS_CHUNK_BYTES: usize = 262_144;
@@ -55,8 +55,9 @@ fn muse_history_path_with_limit(session_id: Option<&str>, limit: usize) -> Strin
   }
 }
 
-fn muse_history_path(session_id: Option<&str>) -> String {
-  muse_history_path_with_limit(session_id, 15)
+fn muse_history_path(state: &MuseStreamState) -> String {
+  // A workshop turn may include dozens of tool events before the presentation.
+  muse_history_path_with_limit(state.session_id.as_deref(), if state.workshop { 100 } else { 15 })
 }
 
 fn unwrap_muse_api_result(val: &Value) -> Result<&Value, String> {
@@ -572,59 +573,102 @@ fn parse_muse_subscription_response(body: &str) -> Option<MuseAccountStatus> {
 }
 
 fn extract_muse_sub_action_id_from_script(js: &str) -> Option<String> {
-  let needle = "fetchSubscriptionAction";
-  let pos = js.find(needle)?;
-  let window_start = pos.saturating_sub(220);
-  let slice = &js[window_start..pos];
-  let ref_idx = slice.rfind("createServerReference").unwrap_or(0);
-  for part in slice[ref_idx..].split('"').rev() {
-    if (32..=64).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_hexdigit()) {
-      return Some(part.to_string());
+  for tail in js.split("createServerReference").skip(1) {
+    let Some(args) = tail.trim_start_matches(')').trim_start().strip_prefix('(') else { continue };
+    let Some((args, _)) = args.split_once(')') else { continue };
+    if args.len() > 384 || args.contains([';', '(']) {
+      continue;
+    }
+    let Some((id, rest)) = args.split_once(',') else { continue };
+    let label = rest.rsplit(',').next()?.trim();
+    if !matches!(label, "\"fetchSubscriptionAction\"" | "'fetchSubscriptionAction'") {
+      continue;
+    }
+    let id = id.trim();
+    let Some(id) = id.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+      .or_else(|| id.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))) else { continue };
+    if (32..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+      return Some(id.to_string());
     }
   }
   None
 }
 
-async fn discover_muse_sub_action_id(
-  client: &reqwest::Client,
-  cookie_header: &str,
-) -> Option<String> {
-  let html = client
-    .get(format!("{MUSE_ORIGIN}/"))
-    .headers(muse_headers(cookie_header))
-    .send()
-    .await
-    .ok()?
-    .text()
-    .await
-    .ok()?;
-  let mut script_paths = Vec::new();
-  let mut rest = html.as_str();
-  while let Some(idx) = rest.find("/_next/static/") {
-    let sub = &rest[idx..];
-    if let Some(end) = sub.find(['"', '\'']) {
-      let path = &sub[..end];
-      if path.ends_with(".js") && !script_paths.contains(&path.to_string()) {
-        script_paths.push(path.to_string());
-        if script_paths.len() >= 12 {
-          break;
+// The settings module and the Turbopack loader table can arrive in either order.
+#[derive(Default)]
+struct SubscriptionChunks {
+  settings: Option<u32>,
+  loaders: HashMap<u32, Vec<String>>,
+}
+
+impl SubscriptionChunks {
+  fn observe(&mut self, js: &str) -> Option<Vec<String>> {
+    if let Some((prefix, _)) = js.split_once(").then(({preloadHatchSettingsData") {
+      if let Some((_, id)) = prefix.rsplit_once(".A(") {
+        if let Ok(id) = id.parse() {
+          self.settings = Some(id);
         }
       }
-      rest = &sub[end..];
-    } else {
-      break;
+    }
+    for (at, _) in js.match_indices("=>Promise.all([") {
+      let prefix = &js[..at];
+      let Some((_, id)) = prefix.rsplit_once(',').and_then(|(p, _)| p.rsplit_once(',')) else { continue };
+      let Ok(id) = id.parse::<u32>() else { continue };
+      let Some((list, _)) = js[at + "=>Promise.all([".len()..].split_once("].map(") else { continue };
+      if list.len() > 2048 { continue; }
+      let paths: Vec<_> = list.split(',').filter_map(|part| {
+        let path = part.trim().strip_prefix('"')?.strip_suffix('"')?;
+        let file = path.strip_prefix("static/immutable/chunks/")?.strip_suffix(".js")?;
+        if file.is_empty() || !file.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_~".contains(&c)) {
+          return None;
+        }
+        Some(format!("/_next/{path}"))
+      }).take(8).collect();
+      if !paths.is_empty() {
+        self.loaders.insert(id, paths);
+      }
+    }
+    self.loaders.remove(&self.settings?)
+  }
+}
+
+async fn subscription_script(client: &reqwest::Client, path: &str) -> Option<String> {
+  client.get(format!("{MUSE_ORIGIN}{path}")).send().await.ok()?
+    .error_for_status().ok()?.text().await.ok()
+}
+
+async fn discover_muse_sub_action_id(client: &reqwest::Client, cookie_header: &str) -> Option<String> {
+  let html = client.get(format!("{MUSE_ORIGIN}/")).headers(muse_headers(cookie_header))
+    .send().await.ok()?.error_for_status().ok()?.text().await.ok()?;
+  let mut seen = HashSet::new();
+  let mut paths = html.split(['"', '\''])
+    .filter(|p| p.starts_with("/_next/static/") && p.split('?').next().is_some_and(|s| s.ends_with(".js")))
+    .filter(|p| seen.insert(*p))
+    .take(128).map(str::to_owned).collect::<Vec<_>>();
+  // Try the last observed settings entry and loader slots first. Positions are
+  // scheduling hints only; the module link and action name must still match.
+  for (target, slot) in [94, 63].into_iter().enumerate() {
+    if slot < paths.len() {
+      paths.swap(target, slot);
     }
   }
-  for path in script_paths {
-    if let Ok(resp) = client
-      .get(format!("{MUSE_ORIGIN}{path}"))
-      .headers(muse_headers(cookie_header))
-      .send()
-      .await
-    {
-      if let Ok(js) = resp.text().await {
-        if let Some(id) = extract_muse_sub_action_id_from_script(&js) {
-          return Some(id);
+  let mut chunks = SubscriptionChunks::default();
+  let scripts = futures_util::stream::iter(paths).map(|path| {
+    let client = client.clone();
+    async move { subscription_script(&client, &path).await }
+  }).buffer_unordered(4);
+  futures_util::pin_mut!(scripts);
+  while let Some(result) = scripts.next().await {
+    let Some(js) = result else { continue };
+    if let Some(id) = extract_muse_sub_action_id_from_script(&js) {
+      return Some(id);
+    }
+    if let Some(paths) = chunks.observe(&js) {
+      for path in paths {
+        if let Some(js) = subscription_script(client, &path).await {
+          if let Some(id) = extract_muse_sub_action_id_from_script(&js) {
+            return Some(id);
+          }
         }
       }
     }
@@ -636,7 +680,7 @@ async fn post_muse_sub_action(
   client: &reqwest::Client,
   cookie_header: &str,
   action_id: &str,
-) -> Option<MuseAccountStatus> {
+) -> Result<MuseAccountStatus, String> {
   let mut h = muse_headers(cookie_header);
   h.insert(
     reqwest::header::ACCEPT,
@@ -655,12 +699,20 @@ async fn post_muse_sub_action(
     .body("[{\"includeAgreement\":true}]")
     .send()
     .await
-    .ok()?;
-  if !resp.status().is_success() {
-    return None;
+    .map_err(|e| if e.is_timeout() { "quota_timeout" } else { "quota_transport" })?;
+  if resp.status().as_u16() == 409 && resp.headers().contains_key("x-nextjs-action-not-found") {
+    return Err("quota_action_missing".into());
   }
-  let body = resp.text().await.ok()?;
-  parse_muse_subscription_response(&body)
+  match resp.status().as_u16() {
+    401 => return Err("quota_unauthorized".into()),
+    403 => return Err("quota_forbidden".into()),
+    429 => return Err("quota_rate_limited".into()),
+    404 | 410 => return Err("quota_action_missing".into()),
+    200..=299 => {}
+    code => return Err(format!("quota_http_{code}")),
+  }
+  let body = resp.text().await.map_err(|_| "quota_body_error")?;
+  parse_muse_subscription_response(&body).ok_or_else(|| "quota_unrecognized".into())
 }
 
 pub async fn fetch_account_status(
@@ -672,9 +724,18 @@ pub async fn fetch_account_status(
     ProtocolOutcome::FallbackWebView(msg) => return ProtocolOutcome::FallbackWebView(msg),
     ProtocolOutcome::Ok(_) | ProtocolOutcome::NeedsApproval { .. } => {}
   }
-  let Ok(client) = build_protocol_http_client(proxy_url, 15) else {
-    return ProtocolOutcome::Ok(MuseAccountStatus::default());
-  };
+  ProtocolOutcome::Ok(fetch_quota(proxy_url, cookie_header).await.unwrap_or_default())
+}
+
+fn should_rediscover_quota_action(code: &str) -> bool {
+  matches!(code, "quota_action_missing" | "quota_http_409" | "quota_unrecognized")
+}
+
+pub(crate) async fn fetch_quota(
+  proxy_url: Option<&url::Url>,
+  cookie_header: &str,
+) -> Result<MuseAccountStatus, String> {
+  let client = build_protocol_http_client(proxy_url, 15).map_err(|_| "quota_client")?;
   let action_id = MUSE_SUB_ACTION_ID
     .get_or_init(|| Mutex::new(None))
     .lock()
@@ -682,19 +743,18 @@ pub async fn fetch_account_status(
     .and_then(|g| g.clone())
     .unwrap_or_else(|| DEFAULT_MUSE_SUB_ACTION_ID.to_string());
 
-  let mut parsed = post_muse_sub_action(&client, cookie_header, &action_id).await;
-  if parsed.is_none() {
-    if let Some(fresh_id) = discover_muse_sub_action_id(&client, cookie_header).await {
-      if fresh_id != action_id {
-        if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
-          *g = Some(fresh_id.clone());
-        }
-        parsed = post_muse_sub_action(&client, cookie_header, &fresh_id).await;
-      }
-    }
+  let reason = match post_muse_sub_action(&client, cookie_header, &action_id).await {
+    Err(code) if should_rediscover_quota_action(&code) => code,
+    result => return result,
+  };
+  let discovery = discover_muse_sub_action_id(&client, cookie_header);
+  let Some(fresh_id) = tokio::time::timeout(Duration::from_secs(4), discovery).await.ok().flatten()
+    .filter(|id| id != &action_id) else { return Err(reason) };
+  let status = post_muse_sub_action(&client, cookie_header, &fresh_id).await?;
+  if let Ok(mut g) = MUSE_SUB_ACTION_ID.get_or_init(|| Mutex::new(None)).lock() {
+    *g = Some(fresh_id);
   }
-
-  ProtocolOutcome::Ok(parsed.unwrap_or_default())
+  Ok(status)
 }
 
 async fn post_muse_json_with_retry(
@@ -1561,8 +1621,14 @@ impl MuseNoiseConn {
       let raw_endpoint = format!("/fs/raw/{encoded_rel}");
       let abs_fs_path = format!("/{cand_rel}");
 
+      // Noise transfers the entire video before completing the response.
+      let timeout = if infer_mime_from_ext(&cand_rel).is_some_and(|m| m.starts_with("video/")) {
+        Duration::from_secs(90)
+      } else {
+        Duration::from_secs(15)
+      };
       match self
-        .unary_raw(SERVICE_DAEMON, "GET", &raw_endpoint, &[], Duration::from_secs(15))
+        .unary_raw(SERVICE_DAEMON, "GET", &raw_endpoint, &[], timeout)
         .await
       {
         Ok((st, bytes)) if (200..300).contains(&st) => {
@@ -3052,13 +3118,17 @@ fn collect_muse_media_recursive(
         .or_else(|| non_empty_json_str(map.get("kind")))
         .unwrap_or_default()
         .to_ascii_lowercase();
+      if map.get("missing").and_then(Value::as_bool) == Some(true) {
+        return;
+      }
       let (variant_url, variant_mime, variant_path) = extract_variants_for_node(map);
       let mime = non_empty_json_str(
         map
           .get("mime_type")
           .or_else(|| map.get("media_type"))
           .or_else(|| map.get("content_type"))
-          .or_else(|| map.get("mimeType")),
+          .or_else(|| map.get("mimeType"))
+          .or_else(|| map.get("mime")),
       )
       .or(variant_mime);
       let name = non_empty_json_str(
@@ -3153,6 +3223,7 @@ fn collect_muse_media_recursive(
         .or_else(|| non_empty_json_str(map.get("uri")))
         .or_else(|| non_empty_json_str(map.get("file_url")))
         .or_else(|| non_empty_json_str(map.get("download_url")))
+        .or_else(|| non_empty_json_str(map.get("video_url")))
         .or_else(|| non_empty_json_str(map.get("media_url")));
 
       let path_field = non_empty_json_str(
@@ -3162,6 +3233,7 @@ fn collect_muse_media_recursive(
           .or_else(|| map.get("fs_path"))
           .or_else(|| map.get("local_path"))
           .or_else(|| map.get("relative_path"))
+          .or_else(|| map.get("video_path"))
           .or_else(|| map.get("image_path"))
           .or_else(|| map.get("media_path"))
           .or_else(|| map.get("output_path")),
@@ -3331,6 +3403,11 @@ fn collect_muse_media_recursive(
         "media",
         "variants",
         "widgets",
+        "presentations",
+        "presentation",
+        "state",
+        "videos",
+        "video",
         "placeholders",
         "transcript",
         "items",
@@ -3513,6 +3590,20 @@ async fn fetch_muse_http_media_data_url(
   .await
 }
 
+// A later history card may supply an HTTP fallback for a failed daemon read.
+// Consume that fallback once without repeating the potentially slow daemon request.
+fn next_media_candidate(state: &mut MuseStreamState, mut cand: MuseMediaCandidate) -> Option<MuseMediaCandidate> {
+  if state.seen_media_keys.insert(cand.dedup_key.clone()) {
+    return Some(cand);
+  }
+  let url = cand.fallback_http_url.take()?;
+  if !state.pending_video_urls.remove(&cand.dedup_key) {
+    return None;
+  }
+  cand.source = MuseMediaSource::HttpUrl(url);
+  Some(cand)
+}
+
 async fn resolve_muse_media_candidates(
   conn: &mut MuseNoiseConn,
   proxy_url: Option<&url::Url>,
@@ -3521,9 +3612,10 @@ async fn resolve_muse_media_candidates(
   state: &mut MuseStreamState,
 ) {
   for cand in candidates {
-    if state.media.len() >= 12 || !state.seen_media_keys.insert(cand.dedup_key.clone()) {
-      continue;
+    if state.media.len() >= 12 {
+      break;
     }
+    let Some(cand) = next_media_candidate(state, cand) else { continue };
     match cand.source {
       MuseMediaSource::DataUrl(data_url) => {
         if !state.media.iter().any(|existing| existing.url == data_url) {
@@ -3545,10 +3637,14 @@ async fn resolve_muse_media_candidates(
         } else {
           25 * 1024 * 1024
         };
-        if let Some((bytes, detected_mime)) = conn
-          .fetch_daemon_file_bytes(&path, max_bytes, cand.kind == "image")
-          .await
-        {
+        let fetch = conn.fetch_daemon_file_bytes(&path, max_bytes, cand.kind == "image");
+        let downloaded = if state.workshop && cand.kind == "video" {
+          // Bound all path variants together. Keep the dedup key across history polls.
+          tokio::time::timeout(Duration::from_secs(95), fetch).await.ok().flatten()
+        } else {
+          fetch.await
+        };
+        if let Some((bytes, detected_mime)) = downloaded {
           let mime = cand
             .mime_type
             .clone()
@@ -3608,6 +3704,8 @@ async fn resolve_muse_media_candidates(
               sync_blob_sha256: None,
             });
           }
+        } else if state.workshop && cand.kind == "video" {
+          state.pending_video_urls.insert(cand.dedup_key);
         }
       }
       MuseMediaSource::HttpUrl(url) => {
@@ -3692,8 +3790,9 @@ fn muse_history_turn<'a>(
   sent_node_id: &str,
   seen_message_ids: Option<&HashSet<String>>,
 ) -> Vec<&'a Value> {
-  let root = hist_val.get("data").unwrap_or(hist_val);
-  let Some(entries) = root.get("chat_events").or_else(|| root.get("messages"))
+  let result = hist_val.get("result").unwrap_or(hist_val);
+  let root = result.get("data").unwrap_or(result);
+  let Some(entries) = root.get("chat_events").or_else(|| root.get("events")).or_else(|| root.get("messages"))
     .or_else(|| root.get("items")).unwrap_or(root).as_array()
   else {
     return Vec::new();
@@ -3825,7 +3924,7 @@ async fn try_recover_muse_reply_from_history(
   if state.sent_node_id.trim().is_empty() || !state.reply_text.trim().is_empty() {
     return;
   }
-  let hist_path = muse_history_path(state.session_id.as_deref());
+  let hist_path = muse_history_path(state);
   let mut hist_res = conn
     .unary_json(SERVICE_DAEMON, "GET", &hist_path, &[], Duration::from_secs(8))
     .await;
@@ -3865,11 +3964,25 @@ async fn try_recover_muse_reply_from_history(
   }
 }
 
+fn muse_history_delay_ms(attempt: usize, workshop: bool, image: bool, video: bool) -> Option<u64> {
+  match attempt {
+    0 => Some(0),
+    _ if !workshop || video => None,
+    1 => Some(1000),
+    2 => Some(2500),
+    // Acknowledgement text can precede the workshop result by minutes.
+    // Keep the job running without holding up a completed image request.
+    3..=61 if !image => Some(5000),
+    _ => None,
+  }
+}
+
 async fn finalize_muse_reply_media(
   conn: &mut MuseNoiseConn,
   proxy_url: Option<&url::Url>,
   cookie_header: &str,
   state: &mut MuseStreamState,
+  mut workshop: Option<&mut WorkshopTurn>,
 ) {
   let mut text_cands = collect_markdown_relative_daemon_images(&state.reply_text);
   text_cands.extend(collect_muse_bracket_media_tags(&state.reply_text));
@@ -3884,41 +3997,90 @@ async fn finalize_muse_reply_media(
       state.media.push(item);
     }
   }
-  let hist_path = muse_history_path(state.session_id.as_deref());
-  match conn
-    .unary_json(SERVICE_DAEMON, "GET", &hist_path, &[], Duration::from_secs(8))
-    .await
-  {
-    Ok((st, val)) if (200..300).contains(&st) => {
-      let hist_cands = extract_current_turn_history_media_candidates(
-        &val,
-        &state.sent_node_id,
-        &state.seen_message_ids,
-      );
-      let cand_count = hist_cands.len();
-      if !hist_cands.is_empty() {
-        resolve_muse_media_candidates(conn, proxy_url, cookie_header, hist_cands, state).await;
+  let hist_path = muse_history_path(state);
+  // The final video card can arrive after the stream closes. Only re-read
+  // this turn, never re-submit the prompt or fall back to the latest video.
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+  let mut reconnected = false;
+  for attempt in 0.. {
+    let Some(delay_ms) = muse_history_delay_ms(
+      attempt,
+      state.workshop && state.session_id.is_some() && !state.sent_node_id.is_empty(),
+      state.pending_video_urls.is_empty() && state.media.iter().any(|m| m.kind == "image"),
+      state.media.iter().any(|m| m.kind == "video"),
+    ) else { break };
+    if let Some(turn) = workshop.as_deref_mut() {
+      turn.before_history_poll(attempt);
+    }
+    let delay = Duration::from_millis(delay_ms);
+    if tokio::time::Instant::now() + delay >= deadline {
+      break;
+    }
+    if !delay.is_zero() {
+      tokio::time::sleep(delay).await;
+    }
+    let timeout = Duration::from_secs(8).min(deadline.saturating_duration_since(tokio::time::Instant::now()));
+    match conn.unary_json(SERVICE_DAEMON, "GET", &hist_path, &[], timeout).await {
+      Ok((200..=299, val)) => {
+        let candidates = extract_current_turn_history_media_candidates(
+          &val, &state.sent_node_id, &state.seen_message_ids,
+        );
+        resolve_muse_media_candidates(conn, proxy_url, cookie_header, candidates, state).await;
       }
-      eprintln!(
-        "[muse-media] /chat/history fallback candidates={} resolved_media={}",
-        cand_count,
-        state.media.len()
-      );
-    }
-    Ok((st, _)) => {
-      eprintln!("[muse-media] /chat/history fallback HTTP {}", st);
-    }
-    Err(err) => {
-      eprintln!("[muse-media] /chat/history fallback err: {}", err);
+      Ok((status, _)) => {
+        eprintln!("[muse-media] /chat/history fallback HTTP {status}");
+        if (400..500).contains(&status) {
+          break;
+        }
+      }
+      Err(err) => {
+        eprintln!("[muse-media] /chat/history fallback err: {err}");
+        if !state.workshop || reconnected || (!state.media.is_empty() && state.pending_video_urls.is_empty()) {
+          break;
+        }
+        // Reopen the read channel only. The original submission is final.
+        let Ok(client) = build_protocol_http_client(proxy_url, 20) else { break };
+        let ProtocolOutcome::Ok(fresh) = connect_muse_noise(&client, proxy_url, cookie_header).await else { break };
+        *conn = fresh;
+        reconnected = true;
+      }
     }
   }
   state.reply_text = strip_muse_sandbox_markdown_placeholders(&state.reply_text);
+}
+
+// A recovered reply can contain usable media without confirming that the turn ended.
+#[derive(Default)]
+pub(crate) struct WorkshopTurn {
+  account_guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+  interrupted: bool,
+  pub(crate) settled: bool,
+}
+
+impl WorkshopTurn {
+  fn before_history_poll(&mut self, attempt: usize) {
+    // Only session-scoped reads remain. Keep the workshop lock, release other side chats.
+    if attempt >= 3 {
+      self.account_guard.take();
+    }
+  }
+
+  fn record_settle(&mut self, state: &MuseStreamState) {
+    self.settled = !self.interrupted
+      && state.latest_root_complete
+      && state.active_subagent_count == 0
+      && !is_muse_waiting_activity(&state.last_activity_code)
+      && state.pending_video_urls.is_empty()
+      && state.media.iter().any(|item| matches!(item.kind.as_str(), "image" | "video"));
+  }
 }
 
 struct MuseStreamState {
   reply_text: String,
   media: Vec<GroupMediaAttachment>,
   seen_media_keys: HashSet<String>,
+  pending_video_urls: HashSet<String>,
+  workshop: bool,
   sent_node_id: String,
   session_id: Option<String>,
   execution_id: Option<String>,
@@ -3932,6 +4094,7 @@ struct MuseStreamState {
   cur_msg_has_text: bool,
   need_paragraph_sep: bool,
   saw_message_done: bool,
+  latest_root_complete: bool,
   last_activity_code: String,
   chat_stream_ended: bool,
   last_meaningful_event_at: Instant,
@@ -3939,6 +4102,26 @@ struct MuseStreamState {
   root_completed_bubbles: u32,
   last_status_sig: Option<(Option<String>, String, u64)>,
   had_progress_event: bool,
+  // Unlike the idle-timer flag, acceptance is never cleared during a turn.
+  accepted: bool,
+}
+
+impl MuseStreamState {
+  // saw_message_done covers all bubbles. Only the latest root reply can end the guard.
+  fn track_root_reply(&mut self, event: &str, payload: &Value) {
+    match event {
+      "delta.message_start" | "delta.text_append" => self.latest_root_complete = false,
+      "message.assistant" | "delta.message_done" => {
+        self.latest_root_complete = !muse_message_done_has_pending_work(payload);
+      }
+      _ => {}
+    }
+  }
+
+  fn may_switch_account(&self, status: u64, body: &[u8]) -> bool {
+    !self.accepted && self.seen_message_ids.is_empty() && self.execution_id.is_none() && self.reply_text.is_empty()
+      && self.media.is_empty() && rejected_for_account_limit(status, body)
+  }
 }
 
 fn muse_event_message_id<'a>(ev: &'a Value, payload: &'a Value) -> Option<&'a str> {
@@ -4157,13 +4340,18 @@ async fn process_muse_event_line(
       return None;
     }
     if !is_subagent && ev_name == "message.user" && muse_user_matches(&ev, &state.sent_node_id) {
+      state.accepted = true;
       if let Some(id) = muse_execution_id(&ev) {
         state.execution_id = Some(id.to_owned());
       }
     }
   }
   if ev_low.starts_with("tool.") || ev_low.starts_with("tool_call") || ev_low.starts_with("tool_use") {
+    state.accepted = true;
     crate::session_manager::tool_activity::native(&ev_low, if payload.is_object() { payload } else { &ev });
+  }
+  if !is_subagent {
+    crate::session_manager::tool_activity::muse(&ev_low, payload);
   }
   let ev_agent_id_opt = payload
     .get("agent_id")
@@ -4194,15 +4382,17 @@ async fn process_muse_event_line(
     }
   }
   let is_progress_ev = ev_low.starts_with("delta.")
-    || matches!(ev_low.as_str(), "message.assistant" | "message.tool" | "message.part")
+    || matches!(ev_low.as_str(), "message.assistant" | "message.tool" | "message.part" | "reasoning.summary" | "thinking.summary")
     || ev_low.starts_with("subagent.")
     || (ev_low.starts_with("tool.") && !is_muse_terminal_tool_event(&ev_low))
     || status_sig_changed;
   if is_progress_ev {
     state.last_meaningful_event_at = Instant::now();
+    state.accepted = true;
     state.had_progress_event = true;
   }
   if !is_subagent {
+    state.track_root_reply(ev_name, payload);
     record_muse_event_message_id(&ev, payload, &mut state.seen_message_ids);
     if state.root_agent_id.is_none()
       && matches!(
@@ -4833,6 +5023,7 @@ async fn stream_muse_reply(
     ignored_approval_ids,
     chat_stream_id,
     auto_approve,
+    None,
   )
   .await
 }
@@ -4858,6 +5049,7 @@ async fn stream_muse_reply_with_session(
   mut ignored_approval_ids: HashSet<String>,
   chat_stream_id: Option<u64>,
   auto_approve: Option<&MuseInlineAutoApprove<'_>>,
+  mut workshop: Option<&mut WorkshopTurn>,
 ) -> ProtocolOutcome<ProtocolReply> {
   let started_at = tokio::time::Instant::now();
   let hard_deadline = started_at + Duration::from_secs(360);
@@ -4868,6 +5060,8 @@ async fn stream_muse_reply_with_session(
     reply_text: String::new(),
     media: Vec::new(),
     seen_media_keys: HashSet::new(),
+    pending_video_urls: HashSet::new(),
+    workshop: workshop.is_some(),
     sent_node_id,
     session_id,
     execution_id: None,
@@ -4881,6 +5075,7 @@ async fn stream_muse_reply_with_session(
     cur_msg_has_text: false,
     need_paragraph_sep: false,
     saw_message_done: false,
+    latest_root_complete: false,
     last_activity_code: String::new(),
     chat_stream_ended: false,
     last_meaningful_event_at: Instant::now(),
@@ -4888,6 +5083,7 @@ async fn stream_muse_reply_with_session(
     root_completed_bubbles: 0,
     last_status_sig: None,
     had_progress_event: false,
+    accepted: false,
   };
   let mut chat_stream_err_status: Option<u64> = None;
   let mut chat_stream_err_body: Vec<u8> = Vec::new();
@@ -4954,13 +5150,16 @@ async fn stream_muse_reply_with_session(
           return res;
         }
         if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
-          finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state).await;
+          finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
           eprintln!(
             "[muse-stream] exit reason=settle elapsed={}s text_len={} media={}",
             started_at.elapsed().as_secs(),
             state.reply_text.len(),
             state.media.len()
           );
+          if let Some(turn) = workshop {
+            turn.record_settle(&state);
+          }
           return ProtocolOutcome::Ok(ProtocolReply {
             text: state.reply_text,
             media: state.media,
@@ -5052,7 +5251,7 @@ async fn stream_muse_reply_with_session(
             }
             continue;
           }
-          finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state).await;
+          finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
           eprintln!(
             "[muse-stream] exit reason=quiet_timeout elapsed={}s bubbles={} text_len={} media={}",
             started_at.elapsed().as_secs(),
@@ -5060,6 +5259,9 @@ async fn stream_muse_reply_with_session(
             state.reply_text.len(),
             state.media.len()
           );
+          if let Some(turn) = workshop {
+            turn.record_settle(&state);
+          }
           return ProtocolOutcome::Ok(ProtocolReply {
             text: state.reply_text,
             media: state.media,
@@ -5086,13 +5288,16 @@ async fn stream_muse_reply_with_session(
               continue;
             }
             if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
-              finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state).await;
+              finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
               eprintln!(
                 "[muse-stream] exit reason=settle_after_timeout elapsed={}s text_len={} media={}",
                 started_at.elapsed().as_secs(),
                 state.reply_text.len(),
                 state.media.len()
               );
+              if let Some(turn) = workshop {
+                turn.record_settle(&state);
+              }
               return ProtocolOutcome::Ok(ProtocolReply {
                 text: state.reply_text,
                 media: state.media,
@@ -5140,8 +5345,7 @@ async fn stream_muse_reply_with_session(
           chat_stream_err_status = Some(status);
           chat_stream_err_body.extend_from_slice(&body);
           if end_body {
-            if state.execution_id.is_none() && !state.had_progress_event && state.reply_text.is_empty()
-              && state.media.is_empty() && rejected_for_account_limit(status, &chat_stream_err_body) {
+            if state.may_switch_account(status, &chat_stream_err_body) {
               return ProtocolOutcome::FallbackWebView(ACCOUNT_LIMIT.into());
             }
             let detail = serde_json::from_slice::<Value>(&chat_stream_err_body)
@@ -5185,8 +5389,7 @@ async fn stream_muse_reply_with_session(
           if let Some(status) = chat_stream_err_status {
             chat_stream_err_body.extend_from_slice(&data);
             if end_body {
-              if state.execution_id.is_none() && !state.had_progress_event && state.reply_text.is_empty()
-                && state.media.is_empty() && rejected_for_account_limit(status, &chat_stream_err_body) {
+              if state.may_switch_account(status, &chat_stream_err_body) {
                 return ProtocolOutcome::FallbackWebView(ACCOUNT_LIMIT.into());
               }
               let detail = serde_json::from_slice::<Value>(&chat_stream_err_body)
@@ -5228,6 +5431,9 @@ async fn stream_muse_reply_with_session(
         reason,
       } => {
         if chat_stream_id == Some(stream_id) {
+          if let Some(turn) = workshop.as_deref_mut() {
+            turn.interrupted = true;
+          }
           state.chat_stream_ended = true;
           if state.reply_text.trim().is_empty() && state.media.is_empty() && !state.saw_message_done {
             let trimmed_reason = reason.trim();
@@ -5303,8 +5509,10 @@ async fn stream_muse_reply_with_session(
     try_recover_muse_reply_from_history(conn, proxy_url, cookie_header, &mut state).await;
   }
 
+  if state.workshop || !state.reply_text.trim().is_empty() || !state.media.is_empty() {
+    finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
+  }
   if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
-    finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state).await;
     eprintln!(
       "[muse-stream] exit reason=loop_end elapsed={}s bubbles={} text_len={} media={}",
       started_at.elapsed().as_secs(),
@@ -5625,11 +5833,17 @@ pub async fn send_side_chat_stream_reply(
   progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
   auto_approve: Option<&MuseInlineAutoApprove<'_>>,
   checkpoint: Option<SubmissionCheckpoint<'_, bool>>,
+  mut workshop: Option<&mut WorkshopTurn>,
 ) -> ProtocolOutcome<ProtocolReply> {
   if cookie_header.trim().is_empty() {
     return ProtocolOutcome::NeedsAuth("缺少 Muse 登录 Cookie".to_string());
   }
-  let _side_chat_guard = side_chat_account_lock(account_uuid).lock_owned().await;
+  // Serialize workshop turns even when a long history wait releases the account.
+  let _workshop_guard = if workshop.is_some() {
+    Some(side_chat_account_lock(&format!("workshop:{}", account_uuid.trim())).lock_owned().await)
+  } else {
+    None
+  };
   let client = match build_protocol_http_client(proxy_url, 30) {
     Ok(c) => c,
     Err(e) => return ProtocolOutcome::FallbackWebView(e),
@@ -5645,10 +5859,14 @@ pub async fn send_side_chat_stream_reply(
   let cache_key = format!("{}::{}", account_uuid.trim().to_ascii_lowercase(), clean_title);
 
   for attempt in 0..2 {
+    let mut account_guard = Some(side_chat_account_lock(account_uuid).lock_owned().await);
     let sid = match ensure_side_chat_session(&mut conn, account_uuid, clean_title).await {
       Ok(s) => s,
       Err(err) => return ProtocolOutcome::FallbackWebView(err),
     };
+    if let Some(turn) = workshop.as_deref_mut() {
+      turn.account_guard = account_guard.take();
+    }
     let res = send_on_connected_muse(
       &mut conn,
       proxy_url,
@@ -5659,8 +5877,12 @@ pub async fn send_side_chat_stream_reply(
       progress_tx.clone(),
       auto_approve,
       checkpoint,
+      workshop.as_deref_mut(),
     )
     .await;
+    if let Some(turn) = workshop.as_deref_mut() {
+      turn.account_guard.take();
+    }
     match res {
       ProtocolOutcome::FallbackWebView(ref msg)
         if attempt == 0 && (msg.contains("404") || msg.to_ascii_lowercase().contains("not found")) =>
@@ -5711,6 +5933,7 @@ async fn send_and_stream_reply_in_session(
     progress_tx,
     auto_approve,
     checkpoint,
+    None,
   )
   .await
 }
@@ -5726,6 +5949,7 @@ async fn send_on_connected_muse(
   progress_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
   auto_approve: Option<&MuseInlineAutoApprove<'_>>,
   checkpoint: Option<SubmissionCheckpoint<'_, bool>>,
+  workshop: Option<&mut WorkshopTurn>,
 ) -> ProtocolOutcome<ProtocolReply> {
   let clean_sid = session_id.map(str::trim).filter(|s| !s.is_empty());
   let sub_body = if let Some(sid) = clean_sid {
@@ -5790,6 +6014,7 @@ async fn send_on_connected_muse(
     HashSet::new(),
     Some(stream_sid),
     auto_approve,
+    workshop,
   )
   .await
 }
@@ -5891,6 +6116,7 @@ pub async fn resolve_approval_and_resume_in_session(
     clean_sid.map(ToString::to_string),
     progress_tx,
     ignored_ids,
+    None,
     None,
     None,
   )
@@ -6038,6 +6264,108 @@ mod tests {
   }
 
   #[test]
+  fn subscription_in_lazy_settings_chunk() {
+    let settings = "e.A(434304).then(({preloadHatchSettingsData:e})=>e({}))";
+    let table = r#"},434304,s=>{s.v(t=>Promise.all(["static/immutable/chunks/0x_kac1fkvbcj.js","static/immutable/chunks/../escape.js","https://other.invalid/a.js"].map(t=>s.l(t))).then(()=>t(333613)))}"#;
+    for (first, second) in [(settings, table), (table, settings)] {
+      let mut chunks = SubscriptionChunks::default();
+      assert!(chunks.observe(first).is_none());
+      assert_eq!(chunks.observe(second).unwrap(), ["/_next/static/immutable/chunks/0x_kac1fkvbcj.js"]);
+    }
+  }
+
+  #[test]
+  fn quota_conflict_allows_discovery_but_auth_and_transport_failures_do_not() {
+    assert!(should_rediscover_quota_action("quota_http_409"));
+    for code in ["quota_unauthorized", "quota_forbidden", "quota_rate_limited", "quota_timeout", "quota_transport"] {
+      assert!(!should_rediscover_quota_action(code));
+    }
+  }
+
+  #[test]
+  fn subscription_action_requires_a_matching_reference() {
+    let id = "40e0249eeae158685b6a8d0c3b203f53dd4f2c7d63";
+    let script = format!(r#"fetchSubscriptionAction;createServerReference)('{id}',x,'fetchSubscriptionAction')"#);
+    assert_eq!(extract_muse_sub_action_id_from_script(&script).as_deref(), Some(id));
+    let other = format!(r#"createServerReference("{id}",x,"other"),b=fetchSubscriptionAction"#);
+    assert_eq!(extract_muse_sub_action_id_from_script(&other), None);
+    assert_eq!(extract_muse_sub_action_id_from_script(&format!(r#""{id}";fetchSubscriptionAction"#)), None);
+  }
+
+  #[tokio::test]
+  async fn long_workshop_poll_unblocks_other_side_chats() {
+    let account = side_chat_account_lock("poll-test");
+    let workshop = side_chat_account_lock("workshop:poll-test");
+    let _exclusive = workshop.clone().lock_owned().await;
+    let mut turn = WorkshopTurn::default();
+    turn.account_guard = Some(account.clone().lock_owned().await);
+    turn.before_history_poll(2);
+    assert!(account.try_lock().is_err());
+    turn.before_history_poll(3);
+    assert!(account.try_lock().is_ok());
+    assert!(workshop.try_lock().is_err());
+  }
+
+  #[test]
+  fn workshop_waits_for_delayed_video_after_progress_text() {
+    // Relative timestamps from a completed Muse workshop turn, in milliseconds.
+    let events = [
+      (0, serde_json::json!({"event_name":"message.user","payload":{"chat_context":{"device_id":"turn"}}})),
+      (1386, serde_json::json!({"event_name":"message.assistant","display_text":"Generating a video."})),
+      (87352, serde_json::json!({"event_name":"message.assistant","display_text":"Here is your video."})),
+      (87546, serde_json::json!({"event_name":"delta.presentation","role":"assistant","payload":{
+        "kind":"video","chat_context":{"device_id":"turn"},
+        "data":{"videos":[{"path":"sandbox://workspace/video-projects/demo/final.mp4"}]}
+      }})),
+    ];
+    let mut now = 4_000;
+    let mut video = false;
+    for attempt in 0..100 {
+      let Some(delay) = muse_history_delay_ms(attempt, true, false, video) else { break };
+      now += delay;
+      let visible: Vec<_> = events.iter().filter(|(at, _)| *at <= now).map(|(_, e)| e).collect();
+      let history = serde_json::json!({"result":{"chat_events":visible}});
+      let candidates = extract_current_turn_history_media_candidates(&history, "turn", &HashSet::new());
+      video = candidates.iter().any(|c| c.kind == "video");
+    }
+    assert!(video, "stopped at {now}ms before the video presentation");
+    assert!(now < 94_000, "did not stop after the presentation");
+    assert_eq!(muse_history_delay_ms(1, false, false, false), None);
+    assert_eq!(muse_history_delay_ms(3, true, true, false), None);
+    assert_eq!(muse_history_delay_ms(100, true, false, false), None);
+  }
+
+  #[test]
+  fn workshop_video_is_scoped_to_the_requested_turn() {
+    let video = serde_json::json!({
+      "path": "sandbox://workspace/video-projects/kitten/final.mp4",
+      "durationMs": 8000, "mime": "video/mp4", "missing": false,
+      "variants": {"original": "https://example.invalid/media/raw/workspace/video-projects/kitten/final.mp4"}
+    });
+    let card = serde_json::json!({"kind":"video","state":{"version":1,"data":{"data":{"videos":[video]}}}});
+    let hist = serde_json::json!({"result":{"chat_events":[
+      {"event":"message.user","payload":{"node_id":"old"}},
+      {"event":"message.assistant","payload":{"path":"sandbox://workspace/old.mp4"}},
+      {"event_name":"message.user","payload":{"chat_context":{"device_id":"current"}}},
+      {"event_name":"delta.presentation","role":"assistant","payload":{
+        "chat_context":{"device_id":"current"}, "kind":"video", "data":{"videos":[video]}
+      }},
+      {"event":"message.user","payload":{"node_id":"next"}},
+      {"event":"message.assistant","payload":{"path":"sandbox://workspace/next.mp4"}}
+    ]}});
+    let videos = extract_current_turn_history_media_candidates(&hist, "current", &HashSet::new());
+    assert_eq!(videos.len(), 1);
+    let local = serde_json::json!({"presentations":[card.clone()], "widgets":[card]});
+    let duplicates = collect_muse_media_candidates(&local);
+    assert_eq!(duplicates.len(), 1);
+    assert_eq!(duplicates[0].dedup_key, videos[0].dedup_key);
+    assert_eq!(videos[0].kind, "video");
+    assert_eq!(videos[0].dedup_key, "daemon:workspace/video-projects/kitten/final.mp4");
+    assert_eq!(videos[0].mime_type.as_deref(), Some("video/mp4"));
+    assert!(extract_current_turn_history_media_candidates(&hist, "wrong", &HashSet::new()).is_empty());
+  }
+
+  #[test]
   fn detect_mime_and_collect_multi_bubble_transcript_media() {
     assert_eq!(
       detect_mime_from_magic(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
@@ -6162,6 +6490,83 @@ mod tests {
     );
   }
 
+  fn workshop_state() -> MuseStreamState {
+    MuseStreamState {
+      reply_text: String::new(),
+      media: Vec::new(),
+      seen_media_keys: HashSet::new(),
+      pending_video_urls: HashSet::new(),
+      workshop: true,
+      sent_node_id: "n1".to_string(),
+      session_id: None,
+      execution_id: None,
+      seen_message_ids: HashSet::new(),
+      root_agent_id: Some("root-agent".to_string()),
+      active_subagent_count: 1,
+      appended_msg_ids: HashSet::new(),
+      last_emit_at: Instant::now(),
+      last_emit_len: 0,
+      last_text_at: Instant::now(),
+      cur_msg_has_text: false,
+      need_paragraph_sep: false,
+      saw_message_done: true,
+      latest_root_complete: false,
+      last_activity_code: "waiting_for_subagents".to_string(),
+      chat_stream_ended: false,
+      last_meaningful_event_at: Instant::now(),
+      settle_deadline: None,
+      root_completed_bubbles: 0,
+      last_status_sig: None,
+      had_progress_event: false,
+      accepted: false,
+    }
+  }
+
+  #[test]
+  fn workshop_only_releases_approval_for_a_completed_root_reply() {
+    let mut state = workshop_state();
+    state.media.push(serde_json::from_value(serde_json::json!({
+      "kind": "video", "url": "https://example.invalid/video"
+    })).unwrap());
+    state.track_root_reply("delta.message_done", &Value::Null);
+    assert!(state.latest_root_complete);
+    state.track_root_reply("delta.message_start", &Value::Null);
+    assert!(!state.latest_root_complete);
+    state.track_root_reply("message.assistant", &Value::Null);
+    state.track_root_reply("delta.text_append", &serde_json::json!({"text":"partial"}));
+    assert!(!state.latest_root_complete);
+    state.track_root_reply("delta.message_done", &serde_json::json!({"is_background":true}));
+    assert!(!state.latest_root_complete);
+    let mut workshop = WorkshopTurn::default();
+    workshop.record_settle(&state);
+    assert!(!workshop.settled, "subagent still active");
+    state.active_subagent_count = 0;
+    state.last_activity_code = "idle".into();
+    workshop.record_settle(&state);
+    assert!(!workshop.settled, "pending background work");
+    state.track_root_reply("delta.message_done", &Value::Null);
+    workshop.record_settle(&state);
+    assert!(workshop.settled);
+    workshop.interrupted = true;
+    workshop.record_settle(&state);
+    assert!(!workshop.settled, "stream reset");
+  }
+
+  #[test]
+  fn workshop_uses_late_video_fallback_only_once() {
+    let mut state = workshop_state();
+    let mut video = MuseMediaCandidate {
+      dedup_key: "daemon:video".into(), kind: "video".into(), mime_type: None, name: None,
+      source: MuseMediaSource::DaemonPath("video".into()), fallback_http_url: None,
+    };
+    assert!(next_media_candidate(&mut state, video.clone()).is_some());
+    state.pending_video_urls.insert(video.dedup_key.clone());
+    assert!(next_media_candidate(&mut state, video.clone()).is_none());
+    video.fallback_http_url = Some("https://example.invalid/video".into());
+    assert!(matches!(next_media_candidate(&mut state, video.clone()).unwrap().source, MuseMediaSource::HttpUrl(_)));
+    assert!(next_media_candidate(&mut state, video).is_none());
+  }
+
   #[test]
   fn extract_variants_bracket_tags_subagent_and_history_turn_scoping() {
     let media_grant_url = "https://vm.metaaivm.com/media/raw/workspace/rain.png?media_grant=abc.def";
@@ -6279,32 +6684,16 @@ mod tests {
     let sub_payload = serde_json::json!({ "text": "internal thought" });
     assert!(is_muse_subagent_event(&sub_ev, &sub_payload));
 
-    let mut state = MuseStreamState {
-      reply_text: String::new(),
-      media: Vec::new(),
-      seen_media_keys: HashSet::new(),
-      sent_node_id: "n1".to_string(),
-      session_id: None,
-      execution_id: None,
-      seen_message_ids: HashSet::new(),
-      root_agent_id: Some("root-agent".to_string()),
-      active_subagent_count: 1,
-      appended_msg_ids: HashSet::new(),
-      last_emit_at: Instant::now(),
-      last_emit_len: 0,
-      last_text_at: Instant::now(),
-      cur_msg_has_text: false,
-      need_paragraph_sep: false,
-      saw_message_done: true,
-      last_activity_code: "waiting_for_subagents".to_string(),
-      chat_stream_ended: false,
-      last_meaningful_event_at: Instant::now(),
-      settle_deadline: None,
-      root_completed_bubbles: 0,
-      last_status_sig: None,
-      had_progress_event: false,
-    };
-
+    let mut state = workshop_state();
+    state.workshop = false;
+    let limited = br#"{"scope":"account"}"#;
+    assert!(state.may_switch_account(429, limited));
+    state.seen_message_ids.insert("received".to_string());
+    assert!(!state.may_switch_account(429, limited));
+    state.seen_message_ids.clear();
+    state.accepted = true;
+    state.had_progress_event = false;
+    assert!(!state.may_switch_account(429, limited));
     assert!(append_muse_bubble_text(&mut state, Some("m1"), "做好了发给你。", &None));
     assert!(muse_turn_still_working(&serde_json::json!({}), &state));
     // Re-sending same bubble id must not duplicate
@@ -6370,6 +6759,8 @@ mod tests {
       reply_text: "正在做，好了发给你。".to_string(),
       media: Vec::new(),
       seen_media_keys: HashSet::new(),
+      pending_video_urls: HashSet::new(),
+      workshop: false,
       sent_node_id: "n2".to_string(),
       session_id: None,
       execution_id: None,
@@ -6383,6 +6774,7 @@ mod tests {
       cur_msg_has_text: false,
       need_paragraph_sep: true,
       saw_message_done: true,
+      latest_root_complete: false,
       last_activity_code: "waiting_for_subagents".to_string(),
       chat_stream_ended: false,
       last_meaningful_event_at: Instant::now(),
@@ -6390,6 +6782,7 @@ mod tests {
       root_completed_bubbles: 1,
       last_status_sig: Some((Some("root".to_string()), "waiting_for_subagents".to_string(), 1)),
       had_progress_event: false,
+      accepted: false,
     };
 
     // Simulate new root bubble start clearing stale subagent wait state

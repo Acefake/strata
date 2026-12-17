@@ -36,6 +36,28 @@ export async function checkWorkspace(page) {
     find(".dialog-close, #modal-cancel-btn").click();
     await paint();
     if (palette.isConnected || !feed.isConnected) throw Error("Dialog did not close independently");
+    find("#glass-cmd-palette-btn").click();
+    await paint();
+    const command = find("#cmd-palette-input");
+    command.value = "外观";
+    command.dispatchEvent(new Event("input", { bubbles: true }));
+    await paint();
+    find('[data-cmd-action="open-appearance"]').click();
+    await paint();
+    const filter = find("#settings-search");
+    filter.focus();
+    filter.value = "WebDAV";
+    filter.dispatchEvent(new Event("input", { bubbles: true }));
+    if (find('[data-settings-tab="sync"]').hidden || !find('[data-settings-tab="general"]').hidden) {
+      throw Error("Inactive sync settings not indexed");
+    }
+    filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await paint();
+    if (find("#settings-search").value || find('[data-settings-tab="general"]').hidden) {
+      throw Error("Settings search was not cleared");
+    }
+    find(".dialog-close, #modal-cancel-btn").click();
+    await paint();
     host.invoke = originalInvoke;
     const workflow = structuredClone(state);
     Object.assign(workflow.groupChats[0], { workflowMode: "commander", maxRelayHops: 15, commander: state.groupChats[0].members[0] });
@@ -141,6 +163,67 @@ export async function checkWorkspace(page) {
     emit("manager-state-changed", direct);
     if (directInput.isConnected || directRow.isConnected) throw Error("Direct topic reused previous controls");
 
+    // Cue also changes the active topic when switching roles with no archived messages.
+    const account = direct.accounts.find(a => a.uuid === "a0");
+    account.cueAgents = ["one", "two"].map(agentUid => ({ agentUid, name: agentUid, isCustom: true }));
+    account.activeCueAgentUid = "one";
+    const chat = direct.cueDirectChats[0];
+    chat.activeTopicId = "cue-agent-one";
+    chat.messages = [];
+    chat.archivedTopics = [];
+    emit("manager-state-changed", structuredClone(direct));
+    const previousInvoke = bridge.invoke;
+    let releaseRole;
+    let deletedRole = false;
+    bridge.invoke = async (cmd, args) => {
+      if (cmd === "delete_cue_custom_role") {
+        deletedRole = true;
+        return structuredClone(direct);
+      }
+      if (cmd !== "select_cue_agent") return previousInvoke(cmd, args);
+      if (args.agentUid === "two") await new Promise(resolve => { releaseRole = resolve; });
+      account.activeCueAgentUid = args.agentUid;
+      chat.activeTopicId = "cue-agent-" + args.agentUid;
+      return structuredClone(direct);
+    };
+    const composerOne = find("#cue-direct-input");
+    composerOne.value = "role one draft";
+    composerOne.dispatchEvent(new Event("input", { bubbles: true }));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(["private draft"], "role-one.txt", { type: "text/plain" }));
+    const picker = find("#direct-file-input");
+    picker.files = transfer.files;
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await paint();
+    if (!find("[data-remove-attach-idx]")) throw Error("Missing test attachment");
+    find('[data-select-cue-agent="two"]').click();
+    find("#direct-search-toggle-btn").click();
+    const newerSearch = find("#direct-search-input");
+    newerSearch.value = "keep this";
+    newerSearch.dispatchEvent(new Event("input", { bubbles: true }));
+    releaseRole();
+    await paint();
+    if (find("#direct-search-input")?.value !== "keep this") throw Error("Late role change cleared search");
+    if (account.activeCueAgentUid !== "two" || find("#cue-direct-input").value ||
+        find("[data-remove-attach-idx]")) throw Error("Cue role draft leaked");
+    find('[data-select-cue-agent="one"]').click();
+    await paint();
+    if (find("#cue-direct-input").value !== "role one draft" || !find("[data-remove-attach-idx]")) {
+      throw Error("Cue role draft lost");
+    }
+    chat.activeTopicId = "topic-empty";
+    emit("manager-state-changed", structuredClone(direct));
+    releaseRole = undefined;
+    find('[data-select-cue-agent="two"]').click();
+    await paint();
+    if (releaseRole || find("#cue-direct-input").value !== "role one draft" || !find("[data-remove-attach-idx]")) {
+      throw Error("Unarchived topic lost its draft");
+    }
+    find('[data-delete-cue-role="one"]').click();
+    await paint();
+    if (deletedRole) throw Error("Deleted active role with unsaved temporary draft");
+    bridge.invoke = previousInvoke;
+
     find('[data-desktop-tab="notes"]').click();
     await paint();
     emit("manager-state-changed", structuredClone(state));
@@ -227,4 +310,41 @@ export async function checkWorkspace(page) {
   });
   console.log("Xiaodou to Muse", timings);
   if (timings.some(t => t.stale || t.renders !== 1)) throw Error("Redundant account switch render");
+
+  // Replay the same log interaction with and without native popover support.
+  for (const fallback of [false, true]) {
+    if (fallback) {
+      await page.addInitScript(() => { delete HTMLElement.prototype.showPopover; });
+      await page.reload();
+      await page.waitForSelector("#group-chat-input");
+    }
+    await page.evaluate(async () => {
+      const host = window.__TAURI_INTERNALS__;
+      const original = host.invoke;
+      const visibility = [];
+      host.invoke = (cmd, args) => {
+        if (cmd === "set_modal_active") {
+          visibility.push(args.hideExtra);
+          return Promise.resolve(structuredClone(window.replay.state));
+        }
+        return original(cmd, args);
+      };
+      const button = document.querySelector('[aria-controls="runtime-log-dialog"]');
+      const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      try {
+        button.click();
+        await paint();
+        if (button.getAttribute("aria-expanded") !== "true" || visibility.at(-1) !== true) {
+          throw Error("Log panel closed early or did not hide extra webviews");
+        }
+        button.click();
+        await paint();
+        if (button.getAttribute("aria-expanded") !== "false" || visibility.at(-1) !== false) {
+          throw Error("Log panel did not restore extra webviews");
+        }
+      } finally {
+        host.invoke = original;
+      }
+    });
+  }
 }

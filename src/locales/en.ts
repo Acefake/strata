@@ -1,4 +1,6 @@
 export const english = {
+  "排队中…": "Queued…",
+  "输入消息，/ 选择模板": "Type a message, / to select a template",
   "本地 MCP": "Local MCP",
   "外部 MCP": "External MCP",
   "暂不可用": "Unavailable",

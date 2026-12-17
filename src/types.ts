@@ -668,6 +668,7 @@ export interface AiNoteActionRecord {
 }
 
 export interface ToolActivity {
+  kind?: "turn" | "thinking" | "summary";
   executing?: boolean;
   id: string;
   name: string;

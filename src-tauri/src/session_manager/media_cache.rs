@@ -1485,15 +1485,19 @@ impl SessionManager {
             if has_desktop_actions {
               desktop_handled_ids.insert(mid.clone());
               mgr
-                .handle_direct_reply_desktop_actions(
-                  &app_h,
-                  &key,
-                  &proxy_url,
-                  &timezone,
-                  &orig_content,
-                  &mid,
-                  &txt,
-                )
+                .trace_turn(&app_h, None, mid.clone(), async {
+                  mgr
+                    .handle_direct_reply_desktop_actions(
+                      &app_h,
+                      &key,
+                      &proxy_url,
+                      &timezone,
+                      &orig_content,
+                      &mid,
+                      &txt,
+                    )
+                    .await;
+                })
                 .await;
               should_stop = true;
               break;
@@ -1758,7 +1762,11 @@ impl SessionManager {
             {
               desktop_handled_ids.insert(mid.clone());
               if let Some((followup_prompt, followup_atts, aborted)) = mgr
-                .process_desktop_actions_for_group(&app_h, &group_id, &member_key, &mid, &txt)
+                .trace_turn(&app_h, Some(group_id.clone()), mid.clone(), async {
+                  mgr
+                    .process_desktop_actions_for_group(&app_h, &group_id, &member_key, &mid, &txt)
+                    .await
+                })
                 .await
               {
                 if aborted {

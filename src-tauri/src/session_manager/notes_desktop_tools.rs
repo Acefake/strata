@@ -1328,6 +1328,7 @@ impl SessionManager {
         };
         if !state_saved {
           crate::desktop_tools::resolve_pending_desktop_approval(&approval_id, "deny");
+          record("rejected", "已中止");
           result_blocks.push("[任务已手动停止，取消桌面控制等待]".to_string());
           aborted = true;
           break;
@@ -1353,6 +1354,7 @@ impl SessionManager {
             )
             .await;
           if !ok {
+            record("rejected", "已中止");
             aborted = true;
             break;
           }
@@ -1384,6 +1386,7 @@ impl SessionManager {
       }
 
       if is_emergency_stopped() {
+        record("rejected", "已中止");
         result_blocks.push("[已触发急停，桌面控制任务已中止]".to_string());
         aborted = true;
         break;
@@ -3026,7 +3029,7 @@ impl SessionManager {
 
     let next_auto_approve = auto_approve.unwrap_or_else(|| self.auto_approve.load(Ordering::SeqCst));
 
-    let (snap, warm_labels, suspended_labels, should_trigger_prewarm) = {
+    let (snap, warm_labels, suspended_labels, protected_labels, should_trigger_prewarm) = {
       let mut locked = self.inner.lock().await;
       let previous = locked.store.settings.clone();
       let next_isolate = isolate_same_proxy_keep_alive.unwrap_or(previous.isolate_same_proxy_keep_alive);
@@ -3161,7 +3164,7 @@ impl SessionManager {
       locked.global_shortcut_active = global_shortcut_active;
       locked.global_shortcut_error = global_shortcut_error;
       #[cfg(desktop)]
-      let (labels, suspended_labels) = {
+      let (labels, suspended_labels, protected_labels) = {
         let labels = locked
           .warm_pool
           .values()
@@ -3173,15 +3176,32 @@ impl SessionManager {
           .filter(|e| e.suspended.load(Ordering::SeqCst))
           .map(|e| e.webview_label.clone())
           .collect::<std::collections::HashSet<_>>();
-        (labels, suspended)
+        let mut protected = std::collections::HashSet::new();
+        for e in locked.warm_pool.values() {
+          if !locked.webview_auto_approve_for_key(&e.account_key, next_auto_approve) {
+            protected.insert(e.webview_label.clone());
+            if let Some(popup) = &e.popup_label {
+              protected.insert(popup.clone());
+            }
+          }
+        }
+        (labels, suspended, protected)
       };
       #[cfg(not(desktop))]
-      let (labels, suspended_labels): (Vec<String>, std::collections::HashSet<String>) =
-        (Vec::new(), std::collections::HashSet::new());
+      let (labels, suspended_labels, protected_labels): (
+        Vec<String>,
+        std::collections::HashSet<String>,
+        std::collections::HashSet<String>,
+      ) = (
+        Vec::new(),
+        std::collections::HashSet::new(),
+        std::collections::HashSet::new(),
+      );
       (
         Self::snapshot_from_locked(&locked),
         labels,
         suspended_labels,
+        protected_labels,
         (previous.isolate_same_proxy_keep_alive && !next_isolate)
           || next_max_warm > previous.max_warm_desktop_views,
       )
@@ -3189,15 +3209,19 @@ impl SessionManager {
 
     #[cfg(desktop)]
     {
-      let sync_js = format!(
-        "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
-        if next_auto_approve { "true" } else { "false" }
-      );
+      let auto_approve_js = |flag: bool| {
+        format!(
+          "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
+          if flag { "true" } else { "false" }
+        )
+      };
+      let sync_js = auto_approve_js(next_auto_approve);
+      let disable_js = auto_approve_js(false);
       for (label, wv) in app.webviews() {
         if label == "manager" || suspended_labels.contains(&label) {
           continue;
         }
-        let _ = wv.eval(&sync_js);
+        let _ = wv.eval(if protected_labels.contains(&label) { &disable_js } else { &sync_js });
       }
       Self::apply_ui_zoom_to_webviews(app, snap.settings.ui_zoom_percent, &warm_labels);
       if should_trigger_prewarm {
@@ -3211,7 +3235,7 @@ impl SessionManager {
     #[cfg(not(desktop))]
     {
       Self::apply_ui_zoom_to_webviews(app, snap.settings.ui_zoom_percent, &warm_labels);
-      let _ = (warm_labels, suspended_labels, should_trigger_prewarm);
+      let _ = (warm_labels, suspended_labels, protected_labels, should_trigger_prewarm);
     }
 
     if snap.settings.reply_notification_enabled {

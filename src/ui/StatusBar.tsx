@@ -148,7 +148,7 @@ export function StatusBar({ servers, onSettings }: { servers: ServiceRow[]; onSe
     <footer className="runtime-bar">
       <section id="runtime-log-dialog" ref={logPanel} className="runtime-panel" role="dialog"
         popover={supportsPopover ? "auto" : undefined} hidden={!supportsPopover && !includeLogs}
-        onToggle={event => setIncludeLogs(event.newState === "open")} aria-label={t("本次运行日志")}>
+        onToggle={supportsPopover ? event => setIncludeLogs(event.newState === "open") : undefined} aria-label={t("本次运行日志")}>
         <header>
           <strong>{t("本次运行日志")}</strong>
           <button aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>{t("全部")}</button>
@@ -170,7 +170,7 @@ export function StatusBar({ servers, onSettings }: { servers: ServiceRow[]; onSe
         </div>
       </section>
       <div className="runtime-line">
-        <button aria-haspopup="dialog" popoverTarget="mcp-status-dialog" onClick={supportsPopover ? undefined : onSettings}>
+        <button aria-haspopup="dialog" popoverTarget={supportsPopover ? "mcp-status-dialog" : undefined} onClick={supportsPopover ? undefined : onSettings}>
           <i data-state={state}/>MCP {t(states[state])}
         </button>
         <span className="runtime-external">{external}</span>

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "version": 2,
+  "updatedAt": "2026-12-17T15:43:03+00:00",
+  "entries": [
+    {
+      "id": "entry-no-media-dbfd795b",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "no_media",
+        "messagePattern": "muse_get_result.*no_media",
+        "fileContext": "src-tauri/src/protocol_muse.rs"
+      },
+      "rootCause": "Muse 工坊在成片前先返回进度文字。流结束后仅补查 3.5 秒，视频卡片可能在接单约 88 秒后才出现，任务过早缓存为失败。",
+      "verifiedFix": "按原会话与提交节点只读补查，未收到媒体时最长等待五分钟。长等待只保留工坊锁。用已完成历史延迟回放验证同一任务从 running 转为 completed，核对导出文件哈希。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-17T15:43:03+00:00",
+      "lastMatchedAt": "2026-12-17T15:43:03+00:00"
+    }
+  ],
+  "rules": []
+}

@@ -216,14 +216,29 @@ fn main() {
   // tauri-build copies externalBin during compilation, before the installer is built.
   if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos")) {
     let target = std::env::var("TARGET").expect("missing TARGET");
-    println!("cargo:rerun-if-changed=../scripts/fetch-sing-box.mjs");
-    println!("cargo:rerun-if-changed=binaries/.sing-box-version-{target}");
-    let status = std::process::Command::new("node")
-      .current_dir("..")
-      .args(["scripts/fetch-sing-box.mjs", "--targets", &target])
-      .status()
-      .expect("could not run Node.js to prepare sing-box");
-    assert!(status.success(), "failed to prepare sing-box for {target}");
+    if matches!(
+      target.as_str(),
+      "x86_64-pc-windows-msvc"
+        | "aarch64-pc-windows-msvc"
+        | "aarch64-apple-darwin"
+        | "x86_64-apple-darwin"
+    ) {
+      let ext = if target.contains("windows") { ".exe" } else { "" };
+      let bin_rel = format!("binaries/sing-box-{target}{ext}");
+      let stamp_rel = format!("binaries/.sing-box-version-{target}");
+      println!("cargo:rerun-if-changed=../scripts/fetch-sing-box.mjs");
+      println!("cargo:rerun-if-changed={stamp_rel}");
+      println!("cargo:rerun-if-changed={bin_rel}");
+      // The script verifies the cached digest before deciding whether to download.
+      {
+        let status = std::process::Command::new("node")
+          .current_dir("..")
+          .args(["scripts/fetch-sing-box.mjs", "--targets", &target])
+          .status()
+          .expect("could not run Node.js to prepare sing-box");
+        assert!(status.success(), "failed to prepare sing-box for {target}");
+      }
+    }
   }
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
     let out_dir = std::env::var("OUT_DIR").expect("missing OUT_DIR");

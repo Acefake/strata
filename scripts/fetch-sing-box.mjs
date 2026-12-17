@@ -35,10 +35,21 @@ const TARGET_ASSETS = {
   },
 };
 
+function expandTargets(rawTargets) {
+  const expanded = [];
+  for (const target of rawTargets) {
+    if (target === "universal-apple-darwin") {
+      expanded.push("aarch64-apple-darwin", "x86_64-apple-darwin");
+    } else if (target) {
+      expanded.push(target);
+    }
+  }
+  return Array.from(new Set(expanded));
+}
+
 function defaultHostTargets() {
   const target = process.env.TAURI_ENV_TARGET_TRIPLE;
-  if (target === "universal-apple-darwin") return ["aarch64-apple-darwin", "x86_64-apple-darwin"];
-  if (target) return [target];
+  if (target) return expandTargets([target]);
   if (process.platform === "darwin") {
     return process.arch === "arm64" ? ["aarch64-apple-darwin"] : ["x86_64-apple-darwin"];
   }
@@ -51,16 +62,48 @@ function defaultHostTargets() {
 function parseTargetsArg(argv) {
   const idx = argv.indexOf("--targets");
   if (idx >= 0 && argv[idx + 1]) {
-    return argv[idx + 1]
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    return expandTargets(
+      argv[idx + 1]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)
+    );
   }
   return defaultHostTargets();
 }
 
 function sha256(data) {
   return createHash("sha256").update(data).digest("hex");
+}
+
+function hasValidCachedBinary(destPath, stampPath) {
+  if (!existsSync(destPath) || !existsSync(stampPath)) return false;
+  const [version, digest] = readFileSync(stampPath, "utf8").trim().split(/\s+/);
+  return (
+    statSync(destPath).size > 1024 * 1024 &&
+    version === SING_BOX_VERSION &&
+    digest === sha256(readFileSync(destPath))
+  );
+}
+
+const sleepState = new Int32Array(new SharedArrayBuffer(4));
+function sleepSync(ms) {
+  Atomics.wait(sleepState, 0, 0, ms);
+}
+
+function renameWithRetry(from, to) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (err) {
+      if ((err?.code === "EPERM" || err?.code === "EBUSY" || err?.code === "EACCES") && attempt < 4) {
+        sleepSync(100 * (attempt + 1));
+        continue;
+      }
+      throw err;
+    }
+  }
 }
 
 async function fetchBinaryForTarget(target, binDir) {
@@ -70,20 +113,14 @@ async function fetchBinaryForTarget(target, binDir) {
   }
   const destPath = join(binDir, spec.outName);
   const stampPath = join(binDir, `.sing-box-version-${target}`);
-  const [version, digest] = existsSync(stampPath) ? readFileSync(stampPath, "utf8").trim().split(/\s+/) : [];
-  if (
-    existsSync(destPath) &&
-    statSync(destPath).size > 1024 * 1024 &&
-    version === SING_BOX_VERSION &&
-    digest === sha256(readFileSync(destPath))
-  ) {
+  if (hasValidCachedBinary(destPath, stampPath)) {
     console.log(`[sing-box] already present (v${SING_BOX_VERSION}): ${destPath}`);
     return;
   }
 
   const url = `https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/${spec.archive}`;
   console.log(`[sing-box] downloading ${url}`);
-  const resp = await fetch(url, { redirect: "follow" });
+  const resp = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(60_000) });
   if (!resp.ok) {
     throw new Error(`Failed to download ${url}: HTTP ${resp.status}`);
   }
@@ -92,7 +129,10 @@ async function fetchBinaryForTarget(target, binDir) {
     throw new Error(`Invalid SHA-256 for ${spec.archive}`);
   }
   const tmpDir = join(binDir, `.tmp-${target}-${process.pid}`);
-  mkdirSync(tmpDir, { recursive: true });
+  const extractDir = join(tmpDir, "extract");
+  const stagingPath = `${destPath}.tmp-${process.pid}`;
+  const stampTmpPath = `${stampPath}.tmp-${process.pid}`;
+  mkdirSync(extractDir, { recursive: true });
 
   const archivePath = join(tmpDir, spec.archive);
   writeFileSync(archivePath, bytes);
@@ -101,38 +141,49 @@ async function fetchBinaryForTarget(target, binDir) {
     if (spec.isZip) {
       if (process.platform === "win32") {
         try {
-          execFileSync("tar", ["-xf", archivePath, "-C", tmpDir], { stdio: "inherit" });
+          execFileSync("tar", ["-xf", archivePath, "-C", extractDir], { stdio: "inherit" });
         } catch {
+          rmSync(extractDir, { recursive: true, force: true });
+          mkdirSync(extractDir, { recursive: true });
           execFileSync(
             "powershell",
             [
               "-NoProfile",
               "-Command",
-              `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${archivePath.replaceAll("'", "''")}', '${tmpDir.replaceAll("'", "''")}')`,
+              `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('${archivePath.replaceAll("'", "''")}', '${extractDir.replaceAll("'", "''")}')`,
             ],
             { stdio: "inherit" }
           );
         }
       } else {
-        execFileSync("unzip", ["-oq", archivePath, "-d", tmpDir], { stdio: "inherit" });
+        execFileSync("unzip", ["-oq", archivePath, "-d", extractDir], { stdio: "inherit" });
       }
     } else {
-      execFileSync("tar", ["-xzf", archivePath, "-C", tmpDir], { stdio: "inherit" });
+      execFileSync("tar", ["-xzf", archivePath, "-C", extractDir], { stdio: "inherit" });
     }
     const innerFolder = spec.archive.replace(/(\.tar\.gz|\.zip)$/, "");
-    const extracted = join(tmpDir, innerFolder, spec.binName);
+    const extracted = join(extractDir, innerFolder, spec.binName);
     if (!existsSync(extracted)) {
       throw new Error(`Expected binary not found in archive: ${extracted}`);
     }
-    const stagingPath = `${destPath}.tmp-${process.pid}`;
+    const extractedDigest = sha256(readFileSync(extracted));
     copyFileSync(extracted, stagingPath);
     if (!spec.isZip) {
       chmodSync(stagingPath, 0o755);
     }
-    renameSync(stagingPath, destPath);
-    writeFileSync(stampPath, `${SING_BOX_VERSION}\n${sha256(readFileSync(extracted))}\n`, "utf8");
+    try {
+      renameWithRetry(stagingPath, destPath);
+      writeFileSync(stampTmpPath, `${SING_BOX_VERSION}\n${extractedDigest}\n`, "utf8");
+      renameWithRetry(stampTmpPath, stampPath);
+    } catch (err) {
+      if (!hasValidCachedBinary(destPath, stampPath)) {
+        throw err;
+      }
+    }
     console.log(`[sing-box] ready (v${SING_BOX_VERSION}): ${destPath}`);
   } finally {
+    rmSync(stagingPath, { force: true });
+    rmSync(stampTmpPath, { force: true });
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
@@ -153,10 +204,14 @@ async function main() {
     const x64Bin = join(binDir, "sing-box-x86_64-apple-darwin");
     const universalBin = join(binDir, "sing-box-universal-apple-darwin");
     const universalTmp = `${universalBin}.tmp-${process.pid}`;
-    execFileSync("lipo", ["-create", "-output", universalTmp, arm64Bin, x64Bin], { stdio: "inherit" });
-    chmodSync(universalTmp, 0o755);
-    renameSync(universalTmp, universalBin);
-    console.log(`[sing-box] ready (v${SING_BOX_VERSION}): ${universalBin}`);
+    try {
+      execFileSync("lipo", ["-create", "-output", universalTmp, arm64Bin, x64Bin], { stdio: "inherit" });
+      chmodSync(universalTmp, 0o755);
+      renameWithRetry(universalTmp, universalBin);
+      console.log(`[sing-box] ready (v${SING_BOX_VERSION}): ${universalBin}`);
+    } finally {
+      rmSync(universalTmp, { force: true });
+    }
   }
 }
 

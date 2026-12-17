@@ -161,12 +161,25 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
 
 fn validate_download_url(raw: &str) -> Result<Url, String> {
   let parsed = Url::parse(raw.trim()).map_err(|_| "无效的更新包下载地址".to_string())?;
-  if !parsed.as_str().starts_with(&format!("{RELEASES_PAGE_URL}/download/")) {
+  let valid_origin = parsed.scheme() == "https"
+    && parsed
+      .host_str()
+      .is_some_and(|h| h.eq_ignore_ascii_case("github.com"))
+    && parsed.port().is_none()
+    && parsed.username().is_empty()
+    && parsed.password().is_none();
+  if !valid_origin
+    || !parsed
+      .path()
+      .to_ascii_lowercase()
+      .starts_with("/acefake/strata/releases/download/")
+  {
     return Err("更新包必须来自 Acefake/Strata 的 GitHub Releases".to_string());
   }
   Ok(parsed)
 }
 
+#[cfg(any(not(windows), test))]
 fn sanitize_filename(raw: Option<&str>, fallback: &str) -> String {
   let base = raw
     .unwrap_or("")
@@ -192,6 +205,7 @@ fn sanitize_filename(raw: Option<&str>, fallback: &str) -> String {
   }
 }
 
+#[cfg(any(not(windows), test))]
 fn default_filename_for_platform(version: &str, url: &str) -> String {
   let from_url = Url::parse(url)
     .ok()
@@ -843,11 +857,24 @@ mod release_tests {
   use super::*;
 
   #[test]
+  fn community_defaults_follow_project_config() {
+    let config: serde_json::Value = serde_json::from_str(include_str!("../../community.json")).unwrap();
+    let info = fallback_community_qr();
+    assert_eq!(info.github_url, config["githubUrl"]);
+    assert_eq!(info.title, config["title"]);
+    assert_eq!(info.subtitle, config["subtitle"]);
+    assert_eq!(COMMUNITY_QR_JSON_URL, "https://raw.githubusercontent.com/Acefake/strata/main/community.json");
+  }
+
+  #[test]
   fn only_accept_our_release_assets() {
     assert!(validate_download_url("https://github.com/Acefake/Strata/releases/download/v1.0.1/app.exe").is_ok());
+    assert!(validate_download_url("https://github.com/Acefake/strata/releases/download/v1.0.1/app.exe").is_ok());
     for url in [
       "https://github.com/other/Strata/releases/download/v1.0.1/app.exe",
       "http://github.com/Acefake/Strata/releases/download/v1.0.1/app.exe",
+      "https://github.com:8443/Acefake/Strata/releases/download/v1.0.1/app.exe",
+      "https://user@github.com/Acefake/Strata/releases/download/v1.0.1/app.exe",
       "https://github.com/Acefake/Strata/releases/download/../../other/app.exe",
     ] {
       assert!(validate_download_url(url).is_err());
@@ -897,8 +924,20 @@ pub async fn prefetch_update(app: &AppHandle, req: InstallUpdateRequest) -> Resu
 #[cfg(windows)]
 pub async fn download_and_install_update(app: &AppHandle, req: InstallUpdateRequest) -> Result<InstallUpdateOutcome, String> {
   let _guard = UpdateLockGuard::try_acquire()?;
-  let (path, downloaded) = cache_windows_update(app, &req).await?;
-  install_windows_update(app, &path, downloaded).await
+  let (path, downloaded) = match cache_windows_update(app, &req).await {
+    Ok(pair) => pair,
+    Err(err) => {
+      emit_progress(app, "error", 0, None, None, &err);
+      return Err(err);
+    }
+  };
+  match install_windows_update(app, &path, downloaded).await {
+    Ok(outcome) => Ok(outcome),
+    Err(err) => {
+      emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
+      Err(err)
+    }
+  }
 }
 
 #[cfg(not(windows))]
@@ -1001,9 +1040,9 @@ pub async fn open_external_url(app: &AppHandle, raw_url: &str) -> Result<(), Str
 }
 
 const COMMUNITY_QR_JSON_URL: &str =
-  "https://raw.githubusercontent.com/ldjx7/multi-agent-account-manager/main/community.json";
-const COMMUNITY_DISCUSSIONS_URL: &str =
-  "https://github.com/ldjx7/multi-agent-account-manager/discussions";
+  "https://raw.githubusercontent.com/Acefake/strata/main/community.json";
+const COMMUNITY_ISSUES_URL: &str =
+  "https://github.com/Acefake/strata/issues";
 const COMMUNITY_TELEGRAM_URL: &str = "https://t.me/+MvesIGdQFGxiODk9";
 const MAX_QR_IMAGE_BYTES: usize = 2 * 1024 * 1024;
 static COMMUNITY_QR_CACHE: tokio::sync::OnceCell<
@@ -1041,14 +1080,14 @@ struct RemoteCommunityConfig {
 
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
-    title: "加入「叠境」AI交流群".to_string(),
-    subtitle: "问题反馈 · 许愿新 AI 平台适配 · 交流多账号玩法".to_string(),
+    title: "上游项目交流群（ldjx7）".to_string(),
+    subtitle: "叠境问题请提交到 GitHub Issues，以下聊天群由上游项目维护".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,
     wechat_id: "1134249277".to_string(),
     telegram_url: COMMUNITY_TELEGRAM_URL.to_string(),
     group_tip: "可扫码加入 QQ 群（群号 1134249277）或微信群，也可直接加入 Telegram 群组。".to_string(),
-    github_url: COMMUNITY_DISCUSSIONS_URL.to_string(),
+    github_url: COMMUNITY_ISSUES_URL.to_string(),
     updated_at: None,
     source: "fallback".to_string(),
   }

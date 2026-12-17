@@ -748,6 +748,16 @@ struct WindowsAccountWebView {
 }
 
 #[cfg(windows)]
+pub(crate) struct PendingWebview(pub Option<tauri::Webview>);
+
+#[cfg(windows)]
+impl Drop for PendingWebview {
+  fn drop(&mut self) {
+    if let Some(view) = self.0.take() { let _ = view.close(); }
+  }
+}
+
+#[cfg(windows)]
 pub async fn create_windows_account_webview(
   window: &tauri::Window,
   profile_dir: &Path,
@@ -773,7 +783,10 @@ pub async fn create_windows_account_webview(
   loop {
     match window.add_child(build()?, position, size) {
       Ok(webview) => {
+        // Cancellation during registration must not strand an unowned child.
+        let mut pending = PendingWebview(Some(webview.clone()));
         register_windows_browser_exit(&webview, Arc::clone(&profile)).await;
+        pending.0 = None;
         return Ok(webview);
       }
       Err(error) if windows_webview_options_in_use(&error) => {

@@ -389,6 +389,11 @@ impl InnerState {
       self.notice = Some(error);
     }
   }
+
+  #[cfg(desktop)]
+  pub(crate) fn webview_auto_approve_for_key(&self, key: &AccountKey, global_auto_approve: bool) -> bool {
+    global_auto_approve && !(key.provider_id.is_muse() && self.local_mcp.muse_requires_manual_approval(&key.uuid))
+  }
 }
 
 pub(crate) struct InnerState {
@@ -450,6 +455,10 @@ pub(crate) struct InnerState {
   #[cfg(desktop)]
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   desktop_extra_blocked: bool,
+  #[cfg(desktop)]
+  popover_extra_blocked: bool,
+  #[cfg(desktop)]
+  local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
   global_shortcut_active: bool,
   global_shortcut_error: Option<String>,
   active_group_id: Option<String>,
@@ -1162,7 +1171,7 @@ impl SessionManager {
       #[cfg(desktop)]
       browser_bridge,
       #[cfg(desktop)]
-      local_mcp,
+      local_mcp: Arc::clone(&local_mcp),
       #[cfg(desktop)]
       im_channels,
       self_hosted_rt,
@@ -1214,6 +1223,10 @@ impl SessionManager {
         desktop_extra_webviews: Vec::new(),
         #[cfg(desktop)]
         desktop_extra_blocked: false,
+        #[cfg(desktop)]
+        popover_extra_blocked: false,
+        #[cfg(desktop)]
+        local_mcp,
         global_shortcut_active: false,
         global_shortcut_error: None,
         active_group_id: None,
@@ -1257,6 +1270,31 @@ impl SessionManager {
     #[cfg(not(desktop))]
     let _ = key;
     &self.auto_approve
+  }
+
+  #[cfg(desktop)]
+  pub(crate) fn webview_auto_approve_for_key(&self, key: &AccountKey, global_auto_approve: bool) -> bool {
+    global_auto_approve && !(key.provider_id.is_muse() && self.local_mcp.muse_requires_manual_approval(&key.uuid))
+  }
+
+  #[cfg(desktop)]
+  pub(crate) async fn sync_muse_webview_auto_approve(&self, app: &AppHandle, account_id: &str) {
+    let locked = self.inner.lock().await;
+    for entry in locked.warm_pool.values() {
+      if !entry.account_key.provider_id.is_muse() || entry.account_key.uuid != account_id {
+        continue;
+      }
+      let enabled = !entry.suspended.load(Ordering::SeqCst)
+        && locked.webview_auto_approve_for_key(&entry.account_key, locked.store.settings.auto_approve);
+      let js = format!(
+        "window.__maamAutoApprove = {enabled}; window.__maamSyncAutoApproveWatcher?.();"
+      );
+      for label in std::iter::once(&entry.webview_label).chain(entry.popup_label.iter()) {
+        if let Some(wv) = app.get_webview(label) {
+          let _ = wv.eval(&js);
+        }
+      }
+    }
   }
 
   pub(crate) async fn lock_muse_turn(&self, key: &AccountKey) -> Option<tokio::sync::OwnedMutexGuard<()>> {
@@ -1355,6 +1393,7 @@ impl SessionManager {
       progress_tx,
       Some(&muse_auto),
       checkpoint,
+      None,
     )
     .await;
     let mut locked = self.inner.lock().await;
@@ -1637,6 +1676,7 @@ impl SessionManager {
               .as_ref()
               .is_some_and(|s| &s.account_key == key)
               || (!locked.desktop_extra_blocked
+                && !locked.popover_extra_blocked
                 && locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == key));
             if !is_visible && now.saturating_sub(entry.last_used_ms) > 5 * 60_000 && !slow_tick {
               continue;
@@ -3395,7 +3435,7 @@ impl SessionManager {
   fn sync_visible_extra_view_ids(&self, locked: &InnerState) {
     let mut set = self.visible_extra_view_ids.lock().unwrap();
     set.clear();
-    if !locked.desktop_extra_blocked {
+    if !locked.desktop_extra_blocked && !locked.popover_extra_blocked {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
           set.insert(entry.view_instance_id);
@@ -3523,8 +3563,9 @@ impl SessionManager {
       && right_phys > 1
       && wv_height_phys > 1;
 
+    let extra_blocked = locked.desktop_extra_blocked || locked.popover_extra_blocked;
     let mut extra_rects: HashMap<AccountKey, (i32, i32, u32, u32)> = HashMap::new();
-    if !locked.desktop_extra_blocked {
+    if !extra_blocked {
       for (key, lx, ly, lw, lh) in &locked.desktop_extra_webviews {
         if !lw.is_finite() || !lh.is_finite() || !lx.is_finite() || !ly.is_finite() {
           continue;
@@ -3562,7 +3603,11 @@ impl SessionManager {
         && group_work_offscreen_win
         && locked.in_flight_group_members.contains_key(&entry.account_key);
       if keep_group_behind {
-        Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+        Self::resume_warm_entry_if_needed(
+          app,
+          entry,
+          locked.webview_auto_approve_for_key(&entry.account_key, auto_approve),
+        );
         if let Some(wv) = app.get_webview(&entry.webview_label) {
           let _ = wv.set_bounds(tauri::Rect {
             position: tauri::PhysicalPosition::new(left_phys as i32, top_phys as i32).into(),
@@ -3571,7 +3616,11 @@ impl SessionManager {
           let _ = wv.show();
         }
       } else if keep_group_offscreen_win {
-        Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+        Self::resume_warm_entry_if_needed(
+          app,
+          entry,
+          locked.webview_auto_approve_for_key(&entry.account_key, auto_approve),
+        );
         if let Some(wv) = app.get_webview(&entry.webview_label) {
           let offscreen_x = (phys_size.width.max(3000) + 1200) as i32;
           let park_w = right_phys.max(800);
@@ -3632,7 +3681,11 @@ impl SessionManager {
               .as_ref()
               .and_then(|s| locked.warm_pool.get(&s.account_key))
             {
-              Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+              Self::resume_warm_entry_if_needed(
+                app,
+                entry,
+                locked.webview_auto_approve_for_key(&entry.account_key, auto_approve),
+              );
             }
             let _ = acc_wv.set_bounds(tauri::Rect {
               position: tauri::PhysicalPosition::new(left_phys as i32, top_phys as i32).into(),
@@ -3670,7 +3723,11 @@ impl SessionManager {
 
     for (key, (px, py, pw, ph)) in &extra_rects {
       if let Some(entry) = locked.warm_pool.get(key) {
-        Self::resume_warm_entry_if_needed(app, entry, auto_approve);
+        Self::resume_warm_entry_if_needed(
+          app,
+          entry,
+          locked.webview_auto_approve_for_key(&entry.account_key, auto_approve),
+        );
         if let Some(wv) = app.get_webview(&entry.webview_label) {
           let _ = wv.set_bounds(tauri::Rect {
             position: tauri::PhysicalPosition::new(*px, *py).into(),
@@ -3684,7 +3741,7 @@ impl SessionManager {
         }
       }
     }
-    if locked.desktop_extra_blocked {
+    if extra_blocked {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
           if let Some(wv) = app.get_webview(&entry.webview_label) {

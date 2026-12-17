@@ -836,7 +836,7 @@ impl LocalMcpServerRuntime {
     LocalMcpStatus {
       supported: true,
       enabled: cfg.enabled,
-      running: self.running.load(Ordering::SeqCst),
+      running: cfg.enabled && self.running.load(Ordering::SeqCst),
       port,
       token: cfg.token,
       endpoint: format!("http://127.0.0.1:{port}/mcp"),
@@ -1213,6 +1213,46 @@ async fn handle_local_mcp_http(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn local_http_isolates_muse_and_desktop_tokens() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).unwrap();
+    let mgr = Arc::new(SessionManager::new(root.clone()));
+    let service = muse_mcp::Service::new_for_test("muse-token", &root);
+    for (presented, desktop, method, status, expected) in [
+      ("wrong", "desktop", "POST", "401", None),
+      ("desktop", "", "POST", "401", None),
+      ("muse-token", "", "GET", "405", None),
+      ("muse-token", "", "POST", "200", Some(muse_mcp::tools())),
+      ("muse-token", "desktop", "POST", "200", Some(muse_mcp::tools())),
+      ("desktop", "desktop", "POST", "200", Some(json!(desktop_tools_to_mcp_list()))),
+    ] {
+      let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+      let (stream, _) = listener.accept().await.unwrap();
+      let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+      let request = format!(
+        "{method} /mcp HTTP/1.1\r\nAuthorization: Bearer {presented}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+      );
+      client.write_all(request.as_bytes()).await.unwrap();
+      let mut response = String::new();
+      let (handled, read) = tokio::join!(
+        handle_local_mcp_http(stream, mgr.clone(), desktop, Some(service.clone())),
+        client.read_to_string(&mut response)
+      );
+      handled.unwrap();
+      read.unwrap();
+      assert!(response.starts_with(&format!("HTTP/1.1 {status} ")));
+      if let Some(tools) = expected {
+        let reply: Value = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(reply["result"]["tools"], tools);
+      }
+    }
+    drop(mgr);
+    std::fs::remove_dir_all(root).unwrap();
+  }
 
   #[test]
   fn mcp_tool_namespacing_sanitizes_and_deduplicates() {

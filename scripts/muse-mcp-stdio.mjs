@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 
+if (!process.env.APPDATA) throw new Error('Missing APPDATA for Muse MCP configuration')
 const configPath = join(process.env.APPDATA, 'com.ldjx.accountmanager', 'muse-mcp.json')
 const port = Number(process.argv[2] ?? 19732)
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid MCP port')
@@ -12,7 +13,7 @@ async function forward(line) {
   try {
     const request = JSON.parse(line)
     id = request.id
-    const { enabled, token } = JSON.parse(await readFile(configPath, 'utf8'))
+    const { enabled, token } = JSON.parse((await readFile(configPath, 'utf8')).replace(/^\uFEFF/, ''))
     if (!enabled || !token) throw new Error()
     const response = await fetch('http://127.0.0.1:' + port + '/mcp', {
       method: 'POST',
@@ -23,9 +24,9 @@ async function forward(line) {
     })
     if (!response.ok) throw new Error()
     const reply = await response.json()
-    if (id !== undefined) process.stdout.write(JSON.stringify(reply) + '\n')
+    if (id != null) process.stdout.write(JSON.stringify(reply) + '\n')
   } catch {
-    if (id !== undefined) {
+    if (id != null) {
       const error = { code: -32000, message: '叠境 Muse MCP 未连接，请检查叠境进程、本机端口和专用配置。' }
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error }) + '\n')
     }

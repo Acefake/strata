@@ -942,7 +942,13 @@ where
             },
           ],
         };
-        let decision = on_request_approval(approval_req).await?;
+        let decision = match on_request_approval(approval_req).await {
+          Ok(decision) => decision,
+          Err(err) => {
+            record("failed", "审批异常");
+            return Err(err);
+          }
+        };
         match decision.as_str() {
           "allow_once" => approved = true,
           "allow_session" => {
@@ -958,6 +964,7 @@ where
       }
 
       if is_emergency_stopped() {
+        record("rejected", "已中止");
         return Ok(format!(
           "{}\n\n已触发急停，桌面控制任务已中止。",
           trace_log.join("\n")
@@ -1001,6 +1008,7 @@ where
         repeat_count = 1;
       }
       if repeat_count >= 4 {
+        record("failed", "已熔断");
         return Ok(format!(
           "{}\n\n检测到连续 4 次重复调用同一动作（{}），已自动熔断防止死循环，请检查目标窗口状态或给出进一步指示。",
           trace_log.join("\n"),

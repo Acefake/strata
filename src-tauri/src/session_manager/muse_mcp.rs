@@ -28,19 +28,42 @@ const CACHE_LIMIT: usize = 2048 * MIB;
 struct Config {
   enabled: bool,
   token: String,
-  input_root: PathBuf,
-  output_root: PathBuf,
+  #[serde(default)]
+  input_root: Option<String>,
+  #[serde(default)]
+  output_root: Option<String>,
+  #[serde(default = "default_reserve")]
+  reserve_percent: u8,
+}
+
+fn default_reserve() -> u8 {
+  1
+}
+
+#[derive(Default)]
+struct Dispatch {
+  last_used: Option<std::time::Instant>,
+  limited_at: Option<std::time::Instant>,
+}
+
+impl Dispatch {
+  fn cooling(&self) -> u64 {
+    self.limited_at.map_or(0, |start| 60u64.saturating_sub(start.elapsed().as_secs()))
+  }
 }
 
 pub(crate) struct Service {
+  pool: Mutex<HashMap<String, Dispatch>>,
   config: Config,
+  input_root: PathBuf,
+  output_root: PathBuf,
   home: PathBuf,
-  app: AppHandle,
+  app: Option<AppHandle>,
   jobs: Mutex<HashMap<String, Arc<Job>>>,
   slots: Arc<Semaphore>,
   workers: Semaphore,
   cache: Arc<Semaphore>,
-  refresh: Mutex<()>,
+  refresh: Mutex<HashMap<String, Arc<Mutex<Option<CachedStatus>>>>>,
   manual_approval: std::sync::Mutex<HashSet<String>>,
 }
 
@@ -49,10 +72,12 @@ struct Job {
   exported: Mutex<Option<Vec<PathBuf>>>,
 }
 
+#[derive(Clone)]
 enum State {
   Queued,
   Running(Option<String>),
   Finished(Option<String>, Result<Arc<Media>>),
+  Exported(Option<String>),
 }
 struct Media {
   files: Vec<(&'static str, Vec<u8>)>,
@@ -61,9 +86,9 @@ struct Media {
 
 pub(crate) fn tools() -> Value {
   json!([
-  {"name":"muse_list_accounts","description":"刷新 Muse 账号额度和重置倒计时，时间单位为秒。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
+  {"name":"muse_list_accounts","description":"查看 Muse 账号和额度。available 表示可尝试生成，stale 表示额度未确认。refreshError 和 timingsMs 提供诊断。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
   {"name":"muse_generate","description":"后台生成图片或视频，返回 jobId。参考图位于已配置的输入目录。","inputSchema":{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","minLength":1,"maxLength":32000},"referenceImages":{"type":"array","maxItems":8,"items":{"type":"string"}}},"additionalProperties":false}},
-  {"name":"muse_get_result","description":"等待任务并导出媒体，未完成可用相同 jobId 继续查询。","inputSchema":{"type":"object","required":["jobId","outputDir"],"properties":{"jobId":{"type":"string"},"outputDir":{"type":"string"},"waitSeconds":{"type":"integer","minimum":0,"maximum":30,"default":15}},"additionalProperties":false}}
+  {"name":"muse_get_result","description":"等待任务并导出媒体，未完成可用相同 jobId 继续查询。","inputSchema":{"type":"object","required":["jobId","outputDir"],"properties":{"jobId":{"type":"string"},"outputDir":{"type":"string","description":"Output root (.), relative subdirectory, or absolute path inside outputRoot."},"waitSeconds":{"type":"integer","minimum":0,"maximum":30,"default":15}},"additionalProperties":false}}
   ])
 }
 
@@ -97,11 +122,124 @@ fn reject_link(path: &Path) -> Result<()> {
   Ok(())
 }
 
+// Check again on use: a parent may have been replaced since configuration was loaded.
+fn check_root(root: &Path) -> Result<()> {
+  if !root.is_absolute() || root.components().any(|c| matches!(c, Component::ParentDir)) {
+    return Err("path_denied");
+  }
+  #[cfg(windows)]
+  if !matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_))) {
+    return Err("path_denied");
+  }
+  for ancestor in root.ancestors() {
+    // macOS exposes these system directories as aliases under /private.
+    #[cfg(target_os = "macos")]
+    if ancestor != root && matches!(ancestor.to_str(), Some("/var" | "/tmp" | "/etc"))
+      && ancestor.canonicalize().ok() == Some(Path::new("/private").join(ancestor.strip_prefix("/").unwrap()))
+    {
+      continue;
+    }
+    reject_link(ancestor)?;
+  }
+  Ok(())
+}
+
+fn expand_home(home: &Path, raw: &str) -> PathBuf {
+  let trimmed = raw.trim();
+  if trimmed == "~" {
+    return home.to_owned();
+  }
+  if let Some(suffix) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    return home.join(suffix);
+  }
+  PathBuf::from(trimmed)
+}
+
+fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+  if let Ok(rel) = path.strip_prefix(root) {
+    return Some(rel.to_owned());
+  }
+  #[cfg(windows)]
+  {
+    let mut path_comps = path.components().peekable();
+    for r in root.components() {
+      let p = path_comps.next()?;
+      match (p, r) {
+        (Component::Prefix(pa), Component::Prefix(ra)) => {
+          if !pa
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&ra.as_os_str().to_string_lossy())
+          {
+            return None;
+          }
+        }
+        (Component::RootDir, Component::RootDir) => {}
+        (Component::Normal(pa), Component::Normal(ra)) => {
+          if !pa
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&ra.to_string_lossy())
+          {
+            return None;
+          }
+        }
+        _ => return None,
+      }
+    }
+    let mut rel = PathBuf::new();
+    for c in path_comps {
+      rel.push(c);
+    }
+    return Some(rel);
+  }
+  #[cfg(not(windows))]
+  None
+}
+
+fn resolve_config(raw: &[u8], home: &Path, desktop_token: &str) -> Option<(Config, PathBuf, PathBuf)> {
+  let clean = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
+  let config: Config = serde_json::from_slice(clean).ok()?;
+  if !config.enabled
+    || config.reserve_percent > 100
+    || config.token.len() < 32
+    || config.token.chars().any(char::is_whitespace)
+    || config.token == desktop_token
+  {
+    return None;
+  }
+  let default_base = home.join("Movies").join("视频工坊");
+  let input_root = config
+    .input_root
+    .as_deref()
+    .map(|raw| expand_home(home, raw))
+    .unwrap_or_else(|| default_base.join("参考图"));
+  let output_root = config
+    .output_root
+    .as_deref()
+    .map(|raw| expand_home(home, raw))
+    .unwrap_or_else(|| default_base.join("输出"));
+  if check_root(&input_root).is_err()
+    || check_root(&output_root).is_err()
+    || !input_root.is_dir()
+    || !output_root.is_dir()
+  {
+    return None;
+  }
+  Some((config, input_root, output_root))
+}
+
 fn scoped_path(home: &Path, root: &Path, raw: &str, dir: bool) -> Result<PathBuf> {
-  let path = raw
-    .strip_prefix("~/")
-    .map(|s| home.join(s))
-    .unwrap_or_else(|| PathBuf::from(raw));
+  let input = Path::new(raw);
+  let path = if let Some(suffix) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+    home.join(suffix)
+  } else if dir && input.is_relative() {
+    if raw.trim().is_empty() || input.components().any(|p| !matches!(p, Component::Normal(_) | Component::CurDir)) {
+      return Err("path_denied");
+    }
+    root.join(input)
+  } else {
+    input.to_owned()
+  };
   if !path.is_absolute()
     || !root.is_absolute()
     || path.components().any(|c| matches!(c, Component::ParentDir))
@@ -113,10 +251,8 @@ fn scoped_path(home: &Path, root: &Path, raw: &str, dir: bool) -> Result<PathBuf
   {
     return Err("path_denied");
   }
-  let relative = path.strip_prefix(root).map_err(|_| "path_denied")?;
-  for ancestor in root.ancestors() {
-    reject_link(ancestor)?;
-  }
+  let relative = strip_root_prefix(&path, root).ok_or("path_denied")?;
+  check_root(root)?;
   let base = root.canonicalize().map_err(|_| "root_unavailable")?;
   let mut current = root.to_owned();
   for part in relative.components() {
@@ -209,7 +345,21 @@ fn export(dir: &Path, id: &str, media: &Media) -> Result<Vec<PathBuf>> {
   Ok(paths)
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Timings {
+  credentials: u64,
+  auth: Option<u64>,
+  quota: Option<u64>,
+}
+
+struct CachedStatus {
+  fingerprint: [u8; 32],
+  at: std::time::Instant,
+  account: Account,
+}
+
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Account {
   #[serde(skip)]
@@ -224,10 +374,89 @@ struct Account {
   stale: bool,
   available: bool,
   busy: bool,
+  reserved: bool,
+  cooldown_seconds: u64,
+  cached: bool,
+  refresh_error: Option<String>,
+  timings_ms: Timings,
 }
 impl Account {
-  fn rank(&self) -> (bool, u8, bool) {
-    (self.unlimited, self.remaining_percent.unwrap_or(0), !self.busy)
+  fn rank(&self) -> (bool, bool, bool, u8) {
+    (!self.busy, !self.stale, self.unlimited, if self.stale { 0 } else { self.remaining_percent.unwrap_or(0) })
+  }
+
+  fn apply_policy(&mut self, reserve: u8, cooldown: u64) {
+    self.reserved = !self.stale && !self.unlimited && self.remaining_percent.is_some_and(|p| p > 0 && p <= reserve);
+    self.cooldown_seconds = cooldown;
+    self.available &= !self.reserved && cooldown == 0;
+  }
+
+  fn apply_quota(&mut self, result: std::result::Result<protocol_muse::MuseAccountStatus, String>) {
+    match result {
+      Ok(status) => {
+        self.remaining_percent = status.quota_percent;
+        self.unlimited = status.unlimited;
+        self.reset_at = status.reset_at;
+        self.stale = !self.unlimited && self.remaining_percent.is_none();
+        self.available = self.unlimited || self.remaining_percent != Some(0);
+        self.refresh_error = self.stale.then(|| "quota_unknown".into());
+      }
+      Err(code) => {
+        self.stale = true;
+        self.available = !matches!(code.as_str(), "quota_unauthorized" | "quota_forbidden" | "quota_rate_limited");
+        self.refresh_error = Some(code);
+      }
+    }
+  }
+}
+
+type Candidate = (Account, Arc<Mutex<()>>);
+
+fn sort_candidates(rows: &mut [Candidate], pool: &HashMap<String, Dispatch>) {
+  rows.sort_by_key(|(row, _)| {
+    let last = pool.get(&row.account_id).and_then(|d| d.last_used);
+    (std::cmp::Reverse(row.rank()), last)
+  });
+}
+
+async fn acquire_turn(rows: &[Candidate]) -> (usize, tokio::sync::OwnedMutexGuard<()>, bool) {
+  let mut waiting = stream::FuturesUnordered::new();
+  for (idx, (_, lock)) in rows.iter().enumerate() {
+    if let Ok(guard) = lock.clone().try_lock_owned() {
+      return (idx, guard, false);
+    }
+    let lock = lock.clone();
+    waiting.push(async move { (idx, lock.lock_owned().await, true) });
+  }
+  waiting.next().await.expect("non-empty candidates")
+}
+
+#[cfg(windows)]
+fn recent_cookie(cache: &HashMap<AccountKey, (String, u64)>, key: &AccountKey, now: u64, max_age: u64) -> Option<String> {
+  let (header, at) = cache.get(key)?;
+  (now.checked_sub(*at)? < max_age && !header.trim().is_empty()).then(|| header.clone())
+}
+
+#[cfg(windows)]
+async fn windows_cookie(
+  read: impl std::future::Future<Output = std::result::Result<String, String>>,
+  cached: impl Fn(u64) -> Option<String>,
+  grace: Duration,
+) -> Result<String> {
+  if let Some(header) = cached(60_000) {
+    return Ok(header);
+  }
+  tokio::pin!(read);
+  match tokio::time::timeout(grace, &mut read).await {
+    Ok(result) => result.map_err(|_| "cookie_read_failed"),
+    Err(_) => {
+      if let Some(header) = cached(300_000) {
+        return Ok(header);
+      }
+      // Continue the same WebView2 read instead of starting a second one.
+      tokio::time::timeout(Duration::from_secs(12), read).await
+        .map_err(|_| "credentials_timeout")?.map_err(|_| "cookie_read_failed")
+    }
   }
 }
 
@@ -244,36 +473,91 @@ async fn credentials(
       .iter()
       .find(|a| a.uuid == key.uuid && a.provider_id == key.provider_id)
       .ok_or("account_removed")?;
+    if matches!(acc.auth_state, crate::storage::AuthState::LoggedOut) {
+      mgr.invalidate_windows_protocol_cookie_cache(key);
+    }
     SessionManager::resolve_account_effective_proxy(&locked.store, acc).map_err(|_| "proxy_error")?
   };
-  let cookie = mgr
-    .read_protocol_cookie_header_for_key(app, key)
-    .await
-    .map_err(|_| "needs_auth")?;
+  #[cfg(windows)]
+  let cookie = {
+    // The general chat reader has a longer fallback TTL. Read WebView2 directly
+    // so a confirmed logout cannot silently revive the old cookie.
+    let spec = super::resolve_provider(&key.provider_id).ok_or("account_removed")?;
+    let url = url::Url::parse(&spec.info.entry_url).map_err(|_| "invalid_provider_url")?;
+    let read = async {
+      let (header, _) = mgr.read_windows_cookies_for_url(app, key, url).await?;
+      if header.trim().is_empty() {
+        mgr.invalidate_windows_protocol_cookie_cache(key);
+      } else if let Ok(mut cache) = mgr.windows_protocol_cookie_cache.lock() {
+        cache.insert(key.clone(), (header.clone(), now_ms()));
+      }
+      Ok(header)
+    };
+    windows_cookie(read, |age| {
+      let cache = mgr.windows_protocol_cookie_cache.lock().ok()?;
+      recent_cookie(&cache, key, now_ms(), age)
+    }, Duration::from_secs(8)).await?
+  };
+  #[cfg(not(windows))]
+  let cookie = tokio::time::timeout(Duration::from_secs(8), mgr.read_protocol_cookie_header_for_key(app, key))
+    .await.map_err(|_| "credentials_timeout")?.map_err(|_| "cookie_read_failed")?;
   if cookie.trim().is_empty() {
     return Err("needs_auth");
   }
   Ok((proxy, cookie))
 }
 
-async fn account_status(mgr: &SessionManager, app: &AppHandle, mut account: Account) -> Account {
-  let refresh = async {
-    let (proxy, cookie) = credentials(mgr, app, &account.key).await.ok()?;
-    match protocol_muse::fetch_account_status(proxy.as_ref(), &cookie).await {
-      ProtocolOutcome::Ok(status) if status.quota_detail.is_some() => Some(status),
-      _ => None,
+async fn account_status(
+  mgr: &SessionManager,
+  mut account: Account,
+  cache: Option<&CachedStatus>,
+  proxy: Option<&url::Url>,
+  cookie: &str,
+) -> (Account, Option<[u8; 32]>) {
+  use sha2::{Digest, Sha256};
+  use std::time::Instant;
+  use tokio::time::timeout;
+  let fingerprint = Sha256::new()
+    .chain_update(proxy.map_or("", url::Url::as_str))
+    .chain_update([0])
+    .chain_update(cookie)
+    .finalize().into();
+  if let Some(hit) = cache {
+    if hit.fingerprint == fingerprint && hit.at.elapsed() < Duration::from_secs(20)
+      && !hit.account.reset_at.is_some_and(|t| t <= now_ms() / 1000)
+    {
+      let mut saved = hit.account.clone();
+      saved.busy = account.busy;
+      saved.name = account.name;
+      saved.cached = true;
+      saved.timings_ms = account.timings_ms;
+      return (saved, None);
     }
-  };
-  if let Ok(Some(status)) = tokio::time::timeout(Duration::from_secs(20), refresh).await {
-    account.stale = false;
-    account.remaining_percent = status.quota_percent;
-    account.unlimited = status.unlimited;
-    account.reset_at = status.reset_at;
-    account.available = status.unlimited || status.quota_percent.unwrap_or(0) > 0;
   }
-  account.checked_at = now_ms() / 1000;
-  account.reset_in_seconds = account.reset_at.map(|t| t.saturating_sub(account.checked_at));
-  account
+  let auth_start = Instant::now();
+  let auth = timeout(Duration::from_secs(10), protocol_muse::auth_check(proxy, cookie)).await;
+  account.timings_ms.auth = Some(auth_start.elapsed().as_millis() as u64);
+  account.refresh_error = match auth {
+    Ok(ProtocolOutcome::Ok(true)) => None,
+    Ok(ProtocolOutcome::NeedsAuth(_) | ProtocolOutcome::Ok(false)) => Some("needs_auth"),
+    Ok(ProtocolOutcome::NeedsApproval { .. }) => Some("needs_approval"),
+    Ok(ProtocolOutcome::FallbackWebView(_)) => Some("auth_request_failed"),
+    Err(_) => Some("auth_timeout"),
+  }.map(str::to_owned);
+  if account.refresh_error.as_deref() == Some("needs_auth") {
+    mgr.invalidate_windows_protocol_cookie_cache(&account.key);
+  }
+  if account.refresh_error.is_some() {
+    return (account, None);
+  }
+  let quota_start = Instant::now();
+  let quota = timeout(Duration::from_secs(6), protocol_muse::fetch_quota(proxy, cookie)).await;
+  account.timings_ms.quota = Some(quota_start.elapsed().as_millis() as u64);
+  account.apply_quota(quota.unwrap_or_else(|_| Err("quota_timeout".into())));
+  if account.refresh_error.as_deref() == Some("quota_unauthorized") {
+    mgr.invalidate_windows_protocol_cookie_cache(&account.key);
+  }
+  (account, Some(fingerprint))
 }
 
 async fn collect_media(
@@ -299,7 +583,7 @@ async fn collect_media(
       if !item.url.starts_with("https://") {
         return Err("unsafe_media_url");
       }
-      let mut response = protocol_client::fetch_media_response(proxy, &key.provider_id, cookie, &item.url)
+      let mut response = protocol_client::fetch_large_media_response(proxy, &key.provider_id, cookie, &item.url)
         .await
         .ok_or("download_failed")?;
       protocol_client::read_media_bytes(&mut response, 512 * MIB)
@@ -324,28 +608,42 @@ async fn collect_media(
 
 impl Service {
   pub(crate) async fn load(mgr: &SessionManager, app: &AppHandle, desktop_token: &str) -> Option<Arc<Self>> {
+    let home = app.path().home_dir().ok()?;
     let path = mgr.app_data_dir().await.join("muse-mcp.json");
-    let config: Config = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    if !config.enabled
-      || config.token.len() < 32
-      || config.token == desktop_token
-      || !config.input_root.is_dir()
-      || !config.output_root.is_dir()
-    {
-      return None;
-    }
-    Some(Arc::new(Self {
+    let raw = fs::read(path).ok()?;
+    let (config, input_root, output_root) = resolve_config(&raw, &home, desktop_token)?;
+    Some(Self::new(config, home, input_root, output_root, Some(app.clone())))
+  }
+
+  fn new(config: Config, home: PathBuf, input_root: PathBuf, output_root: PathBuf, app: Option<AppHandle>) -> Arc<Self> {
+    Arc::new(Self {
       config,
-      home: app.path().home_dir().ok()?,
-      app: app.clone(),
+      input_root,
+      output_root,
+      home,
+      app,
       jobs: Mutex::default(),
+      pool: Mutex::default(),
       slots: Arc::new(Semaphore::new(32)),
       workers: Semaphore::new(4),
       cache: Arc::new(Semaphore::new(CACHE_LIMIT / 1024)),
-      refresh: Mutex::new(()),
+      refresh: Mutex::new(HashMap::new()),
       manual_approval: Default::default(),
-    }))
+    })
   }
+
+  #[cfg(test)]
+  pub(crate) fn new_for_test(token: &str, root: &Path) -> Arc<Self> {
+    let config = Config {
+      enabled: true,
+      token: token.to_string(),
+      input_root: None,
+      output_root: None,
+      reserve_percent: 1,
+    };
+    Self::new(config, root.into(), root.into(), root.into(), None)
+  }
+
   pub(crate) fn requires_manual_approval(&self, id: &str) -> bool {
     self
       .manual_approval
@@ -357,8 +655,51 @@ impl Service {
     crate::browser_bridge::constant_time_eq(token, &self.config.token)
   }
 
+  async fn refresh_account(
+    &self,
+    mgr: &SessionManager,
+    mut row: Account,
+    force: bool,
+  ) -> (Account, Option<(Option<url::Url>, String)>) {
+    // Dropping a slot after submission detaches even an in-flight refresh.
+    let slot = self.refresh.lock().await.entry(row.account_id.clone()).or_default().clone();
+    let mut entry = slot.lock().await;
+    row.cached = false;
+    row.stale = true;
+    row.available = false;
+    row.unlimited = false;
+    row.timings_ms = Timings::default();
+    let start = std::time::Instant::now();
+    let Some(app) = self.app.as_ref() else {
+      row.checked_at = now_ms() / 1000;
+      row.refresh_error = Some("unavailable".into());
+      return (row, None);
+    };
+    let creds = credentials(mgr, app, &row.key).await;
+    row.timings_ms.credentials = start.elapsed().as_millis() as u64;
+    let (proxy, cookie) = match creds {
+      Ok(pair) => pair,
+      Err(code) => {
+        *entry = None;
+        row.checked_at = now_ms() / 1000;
+        row.refresh_error = Some(code.into());
+        return (row, None);
+      }
+    };
+    let hit = if force { None } else { entry.as_ref() };
+    let (mut row, fingerprint) = account_status(mgr, row, hit, proxy.as_ref(), &cookie).await;
+    let now = now_ms() / 1000;
+    if !row.cached {
+      row.checked_at = now;
+      *entry = fingerprint.filter(|_| !row.stale).map(|fingerprint| CachedStatus {
+        fingerprint, at: std::time::Instant::now(), account: row.clone(),
+      });
+    }
+    row.reset_in_seconds = row.reset_at.map(|t| t.saturating_sub(now));
+    (row, Some((proxy, cookie)))
+  }
+
   async fn accounts(&self, mgr: &SessionManager) -> Vec<Account> {
-    let _refresh = self.refresh.lock().await;
     let rows = {
       let locked = mgr.inner.lock().await;
       locked
@@ -387,15 +728,26 @@ impl Service {
             stale: true,
             available: false,
             busy,
+            reserved: false,
+            cooldown_seconds: 0,
+            cached: false,
+            refresh_error: None,
+            timings_ms: Timings::default(),
           }
         })
         .collect::<Vec<_>>()
     };
-    stream::iter(rows)
-      .map(|a| account_status(mgr, &self.app, a))
-      .buffered(4)
-      .collect()
-      .await
+    self.refresh.lock().await.retain(|id, _| rows.iter().any(|a| &a.account_id == id));
+    let mut rows = stream::iter(rows)
+      .map(|row| async move { self.refresh_account(mgr, row, false).await.0 })
+      .buffered(4).collect::<Vec<_>>().await;
+    let mut pool = self.pool.lock().await;
+    pool.retain(|id, _| rows.iter().any(|row| &row.account_id == id));
+    for row in &mut rows {
+      let dispatch = pool.entry(row.account_id.clone()).or_default();
+      row.apply_policy(self.config.reserve_percent, dispatch.cooling());
+    }
+    rows
   }
 
   async fn generate(
@@ -409,16 +761,41 @@ impl Service {
     job.state.send_replace(State::Running(None));
     let mut rows = self.accounts(mgr).await;
     rows.retain(|a| a.available);
-    rows.sort_by_key(|a| std::cmp::Reverse(a.rank()));
+
     if rows.is_empty() {
       return Err("no_available_account");
     }
-    for row in rows {
-      let _turn = mgr.lock_muse_turn(&row.key).await;
+    let mut candidates = {
+      let mut locked = mgr.inner.lock().await;
+      rows.into_iter().map(|row| {
+        let lock = locked.group_member_locks.entry(super::base_account_key(&row.key)).or_default().clone();
+        (row, lock)
+      }).collect::<Vec<_>>()
+    };
+    while !candidates.is_empty() {
+      {
+        let pool = self.pool.lock().await;
+        sort_candidates(&mut candidates, &pool);
+      }
+      let (idx, _turn, waited) = acquire_turn(&candidates).await;
+      let (row, _) = candidates.remove(idx);
+      // Reacquire the current slot under the turn lock. A previous submission
+      // invalidates it even when the original list snapshot looked idle.
+      let force = waited || row.busy;
+      let (mut row, creds) = self.refresh_account(mgr, row, force).await;
+      let Some((proxy, cookie)) = creds else { continue };
+      {
+        let mut pool = self.pool.lock().await;
+        let dispatch = pool.entry(row.account_id.clone()).or_default();
+        row.apply_policy(self.config.reserve_percent, dispatch.cooling());
+        if !row.available {
+          continue;
+        }
+        dispatch.last_used = Some(std::time::Instant::now());
+      }
       job
         .state
         .send_replace(State::Running(Some(row.account_id.clone())));
-      let (proxy, cookie) = credentials(mgr, &self.app, &row.key).await?;
       // The shared side-chat helper can rebuild a missing session. Never submit twice.
       let submitted = std::sync::atomic::AtomicBool::new(false);
       let once: crate::protocol_client::SubmissionCheckpoint<'_, bool> = &|_| {
@@ -438,6 +815,11 @@ impl Service {
         .lock()
         .map_err(|_| "approval_guard_failed")?
         .insert(row.account_id.clone());
+      #[cfg(desktop)]
+      if let Some(app) = self.app.as_ref() {
+        mgr.sync_muse_webview_auto_approve(app, &row.account_id).await;
+      }
+      let mut workshop = protocol_muse::WorkshopTurn::default();
       let reply = protocol_muse::send_side_chat_stream_reply(
         &row.account_id,
         "叠境视频工坊",
@@ -448,10 +830,11 @@ impl Service {
         None,
         None,
         Some(once),
+        Some(&mut workshop),
       )
       .await;
       if inserted
-        && (matches!(&reply, ProtocolOutcome::Ok(_))
+        && (workshop.settled
           || matches!(&reply, ProtocolOutcome::FallbackWebView(e) if e == protocol_muse::ACCOUNT_LIMIT)
           || !submitted.load(std::sync::atomic::Ordering::Acquire))
       {
@@ -460,14 +843,25 @@ impl Service {
           .lock()
           .map_err(|_| "approval_guard_failed")?
           .remove(&row.account_id);
+        #[cfg(desktop)]
+        if let Some(app) = self.app.as_ref() {
+          mgr.sync_muse_webview_auto_approve(app, &row.account_id).await;
+        }
       }
+      self.refresh.lock().await.remove(&row.account_id);
       match reply {
         ProtocolOutcome::Ok(reply) => {
           return collect_media(&self.cache, reply.media, &row.key, proxy.as_ref(), &cookie).await
         }
         ProtocolOutcome::NeedsApproval { .. } => return Err("needs_approval"),
-        ProtocolOutcome::NeedsAuth(_) => return Err("needs_auth"),
-        ProtocolOutcome::FallbackWebView(reason) if reason == protocol_muse::ACCOUNT_LIMIT => continue,
+        ProtocolOutcome::NeedsAuth(_) => {
+          mgr.invalidate_windows_protocol_cookie_cache(&row.key);
+          return Err("needs_auth");
+        }
+        ProtocolOutcome::FallbackWebView(reason) if reason == protocol_muse::ACCOUNT_LIMIT => {
+          self.pool.lock().await.entry(row.account_id).or_default().limited_at = Some(std::time::Instant::now());
+          continue;
+        }
         ProtocolOutcome::FallbackWebView(_) => return Err("generation_failed_or_uncertain"),
       }
     }
@@ -481,7 +875,7 @@ impl Service {
     }
     let slot = self.slots.clone().try_acquire_owned().map_err(|_| "queue_full")?;
     let home = self.home.clone();
-    let root = self.config.input_root.clone();
+    let root = self.input_root.clone();
     let files = tokio::task::spawn_blocking(move || references(&home, &root, args.reference_images))
       .await
       .map_err(|_| "read_failed")??;
@@ -495,15 +889,18 @@ impl Service {
     let key = id.clone();
     tokio::spawn(async move {
       let run = service.generate(&mgr, &job, &args.prompt, &files);
-      let result = tokio::time::timeout(Duration::from_secs(1800), run)
-        .await
-        .unwrap_or(Err("timeout_uncertain"));
+      let result = match tokio::time::timeout(Duration::from_secs(1800), run).await {
+        Ok(result) => result,
+        Err(_) if matches!(*job.state.borrow(), State::Queued) => Err("queue_timeout"),
+        Err(_) => Err("timeout_uncertain"),
+      };
       let account = match &*job.state.borrow() {
         State::Running(id) => id.clone(),
         _ => None,
       };
       job.state.send_replace(State::Finished(account, result));
       drop(files);
+      drop(mgr);
       drop(slot);
       tokio::time::sleep(Duration::from_secs(3600)).await;
       service.jobs.lock().await.remove(&key);
@@ -523,34 +920,7 @@ impl Service {
       .get(&q.job_id)
       .cloned()
       .ok_or("unknown_or_expired_job")?;
-    let mut rx = job.state.subscribe();
-    let _ = tokio::time::timeout(
-      Duration::from_secs(wait),
-      rx.wait_for(|s| matches!(s, State::Finished(..))),
-    )
-    .await;
-    let id = q.job_id;
-    let (account, media) = match &*rx.borrow() {
-      State::Queued => return Ok(json!({"jobId":id,"status":"queued"})),
-      State::Running(a) => return Ok(json!({"jobId":id,"status":"running","accountId":a})),
-      State::Finished(a, Err(e)) => return Ok(json!({"jobId":id,"status":"failed","accountId":a,"error":e})),
-      State::Finished(a, Ok(m)) => (a.clone(), m.clone()),
-    };
-    let mut saved = job.exported.lock().await;
-    if saved.is_none() {
-      let home = self.home.clone();
-      let root = self.config.output_root.clone();
-      let key = id.clone();
-      *saved = Some(
-        tokio::task::spawn_blocking(move || {
-          let dir = scoped_path(&home, &root, &q.output_dir, true)?;
-          export(&dir, &key, &media)
-        })
-        .await
-        .map_err(|_| "export_failed")??,
-      );
-    }
-    Ok(json!({"jobId":id,"status":"completed","accountId":account,"files":*saved}))
+    job.read_result(q, wait, &self.home, &self.output_root).await
   }
 
   pub(crate) async fn call(
@@ -561,7 +931,7 @@ impl Service {
   ) -> Result<Value> {
     match name {
       "muse_list_accounts" if args == json!({}) => Ok(
-        json!({"accounts":self.accounts(&mgr).await,"inputRoot":self.config.input_root,"outputRoot":self.config.output_root}),
+        json!({"accounts":self.accounts(&mgr).await,"reservePercent":self.config.reserve_percent,"inputRoot":self.input_root,"outputRoot":self.output_root}),
       ),
       "muse_generate" => {
         self
@@ -578,6 +948,45 @@ impl Service {
       }
       _ => Err("unknown_tool_or_invalid_arguments"),
     }
+  }
+}
+
+impl Job {
+  async fn read_result(&self, q: Query, wait: u64, home: &Path, root: &Path) -> Result<Value> {
+    let mut rx = self.state.subscribe();
+    let _ = tokio::time::timeout(
+      Duration::from_secs(wait),
+      rx.wait_for(|s| matches!(s, State::Finished(..) | State::Exported(..))),
+    )
+    .await;
+    let id = q.job_id;
+    let current = rx.borrow().clone();
+    let (account, media) = match current {
+      State::Queued => return Ok(json!({"jobId":id,"status":"queued"})),
+      State::Running(a) => return Ok(json!({"jobId":id,"status":"running","accountId":a})),
+      State::Finished(a, Err(e)) => return Ok(json!({"jobId":id,"status":"failed","accountId":a,"error":e})),
+      State::Exported(a) => {
+        let saved = self.exported.lock().await;
+        return Ok(json!({"jobId":id,"status":"completed","accountId":a,"files":*saved}));
+      }
+      State::Finished(a, Ok(m)) => (a, m),
+    };
+    let mut saved = self.exported.lock().await;
+    if saved.is_none() {
+      let home = home.to_owned();
+      let root = root.to_owned();
+      let key = id.clone();
+      *saved = Some(
+        tokio::task::spawn_blocking(move || {
+          let dir = scoped_path(&home, &root, &q.output_dir, true)?;
+          export(&dir, &key, &media)
+        })
+        .await
+        .map_err(|_| "export_failed")??,
+      );
+      self.state.send_replace(State::Exported(account.clone()));
+    }
+    Ok(json!({"jobId":id,"status":"completed","accountId":account,"files":*saved}))
   }
 }
 
@@ -601,9 +1010,16 @@ mod tests {
     assert!(serde_json::from_value::<Query>(json!({"jobId":"x","outputDir":"x","waitSeconds":-1})).is_err());
   }
 
-  #[test]
-  fn ranks_unlimited_then_remaining_then_idle() {
-    let make = |unlimited, remaining_percent, busy| Account {
+  fn test_directory() -> PathBuf {
+    // Windows canonicalize adds a verbatim prefix that client paths must reject.
+    let temp = std::env::temp_dir();
+    #[cfg(unix)]
+    let temp = temp.canonicalize().unwrap();
+    temp.join(Uuid::new_v4().to_string())
+  }
+
+  fn make(unlimited: bool, remaining_percent: Option<u8>, busy: bool) -> Account {
+    Account {
       key: AccountKey {
         provider_id: crate::providers::ProviderId::muse(),
         uuid: String::new(),
@@ -618,19 +1034,226 @@ mod tests {
       stale: false,
       available: true,
       busy,
-    };
-    assert!(make(true, None, true).rank() > make(false, Some(100), false).rank());
-    assert!(make(false, Some(60), true).rank() > make(false, Some(59), false).rank());
+      reserved: false,
+      cooldown_seconds: 0,
+      cached: false,
+      refresh_error: None,
+      timings_ms: Timings::default(),
+    }
+  }
+
+  #[test]
+  fn prefers_idle_then_quota() {
+    let mut account = make(false, Some(12), false);
+    account.apply_quota(Err("quota_timeout".into()));
+    assert!(account.available && account.stale);
+    assert!(account.rank() < make(false, Some(1), false).rank());
+    account.apply_quota(Err("quota_forbidden".into()));
+    assert!(!account.available);
+    account.apply_quota(Ok(protocol_muse::MuseAccountStatus {
+      quota_percent: Some(0), ..Default::default()
+    }));
+    assert!(!account.available && !account.stale);
+    assert!(make(true, None, true).rank() < make(false, Some(100), false).rank());
+    assert!(make(false, Some(60), true).rank() < make(false, Some(59), false).rank());
     assert!(make(false, Some(60), false).rank() > make(false, Some(60), true).rank());
+  }
+
+  #[tokio::test]
+  async fn pool_skips_locked_turns_and_waits_for_any_when_full() {
+    let mut rows: Vec<Candidate> = ["a", "b"].map(|id| {
+      let mut row = make(false, Some(70), false);
+      row.account_id = id.into();
+      (row, Arc::new(Mutex::new(())))
+    }).into();
+    let mut pool = HashMap::new();
+    pool.insert("a".into(), Dispatch { last_used: Some(std::time::Instant::now()), limited_at: None });
+    sort_candidates(&mut rows, &pool);
+    assert_eq!(rows[0].0.account_id, "b");
+    let (first, guard1, _) = acquire_turn(&rows).await;
+    let (second, guard2, _) = acquire_turn(&rows).await;
+    assert_eq!((first, second), (0, 1));
+    let wait = acquire_turn(&rows);
+    tokio::pin!(wait);
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    drop(guard2);
+    let (idx, _, waited) = tokio::time::timeout(Duration::from_secs(1), wait).await.unwrap();
+    assert!(waited && idx == 1);
+    drop(guard1);
+    assert!(rows[0].1.try_lock().is_ok());
+  }
+
+  #[test]
+  fn pool_reserve_and_cooldown() {
+    let config: Config = serde_json::from_value(json!({"enabled":true,"token":"test","inputRoot":"x","outputRoot":"y"})).unwrap();
+    assert_eq!(config.reserve_percent, 1);
+    for (left, reserve, available) in [(1, 1, false), (1, 0, true), (2, 1, true)] {
+      let mut row = make(false, Some(left), false);
+      row.apply_policy(reserve, 0);
+      assert_eq!(row.available, available);
+      assert_eq!(row.reserved, !available);
+    }
+    let mut dispatch = Dispatch { limited_at: Some(std::time::Instant::now()), ..Default::default() };
+    let mut row = make(true, None, false);
+    row.apply_policy(1, dispatch.cooling());
+    assert!(!row.available && row.cooldown_seconds > 0);
+    dispatch.limited_at = Some(std::time::Instant::now() - Duration::from_secs(61));
+    assert_eq!(dispatch.cooling(), 0);
+  }
+
+  #[cfg(windows)]
+  #[tokio::test]
+  async fn cookie_fallback_is_bounded_and_account_scoped() {
+    let mut key = make(false, None, false).key;
+    let cache = HashMap::from([(key.clone(), ("session".to_string(), 1000))]);
+    assert!(recent_cookie(&cache, &key, 301000, 300000).is_none());
+    let cached = |age| recent_cookie(&cache, &key, 101000, age);
+    let fallback = windows_cookie(std::future::pending(), cached, Duration::ZERO).await;
+    assert_eq!(fallback.unwrap(), "session");
+    let result = windows_cookie(async {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+      Ok("late".to_string())
+    }, |_| None, Duration::ZERO).await;
+    assert_eq!(result.unwrap(), "late");
+    key.uuid = "other".into();
+    assert!(recent_cookie(&cache, &key, 2000, 300000).is_none());
+  }
+
+  #[tokio::test]
+  async fn queued_jobs_share_the_capacity_limit() {
+    let root = test_directory();
+    fs::create_dir(&root).unwrap();
+    let service = Service::new_for_test("workshop", &root);
+    let mgr = Arc::new(SessionManager::new(root.clone()));
+    let workers = service.workers.try_acquire_many(4).unwrap();
+    assert!(service.workers.try_acquire().is_err());
+    let generate = || service.call(mgr.clone(), "muse_generate", json!({"prompt":"test"}));
+    for _ in 0..32 {
+      assert_eq!(generate().await.unwrap()["status"], "queued");
+    }
+    assert_eq!(generate().await.unwrap_err(), "queue_full");
+    assert_eq!(service.jobs.lock().await.len(), 32);
+    drop(workers);
+    // No account is configured. All queued jobs must finish and release their slots offline.
+    let slots = tokio::time::timeout(Duration::from_secs(10), service.slots.acquire_many(32))
+      .await.unwrap().unwrap();
+    drop(slots);
+    for job in service.jobs.lock().await.values() {
+      assert!(matches!(*job.state.borrow(), State::Finished(_, Err("no_available_account"))));
+    }
+    drop(mgr);
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[tokio::test]
+  async fn denied_export_preserves_the_same_job() {
+    let root = test_directory().join("\u{8f93}\u{51fa}");
+    fs::create_dir_all(&root).unwrap();
+    let cache = Arc::new(Semaphore::new(1));
+    let media = Media {
+      files: vec![("png", vec![1, 2])],
+      _space: cache.clone().try_acquire_owned().unwrap(),
+    };
+    let job = Job {
+      state: watch::channel(State::Finished(None, Ok(Arc::new(media)))).0,
+      exported: Mutex::new(None),
+    };
+    let query = |dir: &str| Query { job_id: "same".into(), output_dir: dir.into(), wait_seconds: None };
+    assert_eq!(job.read_result(query("../bad"), 0, &root, &root).await.unwrap_err(), "path_denied");
+    assert_eq!(cache.available_permits(), 0);
+    assert!(job.exported.lock().await.is_none());
+    let result = job.read_result(query("ep10"), 0, &root, &root).await.unwrap();
+    assert_eq!(cache.available_permits(), 1);
+    assert_eq!(fs::read(root.join("ep10/same-1.png")).unwrap(), [1, 2]);
+    assert_eq!(job.read_result(query("."), 0, &root, &root).await.unwrap(), result);
+    fs::remove_dir_all(root.parent().unwrap()).unwrap();
+  }
+
+  #[test]
+  fn rejects_redirected_parent_of_configured_root() {
+    let home = test_directory();
+    let target = home.join("real");
+    let alias = home.join("alias");
+    let root = alias.join("nested");
+    fs::create_dir_all(target.join("nested")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd")
+      .current_dir(&home).args(["/d", "/c", "mklink", "/J", "alias", "real"])
+      .output().unwrap().status.success());
+    let config = json!({"enabled": true, "token": "a".repeat(32), "inputRoot":root, "outputRoot":root});
+    let loaded = resolve_config(config.to_string().as_bytes(), &home, "other").is_some();
+    let allowed = scoped_path(&home, &root, "export", true).is_ok();
+    #[cfg(windows)]
+    fs::remove_dir(alias).unwrap();
+    #[cfg(unix)]
+    fs::remove_file(alias).unwrap();
+    fs::remove_dir_all(home).unwrap();
+    assert!(!loaded && !allowed, "loaded={loaded}, allowed={allowed}");
+  }
+
+  #[test]
+  fn config_defaults_tilde_and_token_validation() {
+    let home = test_directory();
+    let default_in = home.join("Movies").join("视频工坊").join("参考图");
+    let default_out = home.join("Movies").join("视频工坊").join("输出");
+    fs::create_dir_all(&default_in).unwrap();
+    fs::create_dir_all(&default_out).unwrap();
+    let token = "a".repeat(32);
+    let bom_json = format!("\u{FEFF}{{\"enabled\":true,\"token\":\"{token}\"}}");
+    let (_, in_dir, out_dir) = resolve_config(bom_json.as_bytes(), &home, "other").unwrap();
+    assert_eq!(in_dir, default_in);
+    assert_eq!(out_dir, default_out);
+
+    let tilde_json = format!(
+      "{{\"enabled\":true,\"token\":\"{token}\",\"inputRoot\":\"~/Movies/视频工坊/参考图\",\"outputRoot\":\"~/Movies/视频工坊/输出\"}}"
+    );
+    let (_, tin, tout) = resolve_config(tilde_json.as_bytes(), &home, "other").unwrap();
+    assert_eq!(tin, default_in);
+    assert_eq!(tout, default_out);
+
+    assert!(resolve_config(bom_json.as_bytes(), &home, &token).is_none());
+    let ws_token = format!("{} ", "b".repeat(31));
+    assert!(resolve_config(format!("{{\"enabled\":true,\"token\":\"{ws_token}\"}}").as_bytes(), &home, "other").is_none());
+    assert!(resolve_config(br#"{"enabled":true,"token":"short"}"#, &home, "other").is_none());
+    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]
   fn scoped_exports_do_not_overwrite_or_escape() {
-    let root = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    let root = test_directory();
     fs::create_dir(&root).unwrap();
     let dir = scoped_path(&root, &root, "~/output", true).unwrap();
     assert!(scoped_path(&root, &root, "~/../escape", true).is_err());
-    assert!(scoped_path(&root, &root, "relative", true).is_err());
+    assert_eq!(scoped_path(&root, &root, ".", true).unwrap(), root);
+    assert_eq!(scoped_path(&root, &root, "ep10", true).unwrap(), root.join("ep10"));
+    assert!(scoped_path(&root, &root, "relative", false).is_err());
+    for path in [
+      "",
+      " ",
+      "../escape",
+      "ep10/../escape",
+      "C:escape",
+      r"\escape",
+      r"\\host\share",
+      r"\\.\C:\Windows",
+      r"\\?\C:\Windows",
+      "bad:stream",
+      "bad ",
+      "bad.",
+    ] {
+      assert!(scoped_path(&root, &root, path, true).is_err(), "{path}");
+    }
+    #[cfg(unix)]
+    {
+      let outside = test_directory();
+      fs::create_dir(&outside).unwrap();
+      let link = root.join("sym");
+      std::os::unix::fs::symlink(&outside, &link).unwrap();
+      assert!(scoped_path(&root, &root, "sym/sub", true).is_err());
+      fs::remove_dir_all(outside).unwrap();
+    }
     assert!(scoped_path(&root, &root, root.parent().unwrap().to_str().unwrap(), true).is_err());
     let png = b"\x89PNG\r\n\x1a\n".to_vec();
     let mp4 = b"\0\0\0\x18ftypisom".to_vec();

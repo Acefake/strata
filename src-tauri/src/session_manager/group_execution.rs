@@ -2522,6 +2522,9 @@ impl SessionManager {
       let mut stopped_msg_ids: Vec<String> = Vec::new();
       let mut desktop_approval_ids: Vec<String> = Vec::new();
       for msg in &mut locked.store.group_chats[g_idx].messages {
+        if msg.role == "assistant" {
+          tool_activity::stop_pending(&mut msg.tool_activity, ts);
+        }
         if msg.role == "assistant"
           && matches!(
             msg.status,

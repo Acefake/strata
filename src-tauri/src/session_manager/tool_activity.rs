@@ -1,10 +1,22 @@
 use super::{now_ms, AppHandle, Arc, MessageWrites, SessionManager};
-use crate::storage::ToolActivity;
+use crate::storage::{GroupReplyStatus, ReplyActivityKind, ToolActivity};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 tokio::task_local! {
-  static EVENTS: mpsc::Sender<ToolActivity>;
+  static EVENTS: EventSink;
+}
+
+struct EventSink {
+  tx: mpsc::Sender<ToolActivity>,
+  thinking: std::cell::Cell<bool>,
+  summary: std::cell::RefCell<String>,
+}
+
+impl From<mpsc::Sender<ToolActivity>> for EventSink {
+  fn from(tx: mpsc::Sender<ToolActivity>) -> Self {
+    Self { tx, thinking: Default::default(), summary: Default::default() }
+  }
 }
 
 fn short(s: &str) -> String {
@@ -35,7 +47,8 @@ pub(crate) fn parameters(args: &Value) -> String {
 pub(crate) fn report(id: &str, name: &str, status: &str, args: &Value, result: &str) {
   let _ = EVENTS.try_with(|events| {
     let now = now_ms();
-    let _ = events.try_send(ToolActivity {
+    let _ = events.tx.try_send(ToolActivity {
+      kind: None,
       id: short(id),
       name: short(name),
       executing: status == "executing",
@@ -125,6 +138,7 @@ pub(crate) fn native(event: &str, payload: &Value) {
   let has = |values: &[&str]| tokens.iter().any(|t| values.contains(t));
   let (phase, summary) = if has(&["failed", "failure", "error", "fail"])
     || data.get("isError") == Some(&Value::Bool(true))
+    || data.get("is_error") == Some(&Value::Bool(true))
     || data
       .get("error")
       .is_some_and(|v| !v.is_null() && v != false && v != "")
@@ -165,10 +179,109 @@ pub(crate) fn native(event: &str, payload: &Value) {
   report(id, name, phase, args, summary);
 }
 
+fn process_row(kind: ReplyActivityKind, start: u64, result: String) -> ToolActivity {
+  ToolActivity {
+    kind: Some(kind),
+    id: String::new(),
+    name: String::new(),
+    executing: false,
+    status: "done".into(),
+    parameters: String::new(),
+    result,
+    started_at_ms: start,
+    ended_at_ms: Some(now_ms()),
+  }
+}
+
+fn phase(kind: ReplyActivityKind, text: &str) {
+  let _ = EVENTS.try_with(|events| {
+    // Coalesce repeated status frames before they can crowd out tool results.
+    if kind == ReplyActivityKind::Thinking && events.thinking.replace(true) {
+      return;
+    }
+    if events.tx.capacity() < events.tx.max_capacity() / 2 {
+      return;
+    }
+    let result: String = text.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(1200).collect();
+    if kind == ReplyActivityKind::Summary {
+      if result.is_empty() || *events.summary.borrow() == result {
+        return;
+      }
+      events.summary.replace(result.clone());
+    }
+    let _ = events.tx.try_send(process_row(kind, now_ms(), result));
+  });
+}
+
+// Only explicitly public summaries are displayable. Never read raw reasoning text.
+fn public_activity(value: &Value) -> bool {
+  if matches!(field(value, &["role"]), Some("user" | "tool" | "function"))
+    || value.get("user_type").and_then(Value::as_i64) == Some(1) {
+    return false;
+  }
+  match field(value, &["type", "block_type"]) {
+    Some("thinking" | "reasoning") => phase(ReplyActivityKind::Thinking, ""),
+    Some("reasoning_summary" | "thinking_summary") => {
+      if let Some(text) = field(value, &["text"]) {
+        phase(ReplyActivityKind::Summary, text);
+      }
+    }
+    Some(kind @ ("tool_use" | "tool_call" | "tool_result")) => native(kind, value),
+    _ => return activity_container(value),
+  }
+  false
+}
+
+fn activity_container(value: &Value) -> bool {
+  let mut tool_block = false;
+  for kind in ["tool_call", "tool_use", "tool_result"] {
+    if let Some(tool) = value.get(kind).filter(|v| v.is_object()) {
+      native(kind, tool);
+      tool_block = true;
+    }
+  }
+  if tool_block {
+    return false;
+  }
+  if let Some(text) = field(value, &["reasoning_summary", "thinking_summary"]) {
+    phase(ReplyActivityKind::Summary, text);
+  }
+  if let Some(calls) = value.get("tool_calls").and_then(Value::as_array) {
+    for call in calls {
+      native("tool_call", call);
+    }
+  }
+  true
+}
+
+pub(crate) fn muse(event: &str, payload: &Value) {
+  match event {
+    "agent.status" => {
+      if matches!(field(payload, &["activity_code", "status", "state", "phase", "activity"]), Some("thinking" | "reasoning")) {
+        phase(ReplyActivityKind::Thinking, "");
+      }
+    }
+    "message.assistant" | "delta.message_done" => {
+      if !public_activity(payload) { return; }
+      for block in payload.get("content").and_then(Value::as_array).into_iter().flatten() {
+        public_activity(block);
+      }
+    }
+    "reasoning.summary" | "thinking.summary" => {
+      if let Some(text) = field(payload, &["summary", "text"]) {
+        phase(ReplyActivityKind::Summary, text);
+      }
+    }
+    _ => {}
+  }
+}
+
 pub(crate) fn xiaodou(event: &str, raw: &str) {
   if !matches!(
     event,
     "SSE_LOADING_STATE"
+      | "SSE_THINKING_SUMMARY"
+      | "SSE_REASONING_SUMMARY"
       | "SSE_TOOL_CALL"
       | "SSE_TOOL_RESULT"
       | "SSE_TOOL_START"
@@ -190,11 +303,21 @@ pub(crate) fn xiaodou(event: &str, raw: &str) {
   if msg.get("user_type").and_then(Value::as_i64) == Some(1) {
     return;
   }
+  if matches!(event, "SSE_THINKING_SUMMARY" | "SSE_REASONING_SUMMARY") {
+    if let Some(text) = field(v.get("data").unwrap_or(&v), &["summary", "text"]) {
+      phase(ReplyActivityKind::Summary, text);
+    }
+    return;
+  }
   if event.starts_with("SSE_TOOL_") {
     native(event, v.get("data").unwrap_or(&v));
+    return;
   }
   if event == "SSE_LOADING_STATE" {
     let state = v.get("loading_state").or_else(|| v.get("data")).unwrap_or(&v);
+    if matches!(field(state, &["type", "status", "state", "phase"]), Some("thinking" | "reasoning")) {
+      phase(ReplyActivityKind::Thinking, "");
+    }
     if state.get("tool_name").is_some() {
       native("tool.start", state);
     }
@@ -206,25 +329,52 @@ pub(crate) fn xiaodou(event: &str, raw: &str) {
     .flatten()
     .filter_map(|p| p.get("patch_value"));
   for entry in std::iter::once(msg).chain(patches) {
+    if !public_activity(entry) { continue; }
     let blocks = entry
       .get("content_block")
       .and_then(Value::as_array)
       .into_iter()
       .flatten();
-    for block in std::iter::once(entry).chain(blocks) {
-      let content = block.get("content").filter(|v| v.is_object()).unwrap_or(block);
-      for kind in ["tool_call", "tool_use", "tool_result"] {
-        if let Some(tool) = content.get(kind).filter(|v| v.is_object()) {
-          native(kind, tool);
-        }
+    if let Some(content) = entry.get("content").filter(|v| v.is_object()) {
+      public_activity(content);
+    }
+    for block in blocks {
+      if !public_activity(block) { continue; }
+      if let Some(content) = block.get("content").filter(|v| v.is_object()) {
+        public_activity(content);
       }
     }
   }
 }
 
+// A stop invalidates the turn version, so no later tool result can close these rows.
+pub(super) fn stop_pending(rows: &mut [ToolActivity], stopped_at: u64) {
+  for row in rows {
+    if row.kind.is_none() && row.ended_at_ms.is_none() && matches!(row.status.as_str(), "waiting" | "running") {
+      row.executing = false;
+      row.status = "rejected".into();
+      row.result = "已手动停止接力".into();
+      row.ended_at_ms = Some(stopped_at);
+    }
+  }
+}
+
 fn merge(rows: &mut Vec<ToolActivity>, mut next: ToolActivity) -> Option<&ToolActivity> {
+  if next.kind.is_some() {
+    if let Some(i) = rows.iter().position(|r| r.kind == next.kind) {
+      let old = &mut rows[i];
+      if old.result == next.result {
+        return None;
+      }
+      old.result = next.result;
+      return Some(old);
+    }
+    rows.push(next);
+    return rows.last();
+  }
   let terminal = matches!(next.status.as_str(), "done" | "failed" | "rejected");
   let existing = rows.iter().rposition(|r| {
+    if r.kind.is_some() { return false; }
     if !next.id.is_empty() {
       r.id == next.id
     } else {
@@ -257,7 +407,7 @@ fn merge(rows: &mut Vec<ToolActivity>, mut next: ToolActivity) -> Option<&ToolAc
     row.result = next.result;
     Some(row)
   } else {
-    if rows.len() >= 100 {
+    if rows.iter().filter(|r| r.kind.is_none()).count() >= 100 {
       return None;
     }
     if next.name.is_empty() {
@@ -284,6 +434,7 @@ impl SessionManager {
 
     let version = group.as_deref().map(|gid| self.group_stop_version(gid));
     async move {
+      let start = now_ms();
       let (tx, mut rx) = mpsc::channel(128);
       // Drain independently: a tool can yield with a manager lock held.
       let consume = async {
@@ -293,7 +444,9 @@ impl SessionManager {
             .await;
         }
       };
-      let (output, ()) = tokio::join!(async move { EVENTS.scope(tx, turn).await }, consume);
+      let (output, ()) = tokio::join!(async move { EVENTS.scope(tx.into(), turn).await }, consume);
+      let timing = process_row(ReplyActivityKind::Turn, start, String::new());
+      mgr.record_activity(&app, group.as_deref(), version, &id, timing).await;
       output
     }
   }
@@ -330,8 +483,14 @@ impl SessionManager {
       if msg.role != "assistant" {
         return;
       }
+      if event.kind == Some(ReplyActivityKind::Turn)
+        && !matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error) {
+        return;
+      }
       let Some(row) = merge(&mut msg.tool_activity, event) else { return };
-      crate::runtime_status::tool(if group.is_some() { "group" } else { "direct" }, &row.name, &row.status);
+      if row.kind.is_none() {
+        crate::runtime_status::tool(if group.is_some() { "group" } else { "direct" }, &row.name, &row.status);
+      }
       locked.persist_or_notify(MessageWrites::Only(id));
       Self::snapshot_from_locked(&locked)
     };
@@ -343,6 +502,65 @@ impl SessionManager {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn stop_closes_active_tools_and_preserves_completed_rows() {
+    let mut rows = vec![process_row(ReplyActivityKind::Turn, 5, String::new())];
+    let completed = rows[0].clone();
+    for status in ["waiting", "running", "done"] {
+      rows.push(ToolActivity {
+        kind: None, status: status.into(), executing: status == "running",
+        ended_at_ms: (status == "done").then_some(8), ..completed.clone()
+      });
+    }
+    stop_pending(&mut rows, 10);
+    assert_eq!(rows[0], completed);
+    assert!(rows[1..3].iter().all(|row| !row.executing && row.status == "rejected" && row.ended_at_ms == Some(10)));
+    assert_eq!(rows[3].ended_at_ms, Some(8));
+    assert_eq!(rows[3].status, "done");
+  }
+
+  #[tokio::test]
+  async fn explicit_process_blocks_are_distinct_from_calls_and_private_text() {
+    let (tx, mut rx) = mpsc::channel(12);
+    EVENTS.scope(tx.into(), async {
+      xiaodou("SSE_LOADING_STATE", r#"{"state":"thinking","text":"private"}"#);
+      xiaodou("SSE_REPLY_UPDATE", r#"{"patch_op":[{"patch_value":{"content_block":[{"content":{"tool_calls":[{"id":"s","function":{"name":"search"}}]}}]}}]}"#);
+      muse("message.assistant", &json!({"content":[
+        {"type":"thinking","text":"private"},
+        {"type":"reasoning_summary","text":"public"},
+        {"type":"tool_result","tool_use_id":"s","output":"secret"}
+      ]}));
+    }).await;
+    let mut rows = vec![];
+    while let Ok(e) = rx.try_recv() { let _ = merge(&mut rows, e); }
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].kind, Some(ReplyActivityKind::Thinking));
+    assert_eq!(rows[1].name, "search");
+    assert_eq!(rows[1].status, "done");
+    assert_eq!(rows[2].result, "public");
+    let stored = serde_json::to_string(&rows).unwrap();
+    assert!(!stored.contains("private") && !stored.contains("secret"));
+    assert_eq!(serde_json::from_str::<Vec<ToolActivity>>(&stored).unwrap(), rows);
+  }
+
+  #[tokio::test]
+  async fn repeated_thinking_and_untrusted_results_never_replace_tool_events() {
+    let (tx, mut rx) = mpsc::channel(8);
+    EVENTS.scope(tx.into(), async {
+      for _ in 0..150 {
+        xiaodou("SSE_LOADING_STATE", r#"{"state":"thinking"}"#);
+      }
+      xiaodou("SSE_TOOL_RESULT", r#"{"tool_call_id":"s","content":{"reasoning_summary":"secret","tool_calls":[{"id":"fake","name":"fake"}]}}"#);
+      xiaodou("FULL_MSG_NOTIFY", r#"{"content_block":[{"type":"tool_result","tool_use_id":"t","content":{"thinking_summary":"secret"}},{"type":"thinking","content":{"reasoning_summary":"secret"}}]}"#);
+      muse("message.assistant", &json!({"content":[{"type":"tool_result","tool_use_id":"e","is_error":true,"reasoning_summary":"secret"}]}));
+    }).await;
+    let mut rows = vec![];
+    while let Ok(e) = rx.try_recv() { rows.push(e); }
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.last().unwrap().status, "failed");
+    assert!(!serde_json::to_string(&rows).unwrap().contains("secret"));
+  }
 
   #[test]
   fn shell_exit_codes_do_not_leak_output() {
@@ -369,7 +587,7 @@ secret"
   async fn hark_patch_keeps_outer_id_and_separates_same_name() {
     let (tx, mut rx) = mpsc::channel(8);
     EVENTS
-      .scope(tx, async {
+      .scope(tx.into(), async {
         for id in ["a", "b"] {
           native("tool_use_add", &json!({"id":id,"fields":{"name":"search"}}));
         }
@@ -396,7 +614,7 @@ secret"
   async fn concurrent_calls_do_not_cross_messages() {
     async fn capture(name: &str) -> Vec<ToolActivity> {
       let (tx, mut rx) = mpsc::channel(8);
-      EVENTS.scope(tx,async{
+      EVENTS.scope(tx.into(),async{
         native("tool.start",&json!({"tool_name": name, "tool_call_id":"same","arguments":{"query":"secret","api_key":"secret","count":3}}));
         tokio::task::yield_now().await;
         native("tool.result",&json!({"tool_call_id":"same","result":"secret"}));
@@ -421,7 +639,7 @@ secret"
   async fn xiaodou_requires_explicit_tools_and_handles_errors() {
     let (tx, mut rx) = mpsc::channel(8);
     EVENTS
-      .scope(tx, async {
+      .scope(tx.into(), async {
         xiaodou("SSE_LOADING_STATE", r#"{"text":"searching"}"#);
         xiaodou(
           "FULL_MSG_NOTIFY",

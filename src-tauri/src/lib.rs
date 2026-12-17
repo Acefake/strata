@@ -935,8 +935,9 @@ async fn set_modal_active(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
   active: bool,
+  hide_extra: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
-  mgr.set_modal_active(&app, active).await
+  mgr.set_modal_active(&app, active, hide_extra).await
 }
 
 #[tauri::command]

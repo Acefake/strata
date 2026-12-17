@@ -1,7 +1,7 @@
 [
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "pageReady",
@@ -13,7 +13,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "lag",
@@ -25,7 +25,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "streamBatch",
@@ -37,7 +37,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "frame",
@@ -49,7 +49,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "streamPaint",
@@ -61,7 +61,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "input",
@@ -73,7 +73,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "switch",
@@ -85,7 +85,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "interrupted",
@@ -97,7 +97,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "missing",
@@ -109,7 +109,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "inputLost",
@@ -121,7 +121,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "rootMutations",
@@ -133,7 +133,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 1,
     "metric": "elapsed",
@@ -145,7 +145,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "pageReady",
@@ -157,7 +157,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "lag",
@@ -169,7 +169,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "streamBatch",
@@ -181,7 +181,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "frame",
@@ -193,7 +193,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "streamPaint",
@@ -205,7 +205,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "input",
@@ -217,7 +217,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "switch",
@@ -229,7 +229,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "interrupted",
@@ -241,7 +241,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "missing",
@@ -253,7 +253,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "inputLost",
@@ -265,7 +265,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "rootMutations",
@@ -277,7 +277,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 2,
     "metric": "elapsed",
@@ -289,7 +289,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "pageReady",
@@ -301,7 +301,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "lag",
@@ -313,7 +313,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "streamBatch",
@@ -325,7 +325,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "frame",
@@ -337,7 +337,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "streamPaint",
@@ -349,7 +349,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "input",
@@ -361,7 +361,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "switch",
@@ -373,7 +373,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "interrupted",
@@ -385,7 +385,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "missing",
@@ -397,7 +397,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "inputLost",
@@ -409,7 +409,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "rootMutations",
@@ -421,7 +421,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 3,
     "metric": "elapsed",
@@ -433,7 +433,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "pageReady",
@@ -445,7 +445,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "lag",
@@ -457,7 +457,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "streamBatch",
@@ -469,7 +469,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "frame",
@@ -481,7 +481,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "streamPaint",
@@ -493,7 +493,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "input",
@@ -505,7 +505,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "switch",
@@ -517,7 +517,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "interrupted",
@@ -529,7 +529,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "missing",
@@ -541,7 +541,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "inputLost",
@@ -553,7 +553,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "rootMutations",
@@ -565,7 +565,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 4,
     "metric": "elapsed",
@@ -577,7 +577,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "pageReady",
@@ -589,7 +589,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "lag",
@@ -601,7 +601,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "streamBatch",
@@ -613,7 +613,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "frame",
@@ -625,7 +625,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "streamPaint",
@@ -637,7 +637,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "input",
@@ -649,7 +649,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "switch",
@@ -661,7 +661,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "interrupted",
@@ -673,7 +673,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "missing",
@@ -685,7 +685,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "inputLost",
@@ -697,7 +697,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "rootMutations",
@@ -709,7 +709,7 @@
   },
   {
     "build": "P1",
-    "device": "win32/AMD Ryzen 7 H 255 w/ Radeon 780M Graphics/158.0.8127.108/headless-1440x900",
+    "device": "local-windows-headless-1440x900",
     "scenario": "S1",
     "run": 5,
     "metric": "elapsed",

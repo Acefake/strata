@@ -579,11 +579,47 @@ pub async fn fetch_media_response(
   cookie_header: &str,
   media_url: &str,
 ) -> Option<reqwest::Response> {
+  fetch_media_response_inner(
+    proxy_url,
+    provider_id,
+    cookie_header,
+    media_url,
+    Duration::from_secs(30),
+    None,
+  )
+  .await
+}
+
+pub async fn fetch_large_media_response(
+  proxy_url: Option<&url::Url>,
+  provider_id: &crate::providers::ProviderId,
+  cookie_header: &str,
+  media_url: &str,
+) -> Option<reqwest::Response> {
+  fetch_media_response_inner(
+    proxy_url,
+    provider_id,
+    cookie_header,
+    media_url,
+    Duration::from_secs(600),
+    Some(Duration::from_secs(30)),
+  )
+  .await
+}
+
+async fn fetch_media_response_inner(
+  proxy_url: Option<&url::Url>,
+  provider_id: &crate::providers::ProviderId,
+  cookie_header: &str,
+  media_url: &str,
+  total_timeout: Duration,
+  read_timeout: Option<Duration>,
+) -> Option<reqwest::Response> {
   let mut url = url::Url::parse(media_url.trim()).ok()?;
   let system_proxy = proxy_url.is_none().then(
     hyper_util::client::proxy::matcher::Matcher::from_system,
   );
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+  let deadline = tokio::time::Instant::now() + total_timeout;
   let mut send_cookie = !cookie_header.trim().is_empty();
   for _ in 0..=5 {
     if !is_safe_public_url(url.as_str(), false)
@@ -599,6 +635,9 @@ pub async fn fetch_media_response(
       .user_agent(CHROME_UA)
       .connect_timeout(Duration::from_secs(10))
       .timeout(deadline.checked_duration_since(tokio::time::Instant::now())?);
+    if let Some(rt) = read_timeout {
+      builder = builder.read_timeout(rt);
+    }
     let matched = system_proxy.as_ref().and_then(|matcher| {
       matcher.intercept(&url.as_str().parse().ok()?)
     });
