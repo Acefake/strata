@@ -896,17 +896,16 @@ impl SessionManager {
           locked.hark_browser_waiting_uuid = None;
           locked.notice = None;
           locked.prewarm_failed.remove(&key);
-          // On Windows a ready WebView can replace the current page in one layout.
-          // Hiding the entire pool first also hides the destination and raises the manager.
+          // Both protocol chats and ready WebViews commit below without waiting for a load.
+          // Avoid laying out the entire pool once with no active slot and again on commit.
           let native = Self::uses_native_direct_stage(&acc);
           let direct_swap = cfg!(windows)
-            && !native
             && locked.active_group_id.is_none()
             && !locked.modal_active
             && locked.desktop_extra_webviews.is_empty()
-            && locked.warm_pool.get(&key).is_some_and(|entry| {
+            && (native || locked.warm_pool.get(&key).is_some_and(|entry| {
               entry.paint_ready && app.get_webview(&entry.webview_label).is_some()
-            });
+            }));
           if direct_swap {
             self.detach_desktop_page(app, &mut locked);
           } else {

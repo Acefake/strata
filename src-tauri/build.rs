@@ -213,6 +213,18 @@ fn inject_local_build_env() {
 
 fn main() {
   inject_local_build_env();
+  // tauri-build copies externalBin during compilation, before the installer is built.
+  if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("windows" | "macos")) {
+    let target = std::env::var("TARGET").expect("missing TARGET");
+    println!("cargo:rerun-if-changed=../scripts/fetch-sing-box.mjs");
+    println!("cargo:rerun-if-changed=binaries/.sing-box-version-{target}");
+    let status = std::process::Command::new("node")
+      .current_dir("..")
+      .args(["scripts/fetch-sing-box.mjs", "--targets", &target])
+      .status()
+      .expect("could not run Node.js to prepare sing-box");
+    assert!(status.success(), "failed to prepare sing-box for {target}");
+  }
   if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("ios") {
     let out_dir = std::env::var("OUT_DIR").expect("missing OUT_DIR");
     let target = std::env::var("TARGET").expect("missing TARGET");

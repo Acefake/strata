@@ -149,4 +149,82 @@ export async function checkWorkspace(page) {
     await paint();
     if (permissions !== 1 || !find("[data-ai-note-access-toggle]").checked) throw Error("Notebook permission changed incorrectly");
   });
+  const timings = await page.evaluate(async () => {
+    const { state, emit } = window.replay;
+    const host = window.__TAURI_INTERNALS__;
+    const original = host.invoke;
+    const sample = structuredClone(state);
+    sample.activeGroupId = null;
+    for (const id of ["xiaodou", "muse"]) {
+      sample.providers.push({ ...sample.providers[0], id, name: id, shortName: id });
+      sample.accounts.push({ ...sample.accounts[0], providerId: id, uuid: id, lightweightChat: false });
+    }
+    const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const results = [];
+    try {
+      for (const [protocol, slow] of [[false, false], [true, false], [false, true], [true, true]]) {
+        sample.accounts.at(-1).lightweightChat = protocol;
+        sample.activeAccount = { providerId: "xiaodou", uuid: "xiaodou" };
+        sample.selectedProviderId = "xiaodou";
+        sample.warmAccounts = [{ providerId: "muse", uuid: "muse" }];
+        emit("manager-state-changed", structuredClone(sample));
+        document.querySelector('[data-chat-filter="xiaodou"]').click();
+        await paint();
+        const renderCount = () => performance.getEntriesByName("diehao.render").length;
+        const before = renderCount();
+        const start = performance.now();
+        let dispatch, stale;
+        let release;
+        const delayed = new Promise(resolve => { release = resolve; });
+        host.invoke = async (cmd, args) => {
+          if (cmd !== "switch_account") return original(cmd, args);
+          if (args.providerId !== "muse") throw Error("Wrong switch target");
+          dispatch = performance.now() - start;
+          stale = renderCount() - before;
+          sample.activeAccount = { providerId: "muse", uuid: "muse" };
+          sample.selectedProviderId = "muse";
+          await delayed;
+          return structuredClone(sample);
+        };
+        document.querySelector('[data-chat-filter="muse"]').click();
+        if (slow) {
+          await paint();
+          if (!document.querySelector('[data-chat-filter="muse"][aria-busy="true"]')) throw Error("Missing switch feedback");
+        }
+        release();
+        await paint();
+        if (dispatch == null || !document.querySelector('[data-chat-filter="muse"][aria-pressed="true"]') ||
+            Boolean(document.querySelector("#cue-direct-input")) !== protocol) throw Error("Wrong Muse stage");
+        results.push({ protocol, slow, dispatch, stale, renders: renderCount() - before, paint: performance.now() - start });
+        host.invoke = original;
+      }
+      let finishFirst;
+      const calls = [];
+      sample.accounts.unshift({ ...sample.accounts.at(-1), uuid: "other-muse" });
+      emit("manager-state-changed", structuredClone(sample));
+      host.invoke = async (cmd, args) => {
+        if (cmd !== "switch_account") return original(cmd, args);
+        calls.push(args.uuid);
+        const response = structuredClone(sample);
+        response.selectedProviderId = args.providerId;
+        response.activeAccount = { providerId: args.providerId, uuid: args.uuid };
+        if (calls.length === 1) await new Promise(resolve => { finishFirst = resolve; });
+        return response;
+      };
+      document.querySelector('[data-chat-filter="xiaodou"]').click();
+      document.querySelector('[data-chat-filter="xiaodou"]').click();
+      document.querySelector('[data-chat-filter="muse"]').click();
+      await paint();
+      finishFirst();
+      await paint();
+      if (calls.join() !== "xiaodou,muse" || !document.querySelector("#cue-direct-input")) {
+        throw Error("Stale switch replaced the latest selection");
+      }
+    } finally {
+      host.invoke = original;
+    }
+    return results;
+  });
+  console.log("Xiaodou to Muse", timings);
+  if (timings.some(t => t.stale || t.renders !== 1)) throw Error("Redundant account switch render");
 }

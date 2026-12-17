@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Logs, MemoryStick, X } from "lucide-react";
+import { Check, Copy, Logs, MemoryStick, Plug, Server, Settings, X } from "lucide-react";
 import { t } from "../i18n";
 import { formatMemory, isFailure, listenerState, type RuntimeStatus } from "./runtimeStatus";
 import "./statusBar.css";
@@ -15,14 +15,38 @@ const actions: Record<string, string> = {
   rejected: "已拒绝", waiting: "等待确认",
 };
 
-export function StatusBar() {
-  const [panel, setPanel] = useState<"mcp" | "logs" | null>(null);
+function CopyAddress({ address }: { address: string }) {
+  const [result, setResult] = useState<"ok" | "error" | null>(null);
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(null), 1600);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  const label = result === "ok" ? t("已复制") : result ? t("复制失败，请手动复制配置串") : t("复制");
+  return <button className="mcp-copy" title={label} aria-label={label + " " + address}
+    onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(address);
+        setResult("ok");
+      } catch {
+        setResult("error");
+      }
+    }}>
+    {result === "ok" ? <Check size={14}/> : result ? <X className="runtime-error" size={14}/> : <Copy size={14}/>}
+  </button>;
+}
+
+type ServiceRow = {
+  id: string; name: string; enabled: boolean; origin: string; port: string;
+};
+
+export function StatusBar({ servers, onSettings }: { servers: ServiceRow[]; onSettings: () => void }) {
+  const [includeLogs, setIncludeLogs] = useState(false);
   const [status, setStatus] = useState<RuntimeStatus | null>(null);
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [clearFailed, setClearFailed] = useState(false);
   const request = useRef<Promise<RuntimeStatus> | null>(null);
-  const includeLogs = panel === "logs";
 
   useEffect(() => {
     let disposed = false;
@@ -53,15 +77,26 @@ export function StatusBar() {
     };
   }, [includeLogs, clearing]);
 
+  const supportsPopover = "showPopover" in HTMLElement.prototype;
+  const logPanel = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!panel) return;
-    function close(event: KeyboardEvent) {
-      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing
-        && !document.querySelector('dialog[open], [aria-modal="true"]')) setPanel(null);
+    if (supportsPopover || !logPanel.current) return;
+    const panel = logPanel.current;
+    panel.dispatchEvent(new Event("toggle"));
+    if (!includeLogs) return;
+    function dismiss(event: KeyboardEvent | PointerEvent) {
+      if (event instanceof KeyboardEvent ? event.key === "Escape" :
+        event.target instanceof Element && !event.target.closest("#runtime-log-dialog, [aria-controls=runtime-log-dialog]")) {
+        setIncludeLogs(false);
+      }
     }
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [panel]);
+    window.addEventListener("keydown", dismiss);
+    document.addEventListener("pointerdown", dismiss);
+    return () => {
+      window.removeEventListener("keydown", dismiss);
+      document.removeEventListener("pointerdown", dismiss);
+    };
+  }, [includeLogs, supportsPopover]);
 
   async function clearLogs() {
     setClearing(true);
@@ -80,41 +115,73 @@ export function StatusBar() {
   const rows = status?.logs?.filter(row => !errorsOnly || isFailure(row.action));
   const external = t("外部已启用 {0}", status?.external ?? "—");
   const memory = status?.memory ? t("叠境进程树专用工作集（含 WebView2）") : t("内存暂不可用");
-  return <footer className="runtime-bar">
-    {panel && <section className="runtime-panel" aria-label={includeLogs ? t("本次运行日志") : t("本地 MCP")}>
+  const address = status ? `127.0.0.1:${status.port}` : "";
+  return <>
+    {supportsPopover && <div id="mcp-status-dialog" popover="auto" role="dialog" aria-labelledby="mcp-status-title"
+      className="mcp-popover">
       <header>
-        <strong>{includeLogs ? t("本次运行日志") : t("本地 MCP")}</strong>
-        {includeLogs && <>
+        <Plug size={16}/><strong id="mcp-status-title">MCP</strong>
+        <span>{external}</span>
+        <button aria-label={t("设置")} title={t("MCP 扩展")} onClick={e => {
+          e.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+          onSettings();
+        }}><Settings size={15}/></button>
+      </header>
+      <div className="mcp-rows">
+        <div className="mcp-row">
+          <b>{status?.port ?? "—"}</b>
+          <div><strong>{t("本地 MCP")}</strong><small>{address || "—"}</small></div>
+          <span className={status?.failed ? "runtime-error" : ""}>
+            {t(states[state])}{state === "muse" && t("（仅 Muse）")}
+          </span>
+          {address && <CopyAddress address={address}/>}
+        </div>
+        {servers.length > 0 && <div className="mcp-group"><Server size={14}/>{t("外部 MCP")}<span>{servers.length}</span></div>}
+        {servers.map(server => <div key={server.id} className="mcp-row">
+          <b>{server.port}</b>
+          <div><strong title={server.name}>{server.name}</strong>{server.origin && <small title={server.origin}>{server.origin}</small>}</div>
+          <span>{server.enabled ? t("已启用") : t("已禁用")}</span>
+          {server.origin && <CopyAddress address={server.origin}/>}
+        </div>)}
+      </div>
+    </div>}
+    <footer className="runtime-bar">
+      <section id="runtime-log-dialog" ref={logPanel} className="runtime-panel" role="dialog"
+        popover={supportsPopover ? "auto" : undefined} hidden={!supportsPopover && !includeLogs}
+        onToggle={event => setIncludeLogs(event.newState === "open")} aria-label={t("本次运行日志")}>
+        <header>
+          <strong>{t("本次运行日志")}</strong>
           <button aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>{t("全部")}</button>
           <button aria-pressed={errorsOnly} onClick={() => setErrorsOnly(true)}>{t("错误")}</button>
           <button className="runtime-clear" disabled={clearing || !status?.logs?.length}
             onClick={clearLogs}>{clearFailed ? t("清空失败，重试") : t("清空")}</button>
-        </>}
-        <button aria-label={t("关闭")} onClick={() => setPanel(null)}><X size={14}/></button>
-      </header>
-      {includeLogs ? <div className="runtime-events" tabIndex={0}>
-        {!rows?.length && <p>{!status ? t("暂不可用") : !rows ? t("加载中…") :
-          errorsOnly ? t("暂无错误") : t("本次运行暂无记录")}</p>}
-        {rows?.map(({ time, source, action, name }, index) =>
-          <div className="runtime-event" key={time + "-" + index}>
-            <time>{new Date(time).toLocaleTimeString([], { hour12: false })}</time>
-            <span>{t(sources[source] ?? source)}</span>
-            <span>{name === "tool" ? t("工具调用") : name}</span>
-            <span className={isFailure(action) ? "runtime-error" : ""}>{t(actions[action] ?? action)}</span>
-          </div>)}
-      </div> : <p>{t(states[state])}{state === "muse" && t("（仅 Muse）")}
-        {status && <> · 127.0.0.1:{status.port}</>} · {external}</p>}
-    </section>}
-    <div className="runtime-line">
-      <button aria-expanded={panel === "mcp"} onClick={() => setPanel(panel === "mcp" ? null : "mcp")}>
-        <i data-state={state}/>MCP {t(states[state])}
-      </button>
-      <span className="runtime-external">{external}</span>
-      <span className="runtime-memory" title={memory}><MemoryStick size={14}/>
-        <span>{t("内存")}</span>{formatMemory(status?.memory)}</span>
-      <button aria-expanded={includeLogs} onClick={() => setPanel(includeLogs ? null : "logs")}>
-        <Logs size={13}/>{t("日志")}
-      </button>
-    </div>
-  </footer>;
+          <button aria-label={t("关闭")} onClick={() => supportsPopover ? logPanel.current?.hidePopover() : setIncludeLogs(false)}><X size={14}/></button>
+        </header>
+        <div className="runtime-events" tabIndex={0}>
+          {!rows?.length && <p>{!status ? t("暂不可用") : !rows ? t("加载中…") :
+            errorsOnly ? t("暂无错误") : t("本次运行暂无记录")}</p>}
+          {rows?.map(({ time, source, action, name }, index) =>
+            <div className="runtime-event" key={time + "-" + index}>
+              <time>{new Date(time).toLocaleTimeString([], { hour12: false })}</time>
+              <span>{t(sources[source] ?? source)}</span>
+              <span>{name === "tool" ? t("工具调用") : name}</span>
+              <span className={isFailure(action) ? "runtime-error" : ""}>{t(actions[action] ?? action)}</span>
+            </div>)}
+        </div>
+      </section>
+      <div className="runtime-line">
+        <button aria-haspopup="dialog" popoverTarget="mcp-status-dialog" onClick={supportsPopover ? undefined : onSettings}>
+          <i data-state={state}/>MCP {t(states[state])}
+        </button>
+        <span className="runtime-external">{external}</span>
+        <span className="runtime-memory" title={memory}><MemoryStick size={14}/>
+          <span>{t("内存")}</span>{formatMemory(status?.memory)}</span>
+        <button aria-haspopup="dialog" aria-expanded={includeLogs} aria-controls="runtime-log-dialog"
+          popoverTarget={supportsPopover ? "runtime-log-dialog" : undefined}
+          onClick={supportsPopover ? undefined : () => setIncludeLogs(!includeLogs)}>
+          <Logs size={13}/>{t("日志")}
+        </button>
+      </div>
+    </footer>
+  </>;
 }

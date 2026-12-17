@@ -1,5 +1,5 @@
 (() => {
-  const REPO = "ldjx7/multi-agent-account-manager";
+  const REPO = "Acefake/Strata";
   const RELEASE_BASE = `https://github.com/${REPO}/releases/latest/download/`;
 
   const OS_DOWNLOADS = {
@@ -127,25 +127,24 @@
   const I18N = {
     zh: {
       skip: "跳到主要内容",
-      brand: "叠号",
+      brand: "叠境 Strata",
       nav_showcase: "实景",
       nav_capabilities: "能力",
       nav_guide: "教程",
       nav_security: "安全",
       nav_download: "下载",
-      nav_faq: "社群",
+      nav_faq: "常见问题",
       hero_badge: "Tauri 2 四端原生 · Apache-2.0 开源",
       hero_title_1: "多号隔离，群智协同",
       hero_title_2: "一窗掌控。",
       hero_desc:
         "系统级容器隔离每个 AI 账号，实时洞察额度并智能切号；把不同平台 AI 拉进同一群聊协作，更内置大脑、本地/远程电脑操控、双向 MCP 桥接与零知识多端实时同步。",
-      hero_cta_primary: "下载叠号",
+      hero_cta_primary: "下载叠境",
       hero_cta_guide: "图文教程",
       hero_cta_source: "查看源码 →",
       metric_platforms: "macOS · Win · 移动端",
       metric_tools: "本地 / 远程电脑操控",
       metric_crypto: "零知识端到端同步",
-      hero_social_group: "QQ / 微信交流群",
       hero_window_tag: "多 AI 协同群聊",
       float_1_title: "协议直连加速",
       float_1_desc: "轻量直连 · 可切 WebView",
@@ -158,7 +157,7 @@
       tab_overview: "账号总览与额度",
       tab_proxy: "四端代理池",
       tab_roles: "Cue 多角色隔离",
-      cap_kicker: "v0.7.0 核心能力矩阵",
+      cap_kicker: "v1.0.0 核心能力矩阵",
       cap_title: "不止是多开切号，更是一套智能体底座",
       b1_badge: "内置大脑 & Computer Use",
       b1_title: "本地与跨设备远程电脑操控",
@@ -211,7 +210,7 @@
       sec_4_d:
         "基于 Apache-2.0 协议全部开源，GitHub Actions 透明构建四端产物，应用内覆盖更新均通过 SHA-256 哈希校验。",
       dl_kicker: "立即体验",
-      dl_title: "下载叠号全平台安装包",
+      dl_title: "下载叠境全平台安装包",
       dl_sub: "覆盖升级完整保留已有账号与登录态，自动匹配当前设备推荐包。",
       dl_releases: "全部发布记录 →",
       dl_rec: "推荐",
@@ -228,17 +227,17 @@
       dl_ext_btn: "下载扩展 ZIP",
       dl_cf_btn: "一键部署 CF 同步服务",
       tip_mac_q: "macOS 提示「已损坏」或「无法验证开发者」怎么办？",
-      tip_mac_a: "请先将「叠号.app」拖入 /Applications 文件夹。因未购买 Apple 付费公证证书，移除隔离属性即可正常打开：",
+      tip_mac_a: "请先将「叠境 Strata.app」拖入 /Applications 文件夹。因未购买 Apple 付费公证证书，移除隔离属性即可正常打开：",
       tip_win_q: "Windows SmartScreen 拦截或 iOS 自签说明",
       tip_win_a:
         "Windows 首次安装弹出 SmartScreen 时点击「更多信息 → 仍要运行」（需 WebView2 运行时，Win11 自带）；iOS 可用 Sideloadly / SideStore / AltStore 自签并在「设置 → 通用 → VPN 与设备管理」信任证书。",
       copy: "复制",
       copied: "已复制",
-      faq_kicker: "常见问题与社群",
-      faq_title: "常见问题与交流群",
-      faq_1_q: "叠号使用什么账号？收费吗？",
+      faq_kicker: "FAQ",
+      faq_title: "常见问题",
+      faq_1_q: "叠境使用什么账号？收费吗？",
       faq_1_a:
-        "叠号完全开源免费（Apache-2.0），你在叠号中登录自己的各平台 AI 服务账号或配置自有 API Key，订阅与额度由对应服务提供。",
+        "叠境完全开源免费（Apache-2.0），你在叠境中登录自己的各平台 AI 服务账号或配置自有 API Key，订阅与额度由对应服务提供。",
       faq_2_q: "不配置「内置大脑」也能用电脑操控吗？",
       faq_2_a:
         "可以。开启电脑控制后，Muse、Hark、Cue 等协议/网页 AI 助手同样可以直接调用桌面操控工具，不强制要求配置第三方大模型 API。",
@@ -249,40 +248,34 @@
       faq_4_a:
         "支持 Docker 一键运行 ghcr.io/ldjx7/diehao-sync-server:latest，或点击上方按钮一键部署到 Cloudflare Workers；也支持局域网扫码直传与 WebDAV。",
       faq_5_q: "遇到 Bug 或想许愿新平台怎么反馈？",
-      faq_5_a: "欢迎加入右侧交流群反馈，或在 GitHub Issues 提交版本号、系统信息与复现步骤。",
-      comm_title: "交流群",
-      comm_desc: "问题反馈 · 许愿新平台适配 · 交流多账号与智能体玩法",
+      faq_5_a: "请在 GitHub Issues 提交版本号、系统信息与复现步骤。",
+      comm_title: "项目动态",
+      comm_desc: "关注版本更新，参与功能讨论。",
       comm_x_desc: "关注作者动态、版本预告与新功能分享",
-      comm_qq: "QQ 交流群",
-      comm_wechat: "微信交流群",
-      comm_wechat_tip: "扫码加好友拉群",
-      comm_show_qr: "查看二维码",
-      comm_hide_qr: "收起二维码",
       footer_sub: "Multi-Agent Account Manager",
       footer_releases: "发布记录",
       footer_issues: "问题反馈",
     },
     en: {
       skip: "Skip to content",
-      brand: "Diehao",
+      brand: "Strata",
       nav_showcase: "Preview",
       nav_capabilities: "Features",
       nav_guide: "Guide",
       nav_security: "Security",
       nav_download: "Download",
-      nav_faq: "Community",
+      nav_faq: "FAQ",
       hero_badge: "Tauri 2 Native · Apache-2.0 Open Source",
       hero_title_1: "Isolated AI Accounts,",
       hero_title_2: "Orchestrated in One Window.",
       hero_desc:
         "OS-native container isolation for every AI account with live quota failover, multi-AI group chats, built-in brain, local & remote Computer Use, bidirectional MCP bridge, and zero-knowledge sync.",
-      hero_cta_primary: "Download Diehao",
+      hero_cta_primary: "Download Strata",
       hero_cta_guide: "Visual Guide",
       hero_cta_source: "Source Code →",
       metric_platforms: "macOS · Win · Mobile",
       metric_tools: "Local / Remote Control",
       metric_crypto: "Zero-Knowledge Sync",
-      hero_social_group: "QQ / WeChat Groups",
       hero_window_tag: "Multi-AI Group Chat",
       float_1_title: "Direct Protocol Engine",
       float_1_desc: "Lightweight · Switchable WebView",
@@ -295,7 +288,7 @@
       tab_overview: "Accounts & Quotas",
       tab_proxy: "Proxy Pool",
       tab_roles: "Cue Multi-Roles",
-      cap_kicker: "v0.7.0 Capabilities",
+      cap_kicker: "v1.0.0 Capabilities",
       cap_title: "More than an account switcher — an agent workbench",
       b1_badge: "Built-in Brain & Computer Use",
       b1_title: "Local & Cross-Device Computer Control",
@@ -348,7 +341,7 @@
       sec_4_d:
         "Apache-2.0 licensed with transparent GitHub Actions builds across all four platforms and SHA-256 verified in-app updates.",
       dl_kicker: "Get Started",
-      dl_title: "Download Diehao for every platform",
+      dl_title: "Download Strata for every platform",
       dl_sub: "In-place upgrades preserve all accounts and sessions. Recommended build is highlighted automatically.",
       dl_releases: "All Releases →",
       dl_rec: "For You",
@@ -365,17 +358,17 @@
       dl_ext_btn: "Download Extension ZIP",
       dl_cf_btn: "Deploy CF Sync Worker",
       tip_mac_q: "macOS says the app is damaged or unverified?",
-      tip_mac_a: "Move Diehao.app into /Applications first, then clear the quarantine attribute since builds are not Apple-notarized:",
+      tip_mac_a: "Move 叠境 Strata.app into /Applications first, then clear the quarantine attribute since builds are not Apple-notarized:",
       tip_win_q: "Windows SmartScreen or iOS sideloading notes",
       tip_win_a:
         "On Windows SmartScreen click More info → Run anyway (WebView2 runtime required, built into Win11). On iOS sideload via Sideloadly / SideStore / AltStore and trust the profile in Settings.",
       copy: "Copy",
       copied: "Copied",
-      faq_kicker: "FAQ & Community",
-      faq_title: "Questions & Community",
-      faq_1_q: "What accounts does Diehao use? Is it free?",
+      faq_kicker: "FAQ",
+      faq_title: "Frequently asked questions",
+      faq_1_q: "What accounts does Strata use? Is it free?",
       faq_1_a:
-        "Diehao is 100% free and open source (Apache-2.0). Sign in with your own AI service accounts or API keys; quotas come from your providers.",
+        "Strata is 100% free and open source (Apache-2.0). Sign in with your own AI service accounts or API keys; quotas come from your providers.",
       faq_2_q: "Can I use Computer Use without configuring Built-in Brain?",
       faq_2_a:
         "Yes. Once enabled, Muse, Hark, and Cue can invoke desktop automation tools directly without requiring an external LLM API key.",
@@ -386,15 +379,10 @@
       faq_4_a:
         "Run ghcr.io/ldjx7/diehao-sync-server:latest via Docker or click Deploy CF Sync Worker above. LAN QR and WebDAV are also built in.",
       faq_5_q: "Where can I report bugs or request new platforms?",
-      faq_5_a: "Join the community groups on the right or open an issue on GitHub with your version, OS, and repro steps.",
-      comm_title: "Community",
-      comm_desc: "Feedback · Platform requests · Multi-agent workflows",
+      faq_5_a: "Open an issue on GitHub with your version, OS, and repro steps.",
+      comm_title: "Project updates",
+      comm_desc: "Follow releases and discuss features.",
       comm_x_desc: "Follow updates, release previews & tips",
-      comm_qq: "QQ Group",
-      comm_wechat: "WeChat Group",
-      comm_wechat_tip: "Scan to add & join",
-      comm_show_qr: "Show QR",
-      comm_hide_qr: "Hide QR",
       footer_sub: "Multi-Agent Account Manager",
       footer_releases: "Releases",
       footer_issues: "Issues",
@@ -403,21 +391,7 @@
 
   let currentLang = "zh";
   let activeTab = "group";
-  let activeQr = null;
   let detectedOs = detectOs();
-
-  const QR_INFO = {
-    qq: {
-      src: "./assets/community-qr.jpg",
-      zh: "QQ 交流群（1134249277）",
-      en: "QQ Group (1134249277)",
-    },
-    wechat: {
-      src: "./assets/community-wechat-qr.jpg",
-      zh: "微信交流群（扫码加好友拉群）",
-      en: "WeChat Group (Scan to join)",
-    },
-  };
 
   function detectOs() {
     const ua = navigator.userAgent || "";
@@ -530,40 +504,14 @@
     }
   }
 
-  function syncQrDrawer() {
-    const drawer = document.getElementById("qr-drawer");
-    const titleEl = document.getElementById("qr-drawer-title");
-    const imgEl = document.getElementById("qr-drawer-img");
-    const dict = I18N[currentLang];
-
-    document.querySelectorAll("[data-qr-toggle]").forEach((btn) => {
-      const isOpen = activeQr === btn.dataset.qrToggle;
-      btn.classList.toggle("is-open", isOpen);
-      btn.setAttribute("aria-expanded", String(isOpen));
-      btn.textContent = isOpen ? dict.comm_hide_qr : dict.comm_show_qr;
-    });
-
-    if (!drawer || !titleEl || !imgEl) return;
-    if (!activeQr || !QR_INFO[activeQr]) {
-      drawer.hidden = true;
-      return;
-    }
-
-    const info = QR_INFO[activeQr];
-    titleEl.textContent = info[currentLang];
-    imgEl.src = info.src;
-    imgEl.alt = info[currentLang];
-    drawer.hidden = false;
-  }
-
   function applyLanguage(lang) {
     currentLang = lang === "en" ? "en" : "zh";
     safeStorageSet("diehao-lang", currentLang);
     document.documentElement.lang = currentLang === "en" ? "en" : "zh-CN";
     document.title =
       currentLang === "en"
-        ? "Diehao · Multi-Agent Account Manager"
-        : "叠号 · AI 多账号与智能体协作工作台";
+        ? "Strata · Multi-Agent Account Manager"
+        : "叠境 Strata · AI 多账号与智能体协作工作台";
 
     const dict = I18N[currentLang];
     document.querySelectorAll("[data-i18n]").forEach((el) => {
@@ -576,7 +524,6 @@
 
     updateOsRecommendation();
     renderShowcase(activeTab, false);
-    syncQrDrawer();
   }
 
   async function fetchLatestRelease() {
@@ -674,19 +621,6 @@
         activeTab = tab;
         renderShowcase(tab, true);
       });
-    });
-
-    document.querySelectorAll("[data-qr-toggle]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.dataset.qrToggle;
-        activeQr = activeQr === key ? null : key;
-        syncQrDrawer();
-      });
-    });
-
-    document.getElementById("qr-drawer-close")?.addEventListener("click", () => {
-      activeQr = null;
-      syncQrDrawer();
     });
 
     window.addEventListener("resize", positionShowcaseSlider);

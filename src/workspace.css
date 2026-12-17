@@ -617,6 +617,10 @@ html, body, body * {
 #app .wx-desktop .wx-workspace-body { min-height: 0; }
 #app .wx-rail-btn svg, #app .wx-rail-util-btn svg { width: 19px; height: 19px; }
 #app .wx-desktop .wx-rail-btn.active { border-radius: var(--control-r); }
+#app .wx-desktop .wx-rail-btn[aria-busy="true"] {
+  cursor: progress;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
 #app .wx-desktop .wx-search-input { font-size: 13px; }
 #app .wx-desktop .group-chat-input { font-size: 14px; }
 @media (max-width: 960px) {
@@ -625,12 +629,26 @@ html, body, body * {
   #app .wx-win-btn { width: 34px; }
   #app .glass-topbar .lg-topbar-chip { padding-inline: 6px; }
 }
+/* Desktop interactions are immediate even with a legacy motion preference. */
+#app .wx-desktop :is(.rail-brand-img:hover, .rail-btn:active, .appearance-swatch:hover,
+  .lg-pink-pill-btn:hover, .me-profile-card.is-clickable:active) { transform: none; }
+#app .wx-desktop,
+#app .wx-desktop *:not(.stage-orbit-ring,.progress-bar,.avatar-spinner,.spinning svg,.is-spinning svg,.update-progress-fill.indeterminate),
+#app .wx-desktop *::before,
+#app .wx-desktop *::after,
 :root[data-reduce-motion="true"] #app *:not(.stage-orbit-ring,.progress-bar),
 :root[data-reduce-motion="true"] #app *::before,
 :root[data-reduce-motion="true"] #app *::after {
   animation: none !important;
   transition: none !important;
   scroll-behavior: auto !important;
+}
+
+/* An unknown download size must not look like a fixed percentage. */
+:root:is([data-reduce-motion="true"], [data-perf-mode="true"]) #app .wx-desktop .update-progress-fill.indeterminate {
+  width: 100%;
+  background: repeating-linear-gradient(115deg, var(--picked) 0 5px, var(--quiet) 5px 8px);
+  animation: none !important;
 }
 
 #app .wx-library h1 { margin: 0; }

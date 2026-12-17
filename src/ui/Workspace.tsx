@@ -17,6 +17,7 @@ import { Button, ListColumn, type ColumnProps } from "./Controls";
 type Bar = {
   platform: string; logo: string; tab: string; tabs: { id: string; label: string }[];
   split: string; remoteCount: number;
+  mcp: React.ComponentProps<typeof StatusBar>;
   loggedIn: boolean; username: string; pro: boolean; update: boolean;
   onTab: (id: string) => void;
   listVisible: boolean; listToggle: boolean; expandLeft: boolean;
@@ -146,7 +147,7 @@ function Workspace({ bar, column, notebook, mobileChat, content, right, empty, o
       {empty && <AccountEmpty key={revision} provider={empty}/>}
       {right && fragment("right", right)}
     </div> : stage}
-    {bar && <StatusBar/>}
+    {bar && <StatusBar {...bar.mcp}/>}
     {overlays && fragment("overlays", overlays)}
     {dialog && <WorkspaceDialog key={dialogKey} html={dialog} onClose={onClose} blocked={blocked}/>}
   </div>;

@@ -30,11 +30,7 @@ import { bindContactOrder } from "./ui/contactOrder";
 import { choices, segments, stagePill } from "./ui/templateControls";
 import { renderWorkspace } from "./ui/Workspace";
 import { patchHtml } from "./ui/HtmlRegion";
-import {
-  attachLiquidLens,
-  animateModalMorphClose,
-  animateModalMorphOpen,
-} from "./liquid_glass";
+import { attachLiquidLens } from "./liquid_glass";
 import {
   closeActiveExtensionModal,
   collectExtensionPreservedInputIds,
@@ -2628,7 +2624,6 @@ function loadDesktopSidebarLayout(): DesktopSidebarLayout {
 }
 
 let desktopSidebarLayout: DesktopSidebarLayout = loadDesktopSidebarLayout();
-let desktopLayoutAnimTimer: number | null = null;
 let desktopBackendWidthRaf: number | null = null;
 let desktopStageResizeObserver: ResizeObserver | null = null;
 let observedDesktopStageEl: HTMLElement | null = null;
@@ -2788,25 +2783,9 @@ function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
   }
 }
 
-function applyDesktopSidebarDom(animate = false): void {
+function applyDesktopSidebarDom(): void {
   const shell = document.querySelector<HTMLElement>(".desktop-shell.wx-desktop");
   if (!shell) return;
-  if (desktopLayoutAnimTimer !== null) {
-    clearTimeout(desktopLayoutAnimTimer);
-    desktopLayoutAnimTimer = null;
-  }
-  if (animate && !appearanceConfig.reduceMotion) {
-    shell.classList.add("wx-layout-animating");
-    desktopLayoutAnimTimer = window.setTimeout(() => {
-      shell.classList.remove("wx-layout-animating");
-      desktopLayoutAnimTimer = null;
-      lastSyncedDesktopLayoutKey = "";
-      syncDesktopLeftPaneWidthToBackend(true);
-    }, 180);
-  } else {
-    shell.classList.remove("wx-layout-animating");
-  }
-
   const rw = getEffectiveRailWidth();
   const lw = getEffectiveListWidth();
   const topbarPl = 14;
@@ -3276,10 +3255,25 @@ function emptyFilterProvider(state: ManagerSnapshot): ProviderInfo | undefined {
     !state.accounts.some(account => account.providerId === p.id));
 }
 
+function statusPopoverOpen(): boolean {
+  return ["mcp-status-dialog", "runtime-log-dialog"].some(id => {
+    const panel = document.getElementById(id);
+    return panel && ("showPopover" in HTMLElement.prototype ? panel.matches(":popover-open") : !panel.hidden);
+  });
+}
+
 function workspaceHidesWebview(state: ManagerSnapshot): boolean {
+  if (statusPopoverOpen()) return true;
   return isLibraryTab() || (desktopTab === "chats" && chatPlatformFilter === "group") || Boolean(emptyFilterProvider(state)) || hasActiveExtensionModal() ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) || !isDesktopSplitLeftVisible();
 }
+
+// Native account WebViews sit above the manager's HTML dialog layer.
+document.addEventListener("toggle", event => {
+  if (event.target instanceof HTMLElement && ["mcp-status-dialog", "runtime-log-dialog"].includes(event.target.id)) {
+    syncDesktopOverlayActive();
+  }
+}, true);
 
 function syncDesktopOverlayActive(): void {
   if (!snapshot || isMobilePlatform(snapshot.platform)) return;
@@ -4240,6 +4234,20 @@ function selectWorkspaceTab(next: DesktopTab): void {
   syncDesktopLeftPaneWidthToBackend(true);
 }
 
+function mcpServiceRow({ id, name, enabled, transport, url }: McpServerConfig) {
+  // The path, credentials and query may contain secrets. Only expose the HTTP origin.
+  let endpoint: URL | null = null;
+  if (transport === "http") {
+    try { endpoint = new URL(url); } catch { /* Invalid configuration still has a visible service row. */ }
+  }
+  const http = endpoint && ["http:", "https:"].includes(endpoint.protocol) ? endpoint : null;
+  return {
+    id, name, enabled,
+    origin: http?.origin ?? "",
+    port: http ? http.port || (http.protocol === "https:" ? "443" : "80") : transport,
+  };
+}
+
 function workspaceBar(state: ManagerSnapshot) {
   const extCtx = buildDesktopExtensionContext(state);
   const extTabs = getDesktopExtensionTabs();
@@ -4259,6 +4267,10 @@ function workspaceBar(state: ManagerSnapshot) {
   return {
     platform: state.platform, logo: renderAppLogo("glass-topbar-brand-img"),
     tab: desktopTab, split: splitModeControlHtml,
+    mcp: {
+      servers: (state.settings.mcpServers ?? []).map(mcpServiceRow),
+      onSettings: () => void openBrainModal("mcp"),
+    },
     remoteCount: state.remoteHosts?.length ?? 0, onTab: selectWorkspaceTab,
     tabs: extTabs.map(tab => ({ id: tab.id, label: tab.label(extCtx) })),
     rail: workspaceRail(state),
@@ -6718,7 +6730,7 @@ function restoreChatMessageScrollPositions(): void {
     const hitEl = document.querySelector<HTMLElement>(`.group-msg[data-msg-id="${CSS.escape(targetId)}"]`);
     if (hitEl) {
       pendingScrollMessageId = null;
-      hitEl.scrollIntoView({ behavior: appearanceConfig.reduceMotion ? "auto" : "smooth", block: "center" });
+      hitEl.scrollIntoView({ behavior: isMobilePlatform(snapshot?.platform) && !appearanceConfig.reduceMotion ? "smooth" : "auto", block: "center" });
       hitEl.classList.add("is-search-hit");
       window.setTimeout(() => {
         hitEl.classList.remove("is-search-hit");
@@ -7064,33 +7076,11 @@ function isModalCloseBlocked(m: ModalMode): boolean {
   return false;
 }
 
-let lastModalTriggerRect: DOMRect | null = null;
-if (typeof document !== "undefined") {
-  document.addEventListener(
-    "pointerdown",
-    (ev) => {
-      const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>(
-        "button, .wx-rail-btn, .wx-rail-util-btn, .account-row, [role='button']"
-      );
-      if (target && !target.closest(".inline-modal")) {
-        lastModalTriggerRect = target.getBoundingClientRect();
-      }
-    },
-    true
-  );
-}
-
 async function closeCurrentModal(): Promise<void> {
   const prev = modalReturnStack.pop();
   if (prev) {
     await setModal(prev, { preserveReturnStack: true });
     return;
-  }
-  if (snapshot && !isMobilePlatform(snapshot.platform)) {
-    const card = document.querySelector<HTMLElement>(".wx-desktop > .inline-modal .modal-card");
-    if (card) {
-      await animateModalMorphClose(card, lastModalTriggerRect);
-    }
   }
   await setModal({ kind: "none" });
 }
@@ -7136,7 +7126,7 @@ async function setModal(
         void applyFrontendUiZoom(savedZoom, false);
       }
     }
-    shouldAnimateModal = isActive && !appearanceConfig.reduceMotion;
+    shouldAnimateModal = isActive && isMobilePlatform(snapshot?.platform) && !appearanceConfig.reduceMotion;
     modalOverlayScrollTop = 0;
     groupMemberPickerScrollTop = 0;
     modalCardScrollTop = 0;
@@ -7183,6 +7173,7 @@ async function setModal(
 }
 
 let navSwitchGen = 0;
+let pendingFilterSwitch: { generation: number; button: HTMLElement } | null = null;
 
 async function callCommand(
   cmd: string,
@@ -15490,50 +15481,13 @@ function render(): void {
           }`,
       overlays: renderDesktopControlFloatingBar() + renderDesktopNoticeToast(snapshot) + renderDownloadToast(),
     });
-    applyDesktopSidebarDom(false);
+    applyDesktopSidebarDom();
     syncDesktopOverlayActive();
     syncDesktopLeftPaneWidthToBackend(false);
   }
 
   bindEvents(snapshot, provider);
-  if (!appearanceConfig.reduceMotion && !isMobilePlatform(snapshot.platform)) {
-    attachLiquidLens(
-      document.querySelector<HTMLElement>(".wx-left-rail .wx-rail-nav"),
-      "rail-ai",
-      {
-        axis: "y",
-        goo: false,
-        itemSelector: ".wx-rail-btn",
-        activeSelector: ".wx-rail-btn.active",
-        iconSelector: ".wx-rail-icon",
-        onSelect: (el) => el.click(),
-      }
-    );
-    attachLiquidLens(
-      document.querySelector<HTMLElement>(".wx-split-right-rail .wx-rail-nav"),
-      "rail-social-split",
-      {
-        axis: "y",
-        goo: false,
-        itemSelector: ".wx-rail-btn",
-        activeSelector: ".wx-rail-btn.active",
-        iconSelector: ".wx-rail-icon",
-        onSelect: (el) => el.click(),
-      }
-    );
-    attachLiquidLens(document.querySelector<HTMLElement>(".settings-categories"), "settings-nav", {
-      axis: "y",
-      goo: false,
-      itemSelector: ".settings-nav-item",
-      activeSelector: ".settings-nav-item.active",
-      iconSelector: ".settings-nav-icon",
-      onSelect: (el) => el.click(),
-    });
-    if (shouldAnimateModal && modal.kind !== "none") {
-      const cardEl = document.querySelector<HTMLElement>(".wx-desktop > .inline-modal .modal-card");
-      animateModalMorphOpen(cardEl, lastModalTriggerRect);
-    }
-  } else if (!appearanceConfig.reduceMotion) {
+  if (isMobilePlatform(snapshot.platform) && !appearanceConfig.reduceMotion) {
     attachLiquidLens(
       document.querySelector<HTMLElement>(".mobile-bottom-nav"),
       "mobile-bottom-nav",
@@ -16648,15 +16602,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           const pid: ProviderId = firstExt.kind === "openai_api" ? "api" : "cli";
           return { kind: "account", providerId: pid, uuid: firstExt.id, warm: true };
         }
-        if (
-          viewMode === "provider" &&
-          curSnap.activeAccount?.providerId === next &&
-          curSnap.activeAccount
-        ) {
-          return null;
-        }
+        const current = viewMode === "provider" && curSnap.activeAccount?.providerId === next
+          ? curSnap.activeAccount : null;
+        if (current && pendingFilterSwitch?.generation !== navSwitchGen) return null;
         const candidates = curSnap.accounts.filter((a) => a.providerId === next);
         const picked =
+          candidates.find((a) => a.uuid === current?.uuid) ??
           candidates.find((a) => a.authState === "authenticated") ?? candidates[0];
         if (!picked) return null;
         const alreadyWarm = curSnap.warmAccounts.some(
@@ -16671,6 +16622,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       };
 
       const targetSwitch = resolveTargetSwitch();
+      if (pendingFilterSwitch?.generation === navSwitchGen && chatPlatformFilter === next &&
+          !needSwitchFromOtherTab && targetSwitch?.kind === "account") return;
       if (
         chatPlatformFilter === next &&
         !needSwitchFromOtherTab &&
@@ -16697,6 +16650,28 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         saveDesktopSidebarLayout();
       }
       if (isDesktop) syncDesktopOverlayActive();
+      if (isDesktop && targetSwitch?.kind === "account") {
+        viewMode = "provider";
+        cueStageError = "";
+        const { providerId, uuid } = targetSwitch;
+        const switching = callCommand("switch_account", { providerId, uuid },
+          targetSwitch.warm ? null : { providerId, uuid });
+        const generation = navSwitchGen;
+        pendingFilterSwitch?.button.removeAttribute("aria-busy");
+        pendingFilterSwitch = { generation, button: btn };
+        // Keep the current stage intact until the destination snapshot arrives.
+        btn.setAttribute("aria-busy", "true");
+        void switching.finally(() => {
+          if (pendingFilterSwitch?.generation !== generation) return;
+          pendingFilterSwitch = null;
+          btn.removeAttribute("aria-busy");
+          if (generation !== navSwitchGen || chatPlatformFilter !== next || desktopTab !== "chats") return;
+          scrollOffsets["desktop:chats"] = 0;
+          restoreScrollPosition();
+          syncDesktopLeftPaneWidthToBackend(true);
+        });
+        return;
+      }
       render();
       scrollOffsets["desktop:chats"] = 0;
       scrollOffsets["mobile:messages"] = 0;
@@ -16707,16 +16682,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           viewMode = "groups";
           cueStageError = "";
           void callCommand("select_group_chat", { groupId: targetSwitch.groupId }, null);
-        } else if (targetSwitch?.kind === "account") {
-          viewMode = "provider";
-          cueStageError = "";
-          void callCommand(
-            "switch_account",
-            { providerId: targetSwitch.providerId, uuid: targetSwitch.uuid },
-            targetSwitch.warm
-              ? null
-              : { providerId: targetSwitch.providerId, uuid: targetSwitch.uuid }
-          );
         }
       }
     }, options);
@@ -17182,7 +17147,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       saveDesktopSidebarLayout();
-      applyDesktopSidebarDom(false);
+      applyDesktopSidebarDom();
       lastSyncedDesktopLayoutKey = "";
       syncDesktopLeftPaneWidthToBackend(true);
       requestAnimationFrame(() => {
@@ -17204,7 +17169,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       ev.stopPropagation();
       onReset();
       saveDesktopSidebarLayout();
-      applyDesktopSidebarDom(false);
+      applyDesktopSidebarDom();
       lastSyncedDesktopLayoutKey = "";
       syncDesktopLeftPaneWidthToBackend(true);
       requestAnimationFrame(() => {
@@ -17225,7 +17190,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const startList = desktopSidebarLayout.listWidth;
       const handleMove = (mv: PointerEvent) => {
         onMove(mv.clientX - startX, startRail, startList);
-        applyDesktopSidebarDom(false);
+        applyDesktopSidebarDom();
         syncDesktopLeftPaneWidthToBackend(false);
       };
       const handleUp = () => {
@@ -17235,7 +17200,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         el.removeEventListener("pointerup", handleUp);
         el.removeEventListener("pointercancel", handleUp);
         saveDesktopSidebarLayout();
-        applyDesktopSidebarDom(false);
+        applyDesktopSidebarDom();
         syncDesktopLeftPaneWidthToBackend(true);
         syncDrawerIfNeeded();
       };
@@ -26367,6 +26332,7 @@ async function bootstrap(): Promise<void> {
   });
 
   window.addEventListener("keydown", async (ev) => {
+    if (statusPopoverOpen()) return;
     if (currentSettingsDraft(modal) && ev.key === "/" && !ev.isComposing &&
         !ev.ctrlKey && !ev.altKey && !ev.metaKey &&
         !(ev.target instanceof Element && ev.target.closest("input,textarea,select,[contenteditable]"))) {
@@ -26644,7 +26610,7 @@ async function bootstrap(): Promise<void> {
         findSplitExtensionTab()?.onSplitActivate?.(buildDesktopExtensionContext(snapshot));
       }
     } else {
-      applyDesktopSidebarDom(false);
+      applyDesktopSidebarDom();
     }
     syncDesktopLeftPaneWidthToBackend(false);
   };
