@@ -1,3 +1,8 @@
+pub(crate) mod gemini;
+mod idempotency;
+use idempotency::{Claim, Fingerprint, Ledger, Stamp, RETENTION, RUN_LIMIT};
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::SessionManager;
 use crate::protocol_client::{self, DirectUploadAttachment, ProtocolOutcome};
 use crate::protocol_muse::{self, detect_mime_from_magic};
@@ -42,17 +47,21 @@ fn default_reserve() -> u8 {
 
 #[derive(Default)]
 struct Dispatch {
+  image: Option<bool>,
+  video: Option<bool>,
   last_used: Option<std::time::Instant>,
   limited_at: Option<std::time::Instant>,
+  cooldown_secs: Option<u64>,
 }
 
 impl Dispatch {
   fn cooling(&self) -> u64 {
-    self.limited_at.map_or(0, |start| 60u64.saturating_sub(start.elapsed().as_secs()))
+    self.limited_at.map_or(0, |start| self.cooldown_secs.unwrap_or(60).saturating_sub(start.elapsed().as_secs()))
   }
 }
 
 pub(crate) struct Service {
+  closed: watch::Sender<bool>,
   pool: Mutex<HashMap<String, Dispatch>>,
   config: Config,
   input_root: PathBuf,
@@ -60,6 +69,9 @@ pub(crate) struct Service {
   home: PathBuf,
   app: Option<AppHandle>,
   jobs: Mutex<HashMap<String, Arc<Job>>>,
+  #[cfg(test)]
+  mock_dispatch: Option<Arc<dyn Fn(&Job) -> Result<Arc<Media>> + Send + Sync>>,
+  preparing: Arc<Semaphore>,
   slots: Arc<Semaphore>,
   workers: Semaphore,
   cache: Arc<Semaphore>,
@@ -68,6 +80,7 @@ pub(crate) struct Service {
 }
 
 struct Job {
+  submitted: AtomicBool,
   state: watch::Sender<State>,
   exported: Mutex<Option<Vec<PathBuf>>>,
 }
@@ -87,7 +100,7 @@ struct Media {
 pub(crate) fn tools() -> Value {
   json!([
   {"name":"muse_list_accounts","description":"查看 Muse 账号和额度。available 表示可尝试生成，stale 表示额度未确认。refreshError 和 timingsMs 提供诊断。","inputSchema":{"type":"object","properties":{},"additionalProperties":false}},
-  {"name":"muse_generate","description":"后台生成图片或视频，返回 jobId。参考图位于已配置的输入目录。","inputSchema":{"type":"object","required":["prompt"],"properties":{"prompt":{"type":"string","minLength":1,"maxLength":32000},"referenceImages":{"type":"array","maxItems":8,"items":{"type":"string"}}},"additionalProperties":false}},
+  {"name":"muse_generate","description":"后台生成图片或视频，返回 jobId。参考图位于已配置的输入目录。","inputSchema":{"type":"object","required":["prompt"],"properties":{"idempotencyKey":{"type":"string","minLength":1,"maxLength":128,"description":"省略时按内容自动去重至任务结束后 1 小时。重试保持原键或继续省略，主动再生成请用新键。"},"prompt":{"type":"string","minLength":1,"maxLength":32000},"referenceImages":{"type":"array","maxItems":8,"items":{"type":"string"}}},"additionalProperties":false}},
   {"name":"muse_get_result","description":"等待任务并导出媒体，未完成可用相同 jobId 继续查询。","inputSchema":{"type":"object","required":["jobId","outputDir"],"properties":{"jobId":{"type":"string"},"outputDir":{"type":"string","description":"Output root (.), relative subdirectory, or absolute path inside outputRoot."},"waitSeconds":{"type":"integer","minimum":0,"maximum":30,"default":15}},"additionalProperties":false}}
   ])
 }
@@ -95,6 +108,7 @@ pub(crate) fn tools() -> Value {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Generate {
+  idempotency_key: Option<String>,
   prompt: String,
   #[serde(default)]
   reference_images: Vec<String>,
@@ -253,6 +267,9 @@ fn desktop_config(path: &Path, home: &Path, desktop_token: &str, toggle: Option<
   -> Result<Option<(Config, PathBuf, PathBuf)>>
 {
   let new = !path.try_exists().map_err(|_| "无法访问 Muse 配置")?;
+  if new && path.file_name().is_some_and(|n| n == "gemini-mcp.json") && toggle != Some(true) {
+    return Ok(None);
+  }
   let mut cfg = if new {
     if !cfg!(any(windows, target_os = "macos", test)) && toggle.is_none() {
       return Ok(None);
@@ -573,7 +590,7 @@ fn sort_candidates(rows: &mut [Candidate], pool: &HashMap<String, Dispatch>) {
   });
 }
 
-async fn acquire_turn(rows: &[Candidate]) -> (usize, tokio::sync::OwnedMutexGuard<()>, bool) {
+async fn acquire_turn<T>(rows: &[(T, Arc<Mutex<()>>)]) -> (usize, tokio::sync::OwnedMutexGuard<()>, bool) {
   let mut waiting = stream::FuturesUnordered::new();
   for (idx, (_, lock)) in rows.iter().enumerate() {
     if let Ok(guard) = lock.clone().try_lock_owned() {
@@ -783,6 +800,7 @@ impl Service {
 
   fn new(config: Config, home: PathBuf, input_root: PathBuf, output_root: PathBuf, app: Option<AppHandle>) -> Arc<Self> {
     Arc::new(Self {
+      closed: watch::channel(false).0,
       config,
       input_root,
       output_root,
@@ -790,6 +808,9 @@ impl Service {
       app,
       jobs: Mutex::default(),
       pool: Mutex::default(),
+      #[cfg(test)]
+      mock_dispatch: None,
+      preparing: Arc::new(Semaphore::new(4)),
       slots: Arc::new(Semaphore::new(32)),
       workers: Semaphore::new(4),
       cache: Arc::new(Semaphore::new(CACHE_LIMIT / 1024)),
@@ -979,7 +1000,8 @@ impl Service {
       // The shared side-chat helper can rebuild a missing session. Never submit twice.
       let submitted = std::sync::atomic::AtomicBool::new(false);
       let once: crate::protocol_client::SubmissionCheckpoint<'_, bool> = &|_| {
-        let duplicate = submitted.swap(true, std::sync::atomic::Ordering::AcqRel);
+        job.submitted.store(true, Ordering::Release);
+        let duplicate = submitted.swap(true, Ordering::AcqRel);
         Box::pin(async move {
           if duplicate {
             Err("submission_uncertain".into())
@@ -1048,44 +1070,88 @@ impl Service {
     Err("accounts_limited")
   }
 
-  async fn start(self: &Arc<Self>, mgr: Arc<SessionManager>, args: Generate) -> Result<Value> {
+  async fn start(self: &Arc<Self>, mgr: Arc<SessionManager>, args: Generate, kind: Option<gemini::Kind>) -> Result<Value> {
     if args.prompt.trim().is_empty() || args.prompt.chars().count() > 32000 || args.reference_images.len() > 8
     {
       return Err("invalid_arguments");
     }
-    let slot = self.slots.clone().try_acquire_owned().map_err(|_| "queue_full")?;
-    let home = self.home.clone();
-    let root = self.input_root.clone();
-    let files = tokio::task::spawn_blocking(move || references(&home, &root, args.reference_images))
-      .await
-      .map_err(|_| "read_failed")??;
-    let job = Arc::new(Job {
-      state: watch::channel(State::Queued).0,
-      exported: Mutex::new(None),
-    });
-    let id = Uuid::new_v4().to_string();
-    self.jobs.lock().await.insert(id.clone(), job.clone());
+    let ledger = Ledger::new(&mgr.app_data_dir().await, kind.is_some());
+    let preparation = self.preparing.clone().acquire_owned().await.map_err(|_| "closed")?;
     let service = self.clone();
-    let key = id.clone();
-    tokio::spawn(async move {
-      let run = service.generate(&mgr, &job, &args.prompt, &files);
-      let result = match tokio::time::timeout(Duration::from_secs(1800), run).await {
-        Ok(result) => result,
-        Err(_) if matches!(*job.state.borrow(), State::Queued) => Err("queue_timeout"),
-        Err(_) => Err("timeout_uncertain"),
+    tokio::task::spawn_blocking(move || {
+      let _preparation = preparation;
+      let files = references(&service.home, &service.input_root, args.reference_images)?;
+      let fingerprint = Fingerprint::new(args.idempotency_key.as_deref(), kind, &args.prompt, &files)?;
+      // Publish the job and schedule it before releasing the lock, even if the RPC disconnects.
+      let mut jobs = service.jobs.blocking_lock();
+      if *service.closed.borrow() {
+        return Err("service_disabled");
+      }
+      let (id, slot) = match ledger.claim(&fingerprint, &service.slots, Stamp::now())? {
+        Claim::Existing(id) => {
+          let Some(job) = jobs.get(&id) else {
+            return Ok(json!({"jobId":id,"status":"failed","error":"previous_result_unavailable","deduplicated":true}));
+          };
+          let state = job.state.borrow();
+          let status = match &*state {
+            State::Queued => "queued",
+            State::Running(_) => "running",
+            State::Finished(_, Err(e)) => return Ok(json!({"jobId":id,"status":"failed","error":e,"deduplicated":true})),
+            State::Finished(_, Ok(_)) | State::Exported(_) => "completed",
+          };
+          return Ok(json!({"jobId":id,"status":status,"deduplicated":true}));
+        }
+        Claim::New(id, slot) => (id, slot),
       };
-      let account = match &*job.state.borrow() {
-        State::Running(id) => id.clone(),
-        _ => None,
-      };
-      job.state.send_replace(State::Finished(account, result));
-      drop(files);
-      drop(mgr);
-      drop(slot);
-      tokio::time::sleep(Duration::from_secs(3600)).await;
-      service.jobs.lock().await.remove(&key);
-    });
-    Ok(json!({"jobId":id,"status":"queued"}))
+      let job = Arc::new(Job {
+        submitted: AtomicBool::new(false),
+        state: watch::channel(State::Queued).0,
+        exported: Mutex::new(None),
+      });
+      jobs.insert(id.clone(), job.clone());
+      drop(jobs);
+      let key = id.clone();
+      tokio::spawn(async move {
+        let run = async {
+          #[cfg(test)]
+          if let Some(dispatch) = &service.mock_dispatch {
+            return dispatch(&job);
+          }
+          if let Some(kind) = kind {
+            let mut closed = service.closed.subscribe();
+            tokio::select! {
+              biased;
+              _ = closed.wait_for(|v| *v) => Err("service_disabled"),
+              result = service.generate_gemini(&mgr, &job, &args.prompt, kind, &files) => result,
+            }
+          } else {
+            service.generate(&mgr, &job, &args.prompt, &files).await
+          }
+        };
+        let result = match tokio::time::timeout(RUN_LIMIT, run).await {
+          Ok(result) => result,
+          Err(_) if matches!(*job.state.borrow(), State::Queued) => Err("queue_timeout"),
+          Err(_) => Err("timeout_uncertain"),
+        };
+        let account = match &*job.state.borrow() {
+          State::Running(id) => id.clone(),
+          _ => None,
+        };
+        let retain = result.is_ok() || job.submitted.load(Ordering::Acquire);
+        let finished_id = key.clone();
+        let finalized = tokio::task::spawn_blocking(move || ledger.finish(&finished_id, retain, Stamp::now())).await;
+        if !matches!(finalized, Ok(Ok(()))) {
+          eprintln!("MCP idempotency finalization failed; keeping initial reservation");
+        }
+        job.state.send_replace(State::Finished(account, result));
+        drop(files);
+        drop(mgr);
+        drop(slot);
+        tokio::time::sleep(RETENTION).await;
+        service.jobs.lock().await.remove(&key);
+      });
+      Ok(json!({"jobId":id,"status":"queued"}))
+    }).await.map_err(|_| "idempotency_storage_failed")?
   }
 
   async fn result(&self, q: Query) -> Result<Value> {
@@ -1118,6 +1184,7 @@ impl Service {
           .start(
             mgr,
             serde_json::from_value(args).map_err(|_| "invalid_arguments")?,
+            None,
           )
           .await
       }
@@ -1306,7 +1373,7 @@ mod tests {
       (row, Arc::new(Mutex::new(())))
     }).into();
     let mut pool = HashMap::new();
-    pool.insert("a".into(), Dispatch { last_used: Some(std::time::Instant::now()), limited_at: None });
+    pool.insert("a".into(), Dispatch { last_used: Some(std::time::Instant::now()), ..Default::default() });
     sort_candidates(&mut rows, &pool);
     assert_eq!(rows[0].0.account_id, "b");
     let (first, guard1, _) = acquire_turn(&rows).await;
@@ -1359,6 +1426,23 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn identical_media_requests_share_a_job() {
+    let root = test_directory();
+    fs::create_dir(&root).unwrap();
+    let service = Service::new_for_test("workshop", &root);
+    let mgr = Arc::new(SessionManager::new(root.clone()));
+    let workers = service.workers.try_acquire_many(4).unwrap();
+    let generate = || service.call(mgr.clone(), "muse_generate", json!({"prompt":"test"}));
+    let (a,b) = tokio::join!(generate(), generate());
+    let (a,b) = (a.unwrap(), b.unwrap());
+    drop(workers);
+    let _slots = service.slots.acquire_many(32).await.unwrap();
+    drop(mgr);
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(a["jobId"], b["jobId"]);
+  }
+
+  #[tokio::test]
   async fn queued_jobs_share_the_capacity_limit() {
     let root = test_directory();
     fs::create_dir(&root).unwrap();
@@ -1366,11 +1450,12 @@ mod tests {
     let mgr = Arc::new(SessionManager::new(root.clone()));
     let workers = service.workers.try_acquire_many(4).unwrap();
     assert!(service.workers.try_acquire().is_err());
-    let generate = || service.call(mgr.clone(), "muse_generate", json!({"prompt":"test"}));
-    for _ in 0..32 {
-      assert_eq!(generate().await.unwrap()["status"], "queued");
+    let generate = |n| service.call(mgr.clone(), "muse_generate", json!({"prompt":format!("test-{n}")}));
+    for n in 0..32 {
+      assert_eq!(generate(n).await.unwrap()["status"], "queued");
     }
-    assert_eq!(generate().await.unwrap_err(), "queue_full");
+    assert_eq!(generate(0).await.unwrap()["deduplicated"], true);
+    assert_eq!(generate(32).await.unwrap_err(), "queue_full");
     assert_eq!(service.jobs.lock().await.len(), 32);
     drop(workers);
     // No account is configured. All queued jobs must finish and release their slots offline.
@@ -1394,6 +1479,7 @@ mod tests {
       _space: cache.clone().try_acquire_owned().unwrap(),
     };
     let job = Job {
+      submitted: AtomicBool::new(false),
       state: watch::channel(State::Finished(None, Ok(Arc::new(media)))).0,
       exported: Mutex::new(None),
     };

@@ -823,6 +823,7 @@ pub struct LocalMcpServerRuntime {
   server_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
   lifecycle_lock: tokio::sync::Mutex<()>,
   muse: StdMutex<MuseState>,
+  gemini: StdMutex<MuseState>,
 }
 
 impl LocalMcpServerRuntime {
@@ -841,6 +842,7 @@ impl LocalMcpServerRuntime {
       server_handle: tokio::sync::Mutex::new(None),
       lifecycle_lock: tokio::sync::Mutex::new(()),
       muse: StdMutex::default(),
+      gemini: StdMutex::default(),
     })
   }
 
@@ -854,8 +856,14 @@ impl LocalMcpServerRuntime {
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
     let muse = self.muse.lock().unwrap_or_else(|e| e.into_inner());
     let muse_running = muse.enabled && muse.error.is_none() && self.running.load(Ordering::SeqCst);
+    let gemini = self.gemini.lock().unwrap_or_else(|e| e.into_inner());
+    let gemini_running = gemini.enabled && gemini.error.is_none() && self.running.load(Ordering::SeqCst);
     LocalMcpStatus {
       supported: true,
+      gemini_enabled: gemini.enabled,
+      gemini_running,
+      gemini_error: gemini.error.clone(),
+      gemini_token: gemini.cached.as_ref().filter(|_| gemini_running).map(|svc| svc.token().to_owned()),
       muse_enabled: muse.enabled,
       muse_running,
       muse_error: muse.error.clone(),
@@ -885,13 +893,20 @@ impl LocalMcpServerRuntime {
     next_cfg: LocalMcpServerConfig,
   ) {
     let _guard = self.lifecycle_lock.lock().await;
-    self.apply_config(mgr, app, next_cfg, None).await;
+    self.apply_config(mgr, app, next_cfg, None, None).await;
   }
 
   pub async fn set_muse(self: &Arc<Self>, mgr: Arc<SessionManager>, app: &tauri::AppHandle, enabled: bool) -> LocalMcpStatus {
     let _guard = self.lifecycle_lock.lock().await;
     let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    self.apply_config(mgr, app, cfg, Some(enabled)).await;
+    self.apply_config(mgr, app, cfg, Some(enabled), None).await;
+    self.status()
+  }
+
+  pub async fn set_gemini(self: &Arc<Self>, mgr: Arc<SessionManager>, app: &tauri::AppHandle, enabled: bool) -> LocalMcpStatus {
+    let _guard = self.lifecycle_lock.lock().await;
+    let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    self.apply_config(mgr, app, cfg, None, Some(enabled)).await;
     self.status()
   }
 
@@ -901,6 +916,7 @@ impl LocalMcpServerRuntime {
     app: &tauri::AppHandle,
     mut next_cfg: LocalMcpServerConfig,
     toggle: Option<bool>,
+    gemini_toggle: Option<bool>,
   ) {
     self.stop();
     if let Some(prev) = self.server_handle.lock().await.take() {
@@ -925,7 +941,27 @@ impl LocalMcpServerRuntime {
       state.enabled = matches!(loaded, Ok(Some(_)));
       loaded.ok().flatten().and_then(|service| state.activate(service))
     };
-    if !next_cfg.enabled && muse.is_none() {
+    let loaded = muse_mcp::Service::load_gemini(&mgr, app, next_cfg.token.clone(), gemini_toggle).await;
+    let gemini = {
+      let mut state = self.gemini.lock().unwrap_or_else(|e| e.into_inner());
+      state.error = loaded.as_ref().err().map(|e| e.to_string());
+      let mut next = loaded.ok().flatten();
+      if next.as_ref().is_some_and(|g| muse.as_ref().is_some_and(|m| m.authorized(g.token()))) {
+        state.error = Some("Gemini 与 Muse 必须使用不同的密钥".into());
+        next = None;
+      }
+      if let Some(previous) = state.cached.take() {
+        if next.as_ref().is_some_and(|s| previous.same_config(s)) {
+          next = Some(previous);
+        } else {
+          previous.close_gemini();
+        }
+      }
+      state.enabled = next.is_some();
+      state.cached = next.clone();
+      next
+    };
+    if !next_cfg.enabled && muse.is_none() && gemini.is_none() {
       return;
     }
     let bind_addr = format!("127.0.0.1:{}", next_cfg.port);
@@ -960,10 +996,11 @@ impl LocalMcpServerRuntime {
                 let mgr_conn = Arc::clone(&mgr);
                 let tok = expected_token.clone();
                 let service = muse.clone();
+                let gemini = gemini.clone();
                 let shutdown = stop_rx.clone();
                 tauri::async_runtime::spawn(async move {
                   let _permit = permit;
-                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service, shutdown).await;
+                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service, gemini, shutdown).await;
                 });
               }
               Err(err) => {
@@ -1122,6 +1159,7 @@ async fn handle_local_mcp_http(
   mgr: Arc<SessionManager>,
   expected_token: &str,
   muse: Option<Arc<muse_mcp::Service>>,
+  gemini: Option<Arc<muse_mcp::Service>>,
   mut shutdown: watch::Receiver<()>,
 ) -> Result<(), String> {
   // Stop pending reads on reconfiguration without cancelling already dispatched jobs.
@@ -1142,11 +1180,13 @@ async fn handle_local_mcp_http(
     .map(str::trim)
     .unwrap_or("");
   let muse = muse.filter(|service| service.authorized(presented_token));
-  if muse.is_none() && (expected_token.is_empty() || !constant_time_eq(presented_token, expected_token)) {
+  let gemini = gemini.filter(|service| service.authorized(presented_token));
+  let generation = muse.is_some() || gemini.is_some();
+  if !generation && (expected_token.is_empty() || !constant_time_eq(presented_token, expected_token)) {
     let _ = write_http_response(&mut stream, "401 Unauthorized", r#"{"error":"unauthorized"}"#).await;
     return Ok(());
   }
-  if muse.is_some() && !req_line.starts_with("POST /mcp ") {
+  if generation && !req_line.starts_with("POST /mcp ") {
     return write_http_response(&mut stream, "405 Method Not Allowed", "{}").await.map_err(|e| e.to_string());
   }
   if req_line.starts_with("GET ") {
@@ -1189,7 +1229,7 @@ async fn handle_local_mcp_http(
     return Ok(());
   }
 
-  let source = if muse.is_some() { "muse" } else { "local" };
+  let source = if gemini.is_some() { "gemini" } else if muse.is_some() { "muse" } else { "local" };
   let tool_name = params.get("name").and_then(Value::as_str).unwrap_or("");
   if method == "tools/call" {
     crate::runtime_status::tool(source, tool_name, "running");
@@ -1204,13 +1244,18 @@ async fn handle_local_mcp_http(
         "serverInfo": { "name": "diehao-desktop", "version": env!("CARGO_PKG_VERSION") }
       }
     }),
-    "tools/list" if muse.is_some() => json!({
-      "jsonrpc": "2.0", "id": id, "result": { "tools": muse_mcp::tools() }
+    "tools/list" if generation => json!({
+      "jsonrpc": "2.0", "id": id, "result": { "tools": if gemini.is_some() { muse_mcp::gemini::tools() } else { muse_mcp::tools() } }
     }),
-    "tools/call" if muse.is_some() => {
+    "tools/call" if generation => {
       let name = params.get("name").and_then(Value::as_str).unwrap_or("");
       let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-      let result = match muse.unwrap().call(mgr, name, args).await {
+      let response = if let Some(gemini) = gemini {
+        gemini.call_gemini(mgr, name, args).await
+      } else {
+        muse.unwrap().call(mgr, name, args).await
+      };
+      let result = match response {
         Ok(value) => json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value}),
         Err(code) => json!({"content":[{"type":"text","text":code}],"isError":true}),
       };
@@ -1355,7 +1400,7 @@ mod tests {
     let (stream, _) = listener.accept().await.unwrap();
     let (stop, shutdown) = watch::channel(());
     stop.send(()).unwrap();
-    let handler = handle_local_mcp_http(stream, mgr, "", None, shutdown);
+    let handler = handle_local_mcp_http(stream, mgr, "", None, None, shutdown);
     tokio::time::timeout(Duration::from_secs(1), handler).await.unwrap().unwrap();
     assert_eq!(client.read(&mut [0u8; 1]).await.unwrap(), 0);
     std::fs::remove_dir_all(root).unwrap();
@@ -1367,7 +1412,10 @@ mod tests {
     std::fs::create_dir(&root).unwrap();
     let mgr = Arc::new(SessionManager::new(root.clone()));
     let service = muse_mcp::Service::new_for_test("muse-token", &root);
+    let gemini = muse_mcp::Service::new_for_test("gemini-token", &root);
     for (presented, desktop, method, status, expected) in [
+      ("gemini-token", "", "GET", "405", None),
+      ("gemini-token", "desktop", "POST", "200", Some(muse_mcp::gemini::tools())),
       ("wrong", "desktop", "POST", "401", None),
       ("desktop", "", "POST", "401", None),
       ("muse-token", "", "GET", "405", None),
@@ -1390,7 +1438,7 @@ mod tests {
       let mut response = String::new();
       let (_stop, shutdown) = watch::channel(());
       let (handled, read) = tokio::join!(
-        handle_local_mcp_http(stream, mgr.clone(), desktop, Some(service.clone()), shutdown),
+        handle_local_mcp_http(stream, mgr.clone(), desktop, Some(service.clone()), Some(gemini.clone()), shutdown),
         client.read_to_string(&mut response)
       );
       handled.unwrap();

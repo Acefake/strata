@@ -18,6 +18,7 @@ export function WorkspaceDialog({ html, onClose, blocked }: Props) {
 
   const heading = card.querySelector<HTMLElement>(":scope > .modal-title, :scope > .ext-form-head > .modal-title, .settings-nav-title, .cue-modal-title");
   const title = heading?.textContent?.trim() || overlay.getAttribute("aria-label") || t("叠境");
+  const logo = heading?.querySelector<HTMLImageElement>(":scope > img.account-add-logo")?.getAttribute("src");
   heading?.remove();
   const text = cancel.textContent?.trim();
   if (text === t("关闭") || text === t("关闭 (Esc)") || text === "✕") {
@@ -28,7 +29,10 @@ export function WorkspaceDialog({ html, onClose, blocked }: Props) {
   return <div className={overlay.className} role="dialog" aria-modal="true" aria-labelledby="workspace-dialog-title">
     <section className="workspace-dialog flex min-h-0 flex-col">
       <header className="dialog-caption flex shrink-0 items-center justify-between gap-[12px]">
-        <h2 id="workspace-dialog-title" className="truncate">{title}</h2>
+        <h2 id="workspace-dialog-title" className="truncate">
+          {logo && <img className="account-add-logo" src={logo} alt="" draggable={false}/>}
+          {title}
+        </h2>
         <Button icon={X} className="dialog-close inline-flex items-center justify-center"
           label={t("关闭")} disabled={blocked || cancel.disabled} onClick={onClose}/>
       </header>

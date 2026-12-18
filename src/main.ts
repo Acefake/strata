@@ -1686,6 +1686,7 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   cue: { src: "/logos/cue.png", fullBleed: true },
   xiaodou: { src: "/logos/xiaodou.png", fullBleed: true },
   dot: { src: "/logos/dot.png", fullBleed: false },
+  gemini: { src: "/logos/gemini.svg", fullBleed: false },
 };
 
 const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct"]);
@@ -1896,7 +1897,6 @@ function renderChatPin(id: string, name: string, pinned: boolean): string {
 const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: string; allowedHosts: string }> = [
   { name: "ChatGPT", shortName: "GPT", entryUrl: "https://chatgpt.com/", allowedHosts: "auth.openai.com, openai.com" },
   { name: "Claude", shortName: "Claude", entryUrl: "https://claude.ai/", allowedHosts: "accounts.google.com" },
-  { name: "Gemini", shortName: "Gemini", entryUrl: "https://gemini.google.com/", allowedHosts: "accounts.google.com" },
   { name: "DeepSeek", shortName: "DS", entryUrl: "https://chat.deepseek.com/", allowedHosts: "" },
   { name: "Kimi", shortName: "Kimi", entryUrl: "https://kimi.moonshot.cn/", allowedHosts: "kimi.com" },
   { name: "Grok", shortName: "Grok", entryUrl: "https://grok.com/", allowedHosts: "x.ai, accounts.x.ai" },
@@ -4293,9 +4293,16 @@ function renderDesktopPaneToggleGroup(): string {
   return "";
 }
 
+function quickAddProviders(providers: ProviderInfo[]): ProviderInfo[] {
+  const enabled = providers.filter((p) => !isUnsupportedProvider(p));
+  if (!enabled.some((p) => p.id === "gemini")) return enabled;
+  // Keep legacy accounts accessible from their own site, but offer one Gemini shortcut.
+  return enabled.filter((p) => !p.isCustom || !/^https:\/\/gemini\.google\.com(?::443)?(?:[/?#]|$)/i.test(p.entryUrl));
+}
+
 function renderDesktopQuickMenu(state: ManagerSnapshot): string {
   if (!desktopQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => !isUnsupportedProvider(p));
+  const enabledProviders = quickAddProviders(state.providers);
   return `
     <div id="desktop-quick-backdrop" class="wx-plus-backdrop"></div>
     <div class="wx-plus-menu" role="menu">
@@ -5383,7 +5390,7 @@ function renderDesktopDetailDrawer(
   const canToggleLightweight =
     !isMobilePlatform(state.platform)
       ? acc.providerId === "xiaodou" ||
-        ((acc.providerId === "hark" || acc.providerId === "muse") &&
+        (supportsWebProtocolSwitch(acc.providerId) &&
           (acc.authState === "authenticated" || Boolean(acc.lightweightChat)))
       : (acc.providerId === "hark" || acc.providerId === "muse") &&
         (acc.authState === "authenticated" || Boolean(acc.lightweightChat));
@@ -5530,7 +5537,7 @@ function renderDesktopStageArea(
         : "";
     const supportsLightweight =
       activeAcc.providerId === "xiaodou" ||
-      ((activeAcc.providerId === "hark" || activeAcc.providerId === "muse") &&
+      (supportsWebProtocolSwitch(activeAcc.providerId) &&
         (activeAcc.authState === "authenticated" || Boolean(activeAcc.lightweightChat)));
     const modeHtml = supportsLightweight
       ? renderModeSwitch(activeAcc, false)
@@ -6151,7 +6158,7 @@ function resolveAccountAvatarUrl(
   acc?: { providerId?: string; avatarUrl?: string | null } | null
 ): string | undefined {
   if (acc?.avatarUrl) return acc.avatarUrl;
-  if (acc?.providerId === "dot") return "/logos/dot.png";
+  if (acc?.providerId === "dot" || acc?.providerId === "gemini") return PROVIDER_LOGOS[acc.providerId].src;
   return undefined;
 }
 
@@ -8632,7 +8639,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card account-form">
-          <div class="modal-title">${title}</div>
+          <div class="modal-title">${creating && targetProvider.id === "gemini" ? renderProviderLogo(targetProvider, "account-add-logo") : ""}${title}</div>
           ${creating && hasProExtensions() ? `
             <div class="settings-tabs" role="tablist" style="margin-bottom:10px;">
               <button class="settings-tab-btn${!isBatch ? " active" : ""}" type="button" data-add-mode="single" ${saving ? "disabled" : ""}>${tHtml("单个创建")}</button>
@@ -8728,7 +8735,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
             <div class="modal-hint">${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}</div>
           </details>
-          ${!creating && (currentAcc?.providerId === "hark" || currentAcc?.providerId === "muse") ? `
+          ${!creating && supportsWebProtocolSwitch(currentAcc?.providerId) ? `
             <label class="modal-check-row">
               <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
               <span>${tHtml("轻量单聊（不打开网页，需要授权时可切回网页）")}</span>
@@ -9528,6 +9535,21 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <span class="modal-desc">${tHtml("配置含专用密钥，生成会消耗账号额度。")}</span>
         </div>
         ${localMcpSt.museError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.museError)}</div>` : ""}
+      </div>
+      <div class="mcp-section-box">
+        <div class="mcp-section-head">
+          <span class="mcp-section-title">Gemini MCP</span>
+          <span class="cu-perm-pill ${localMcpSt.geminiRunning ? "ok" : "warn"}">${tHtml(localMcpSt.geminiRunning ? "运行中" : localMcpSt.geminiError || (localMcpSt.geminiEnabled && localMcpSt.lastError) ? "异常" : "未启动")}</span>
+        </div>
+        <label class="modal-check-row">
+          <input id="mcp-gemini-enabled" type="checkbox" class="setting-checkbox" ${localMcpSt.geminiEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("允许本机客户端使用 Gemini 生成图片和视频")}</span>
+        </label>
+        <div class="mcp-btn-row">
+          <button id="mcp-gemini-copy" class="mini-btn" type="button" ${!localMcpSt.geminiRunning || !localMcpSt.geminiToken ? "disabled" : ""}>${tHtml("复制 Gemini 连接配置")}</button>
+          <span class="modal-desc">${tHtml("配置含专用密钥，生成会消耗账号额度。")}</span>
+        </div>
+        ${localMcpSt.geminiError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.geminiError)}</div>` : ""}
       </div>` : ""}
       <div class="mcp-section-box">
         <div class="mcp-section-head">
@@ -11342,7 +11364,7 @@ function renderAccountRowHtml(
           <div class="account-alias-row">
             <span class="account-alias" title="${escapeHtml(localizeAccountAlias(acc.alias))}">${escapeHtml(localizeAccountAlias(acc.alias))}</span>
             ${proxyBadgeHtml}
-            ${(acc.providerId === "hark" || acc.providerId === "muse") && acc.lightweightChat ? `<span class="proxy-badge lightweight-pill" title="${tHtml("已开启原生轻量单聊")}">${tHtml("轻量")}</span>` : ""}
+            ${supportsWebProtocolSwitch(acc.providerId) && acc.lightweightChat ? `<span class="proxy-badge lightweight-pill" title="${tHtml("已开启原生轻量单聊")}">${tHtml("轻量")}</span>` : ""}
             ${shortcutHint}
             ${timezoneBadgeHtml}
             ${alertBadgeHtml}
@@ -11361,7 +11383,7 @@ function renderAccountRowHtml(
       ${!isMobile ? `
             <button class="action-icon-btn ${switching ? "spinning" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-reload-uuid="${escapeHtml(acc.uuid)}" title="${tHtml("强制刷新页面")}" type="button" ${switching ? "disabled" : ""}>${ICON_REFRESH}</button>
           ` : ""}
-          ${(acc.providerId === "hark" || acc.providerId === "muse") && (acc.authState === "authenticated" || acc.lightweightChat) ? `
+          ${supportsWebProtocolSwitch(acc.providerId) && (acc.authState === "authenticated" || acc.lightweightChat) ? `
             <button class="action-icon-btn lightweight-toggle-btn ${acc.lightweightChat ? "active" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-toggle-lightweight-uuid="${escapeHtml(acc.uuid)}" data-lightweight-enabled="${acc.lightweightChat ? "1" : "0"}" title="${acc.lightweightChat ? t("当前为原生轻量单聊，点击切回网页端") : t("开启原生轻量单聊（省内存防遮挡）")}" aria-label="${tHtml("切换原生轻量单聊")}" type="button">${ICON_BOLT}</button>
           ` : ""}
           ${supportsCookieCopy ? `
@@ -11402,7 +11424,7 @@ function renderConflictsHtml(state: ManagerSnapshot): string {
 
 function renderMobileQuickMenu(state: ManagerSnapshot): string {
   if (!mobileQuickMenuOpen) return "";
-  const enabledProviders = state.providers.filter((p) => !isUnsupportedProvider(p));
+  const enabledProviders = quickAddProviders(state.providers);
   return `
     <div id="mobile-quick-backdrop" class="mobile-quick-backdrop"></div>
     <div class="mobile-quick-menu" role="menu">
@@ -12028,7 +12050,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-icon">${ICON_PLUS}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("自定义隔离网页站点")}</span>
-              <span class="me-cell-sub">${tHtml("添加 ChatGPT / Claude / Gemini 或任意 AI 网站")}</span>
+              <span class="me-cell-sub">${tHtml("添加 ChatGPT / Claude 或任意 AI 网站")}</span>
             </span>
             <span class="me-cell-val">${(state.customProviders ?? []).length}</span>
             <span class="me-cell-arrow">›</span>
@@ -12189,6 +12211,10 @@ function renderDesktopControlFloatingBar(): string {
   `;
 }
 
+function supportsWebProtocolSwitch(id?: ProviderId): boolean {
+  return id === "hark" || id === "muse" || (id === "gemini" && !isMobilePlatform(snapshot?.platform));
+}
+
 function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
   if (!acc) return false;
   if (acc.providerId === "cue" || acc.providerId === "dot") return true;
@@ -12196,7 +12222,7 @@ function usesNativeDirectStage(acc: AccountRecord | undefined): boolean {
     return Boolean(acc.lightweightChat) || isMobilePlatform(snapshot?.platform);
   }
   if (acc.authState !== "authenticated") return false;
-  return (acc.providerId === "hark" || acc.providerId === "muse") && Boolean(acc.lightweightChat);
+  return supportsWebProtocolSwitch(acc.providerId) && Boolean(acc.lightweightChat);
 }
 
 type DirectShellConfig = {
@@ -13574,7 +13600,7 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
   }
 
   if (
-    (provider.id === "hark" || provider.id === "muse") &&
+    supportsWebProtocolSwitch(provider.id) &&
     state.activeAccount?.providerId === provider.id
   ) {
     const activeAcc = state.accounts.find(
@@ -21642,7 +21668,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const baseText = (cueDirectInput?.value ?? cueDirectDrafts[activeDraftKey] ?? "").trim();
       const files = directAttachedFiles[activeDraftKey] ?? [];
       if (!baseText && files.length === 0) return;
-      const uploadAllAsBinary = activeDirectPid === "muse";
+      const uploadAllAsBinary = activeDirectPid === "muse" || activeDirectPid === "gemini";
       const textFiles = uploadAllAsBinary ? [] : files.filter((f) => !f.isBinary && f.textContent != null);
       const binFiles = uploadAllAsBinary
         ? files.filter((f) => f.dataBase64 != null || f.textContent != null || Boolean(f.localPath))
@@ -24037,7 +24063,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const val = Number((ev.currentTarget as HTMLInputElement).value);
     if (Number.isFinite(val)) modal.localMcpPortDraft = Math.round(val);
   }, options);
-  const saveLocalMcp = async (regenerateToken: boolean, museEnabled?: boolean) => {
+  const saveLocalMcp = async (regenerateToken: boolean, museEnabled?: boolean, geminiEnabled?: boolean) => {
     const cur = modal;
     if (cur.kind !== "brain" || cur.saving) return;
     cur.saving = true;
@@ -24049,9 +24075,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         port: Math.max(1024, Math.min(65535, cur.localMcpPortDraft || 19732)),
         regenerateToken,
         museEnabled,
+        geminiEnabled,
       });
       if (modal === cur) {
         cur.localMcpStatus = st;
+        if (geminiEnabled !== undefined) {
+          if (st.geminiError || (geminiEnabled && st.lastError)) cur.error = st.geminiError || st.lastError || undefined;
+          return;
+        }
         if (museEnabled !== undefined) {
           if (st.museError || (museEnabled && st.lastError)) cur.error = st.museError || st.lastError || undefined;
           return;
@@ -24076,6 +24107,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (!st?.museRunning || !st.museToken) return;
     const config = { mcpServers: { "diehao-muse": {
       type: "http", url: st.endpoint, headers: { Authorization: `Bearer ${st.museToken}` },
+    } } };
+    void copyTextWithFlash(JSON.stringify(config, null, 2), ev.currentTarget as HTMLButtonElement);
+  }, options);
+  document.querySelector<HTMLInputElement>("#mcp-gemini-enabled")?.addEventListener("change", (ev) => {
+    void saveLocalMcp(false, undefined, (ev.currentTarget as HTMLInputElement).checked);
+  }, options);
+  document.querySelector("#mcp-gemini-copy")?.addEventListener("click", (ev) => {
+    if (modal.kind !== "brain") return;
+    const st = modal.localMcpStatus;
+    if (!st?.geminiRunning || !st.geminiToken) return;
+    const config = { mcpServers: { "diehao-gemini": {
+      type: "http", url: st.endpoint, headers: { Authorization: `Bearer ${st.geminiToken}` },
     } } };
     void copyTextWithFlash(JSON.stringify(config, null, 2), ev.currentTarget as HTMLButtonElement);
   }, options);
@@ -24819,8 +24862,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         if (
           saved &&
           currentModal.kind === "rename" &&
-          (currentModal.account.providerId === "hark" ||
-            currentModal.account.providerId === "muse" ||
+          (supportsWebProtocolSwitch(currentModal.account.providerId) ||
             currentModal.account.providerId === "dot") &&
           Boolean(currentModal.lightweightChat) !== Boolean(currentModal.account.lightweightChat)
         ) {

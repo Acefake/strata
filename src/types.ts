@@ -249,6 +249,10 @@ export interface LocalMcpStatus {
   museRunning: boolean;
   museError?: string | null;
   museToken?: string | null;
+  geminiEnabled: boolean;
+  geminiRunning: boolean;
+  geminiError?: string | null;
+  geminiToken?: string | null;
   supported: boolean;
   enabled: boolean;
   running: boolean;

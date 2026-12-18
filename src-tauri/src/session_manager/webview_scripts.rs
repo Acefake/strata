@@ -2157,6 +2157,37 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       }
       return makeLoading();
     }
+    if (location.origin === 'https://gemini.google.com') {
+      // Both Agent and chat have a guest composer. Require an account signal.
+      const visible = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden' &&
+        !el.closest('model-response,user-query,message-content,[contenteditable=true],[aria-hidden=true]');
+      const controls = Array.from(document.querySelectorAll(
+        'a[href*="accounts.google.com/"], a.mavatar-footer-left, a[aria-label*="Google"], button[aria-label*="Google"], [role=button][aria-label*="Google"]'
+      )).filter(visible);
+      const accounts = controls.filter(el =>
+        /^https:\/\/accounts\.google\.com\/SignOutOptions(?:[/?#]|$)/i.test(el.href || '') ||
+        /^(?:Google (?:Account|账号|帐号|帳戶|帳號)|Googleアカウント)\s*[:：]/i.test((el.getAttribute('aria-label') || '').trim())
+      );
+      const signIn = controls.some(el => /^https:\/\/accounts\.google\.com\/(?:ServiceLogin|v3\/signin)(?:[/?#]|$)/i.test(el.href || '')) ||
+        (!accounts.length && Array.from(document.querySelectorAll('button, a, [role=button]')).some(el =>
+          visible(el) && !el.closest('[role=dialog], dialog') &&
+          /^(?:sign in|登录|登入)$/i.test((el.getAttribute('aria-label') || el.innerText || '').trim())));
+      if (signIn) return makeLoggedOut();
+      // The compact Agent layout unmounts the account link while its drawer is closed.
+      const profile = window.WIZ_global_data?.oPEP7c;
+      const profileEmail = typeof profile === 'string' && /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(profile)
+        ? profile.toLowerCase() : '';
+      if (!accounts.length && !(profileEmail && hasChatComposer)) return makeLoading();
+      const labels = accounts.flatMap(el => [
+        el.getAttribute('aria-label'), el.title, el.innerText,
+        ...(el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+          .map(id => document.getElementById(id)?.textContent)
+      ]);
+      const email = [...labels, profileEmail]
+        .map(label => label?.match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i)?.[0]?.toLowerCase())
+        .find(value => value && value.length <= 80) || '';
+      return JSON.stringify({auth: true, loggedOut: false, email, typed: '', pendingHotkey});
+    }
     if (!isPrimary) {
       return makeLoading();
     }

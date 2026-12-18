@@ -53,6 +53,9 @@ pub(crate) fn tool(source: &'static str, name: &str, status: &str) {
 
 fn known_tool(name: &str) -> &'static str {
   let known = [
+    "gemini_list_accounts",
+    "gemini_generate",
+    "gemini_get_result",
     "muse_list_accounts",
     "muse_generate",
     "muse_get_result",
@@ -108,9 +111,9 @@ pub(crate) async fn snapshot(mgr: &crate::session_manager::SessionManager, inclu
     .count();
   let local = mgr.get_local_mcp_status();
   Status {
-    running: local.running || local.muse_running,
+    running: local.running || local.muse_running || local.gemini_running,
     enabled: local.enabled,
-    failed: local.last_error.is_some() || local.muse_error.is_some(),
+    failed: local.last_error.is_some() || local.muse_error.is_some() || local.gemini_error.is_some(),
     port: local.port,
     external,
     memory,

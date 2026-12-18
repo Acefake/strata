@@ -7,7 +7,7 @@ import "./statusBar.css";
 
 const states = { on: "运行中", muse: "运行中", off: "未启动", error: "异常", unknown: "暂不可用" };
 const sources: Record<string, string> = {
-  local: "本地 MCP", external: "外部 MCP", muse: "Muse", direct: "单聊", group: "群聊",
+  local: "本地 MCP", external: "外部 MCP", muse: "Muse", gemini: "Gemini", direct: "单聊", group: "群聊",
 };
 const actions: Record<string, string> = {
   started: "已启动", stopped: "已停止", connected: "连接成功", connectFailed: "连接失败",

@@ -55,6 +55,10 @@ impl ProviderId {
     self.0 == "xiaodou"
   }
 
+  pub fn is_gemini(&self) -> bool {
+    self.0 == "gemini"
+  }
+
   pub fn is_dot(&self) -> bool {
     self.0 == "dot"
   }
@@ -73,7 +77,7 @@ impl ProviderId {
   }
 
   pub fn is_builtin(&self) -> bool {
-    matches!(self.as_str(), "muse" | "hark" | "cue" | "xiaodou" | "dot" | "instinct" | "grok")
+    matches!(self.as_str(), "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "instinct" | "grok")
   }
 
   pub fn is_custom(&self) -> bool {
@@ -330,6 +334,9 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "idmsa.apple.com".to_string(),
       ],
     },
+    builtin_web_provider(
+      "gemini", "Gemini", "https://gemini.google.com/agent", &["gemini.google.com", "accounts.google.com"],
+    ),
   ]
 }
 
@@ -474,7 +481,8 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   let Some(host) = url.host_str() else {
     return NavigationDecision::Deny;
   };
-  if host_matches(host, "accounts.google.com") {
+  // Gemini signs in to its own Google account inside the isolated profile.
+  if host_matches(host, "accounts.google.com") && !spec.info.id.is_gemini() {
     return NavigationDecision::ExternalGoogleOAuth;
   }
   if spec
@@ -499,4 +507,18 @@ pub fn is_verified_callback_origin(spec: &ProviderSpec, url: &Url) -> bool {
     .callback_origins
     .iter()
     .any(|allowed| allowed.eq_ignore_ascii_case(&origin))
+}
+
+#[test]
+fn gemini_builtin_needs_no_custom_site() {
+  let id = ProviderId::parse("gemini").expect("built-in Gemini ID");
+  assert!(id.is_builtin() && !id.is_custom());
+  let spec = resolve_provider(&id).unwrap();
+  assert!(spec.info.enabled && !spec.info.is_custom);
+  assert_eq!(builtin_provider_specs().iter().filter(|p| p.info.id == id).count(), 1);
+  assert_eq!(spec.info.entry_url, "https://gemini.google.com/agent");
+  let decision = |raw| classify_top_level_url(&spec, &Url::parse(raw).unwrap(), false);
+  assert_eq!(decision(&spec.info.entry_url), NavigationDecision::AllowHttps);
+  assert_eq!(decision("https://accounts.google.com/"), NavigationDecision::AllowHttps);
+  assert_eq!(decision("https://gemini.google.com.example.org"), NavigationDecision::Deny);
 }

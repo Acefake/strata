@@ -299,7 +299,7 @@ impl SessionManager {
       || acc.provider_id.is_dot()
       || (acc.provider_id.is_xiaodou() && (!cfg!(desktop) || acc.lightweight_chat))
       || (acc.auth_state == AuthState::Authenticated
-        && (acc.provider_id.is_hark() || acc.provider_id.is_muse())
+        && (acc.provider_id.is_hark() || acc.provider_id.is_muse() || (cfg!(desktop) && acc.provider_id.is_gemini()))
         && acc.lightweight_chat)
   }
 
@@ -533,6 +533,15 @@ impl SessionManager {
     key: AccountKey,
     emit_notice: bool,
   ) -> Result<ManagerSnapshot, String> {
+    #[cfg(desktop)]
+    if key.provider_id.is_gemini() {
+      if emit_notice {
+        super::muse_mcp::gemini::check_session(self, app, &key).await?;
+        let mut locked = self.inner.lock().await;
+        locked.notice = Some("Gemini 协议会话可用".into());
+      }
+      return Ok(self.get_snapshot().await);
+    }
     let (proxy_url, profile_dir, bound_thread_url) = {
       let locked = self.inner.lock().await;
       let acc = locked
@@ -894,8 +903,8 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let provider_id = ProviderId::parse(raw_provider).ok_or_else(|| "无效的服务标识".to_string())?;
     let uuid = normalize_uuid(raw_uuid).ok_or_else(|| "无效的账号 UUID".to_string())?;
-    if !provider_id.is_hark() && !provider_id.is_muse() && !provider_id.is_xiaodou() && !provider_id.is_dot() {
-      return Err("仅 Hark、Muse 与小豆账号支持切换模式".to_string());
+    if !(cfg!(desktop) && provider_id.is_gemini()) && !provider_id.is_hark() && !provider_id.is_muse() && !provider_id.is_xiaodou() && !provider_id.is_dot() {
+      return Err("该账号暂不支持切换模式".to_string());
     }
     if provider_id.is_dot() && !enabled {
       return Err("Dot 仅支持原生协议模式".to_string());
@@ -1308,6 +1317,7 @@ impl SessionManager {
     if !provider_id.is_cue()
       && !provider_id.is_hark()
       && !provider_id.is_muse()
+      && !(cfg!(desktop) && provider_id.is_gemini())
       && !provider_id.is_xiaodou()
       && !provider_id.is_dot()
       && !provider_id.is_external()
@@ -1539,7 +1549,7 @@ impl SessionManager {
       }
       let bound_thread = locked.store.cue_direct_chats[pos].thread_url.clone();
       let last_remote_event_id = locked.store.cue_direct_chats[pos].last_remote_event_id.clone();
-      let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_external() {
+      let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_gemini() || key.provider_id.is_external() {
         let base_p = if content.is_empty() && !atts.is_empty() {
           "请查看并处理我上传的附件。"
         } else {
@@ -2579,14 +2589,17 @@ impl SessionManager {
         let locked = mgr.inner.lock().await;
         locked.app_data_dir.join("profiles").join(&key.uuid)
       };
-      let cookie_header = mgr
-        .read_protocol_cookie_header_for_key(&app_handle, &key)
-        .await
-        .unwrap_or_default();
+      let cookie_header = if key.provider_id.is_gemini() {
+        String::new()
+      } else {
+        mgr.read_protocol_cookie_header_for_key(&app_handle, &key).await.unwrap_or_default()
+      };
       let has_dot_auth = key.provider_id.is_dot()
         && (crate::protocol_dot::has_oauth_credentials(&dot_profile_dir)
           || crate::protocol_dot::has_dot_auth_cookie(&cookie_header));
-      let missing_auth = if key.provider_id.is_dot() {
+      let missing_auth = if key.provider_id.is_gemini() {
+        false
+      } else if key.provider_id.is_dot() {
         !has_dot_auth
       } else {
         cookie_header.trim().is_empty()
@@ -2698,6 +2711,15 @@ impl SessionManager {
               None,
             )
             .await
+          } else if key.provider_id.is_gemini() {
+            #[cfg(desktop)]
+            {
+              super::muse_mcp::gemini::direct(
+                &mgr, &app_handle, &key, context_prompt.as_deref().unwrap_or(&content), &attachments,
+              ).await
+            }
+            #[cfg(not(desktop))]
+            crate::protocol_client::ProtocolOutcome::FallbackWebView("Gemini 协议仅支持桌面端".into())
           } else if key.provider_id.is_muse() {
             let prompt_to_send = context_prompt.as_deref().unwrap_or(&content);
             mgr
@@ -3174,6 +3196,7 @@ impl SessionManager {
     if !provider_id.is_cue()
       && !provider_id.is_hark()
       && !provider_id.is_muse()
+      && !(cfg!(desktop) && provider_id.is_gemini())
       && !provider_id.is_xiaodou()
       && !provider_id.is_dot()
       && !provider_id.is_external()
@@ -3318,7 +3341,7 @@ impl SessionManager {
       } else {
         None
       };
-      let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_external() {
+      let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_gemini() || key.provider_id.is_external() {
         let base_p = if prompt.is_empty() && !retry_atts.is_empty() {
           "请查看并处理我上传的附件。"
         } else {

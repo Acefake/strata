@@ -573,6 +573,22 @@ pub fn is_provider_first_party_media_url(
     .any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
+fn is_gemini_media_target(url: &url::Url) -> bool {
+  url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none()
+    && url.host_str().is_some_and(|host| {
+      matches!(host, "gemini.google.com" | "lh3.google.com" | "video.google.com" | "contribution.usercontent.google.com")
+        || host.ends_with(".googleusercontent.com") || host.ends_with(".googlevideo.com")
+    })
+}
+
+/// Retrieve Gemini output from the same isolated profile that requested it.
+#[cfg(desktop)]
+pub(crate) async fn fetch_gemini_media(
+  proxy: Option<&url::Url>, provider: &crate::providers::ProviderId, view: &tauri::Webview, raw: &str,
+) -> Option<reqwest::Response> {
+  fetch_media_response_inner(proxy, provider, "", raw, Some(view), Duration::from_secs(600), Some(Duration::from_secs(30))).await
+}
+
 pub async fn fetch_media_response(
   proxy_url: Option<&url::Url>,
   provider_id: &crate::providers::ProviderId,
@@ -584,6 +600,7 @@ pub async fn fetch_media_response(
     provider_id,
     cookie_header,
     media_url,
+    None,
     Duration::from_secs(30),
     None,
   )
@@ -601,6 +618,7 @@ pub async fn fetch_large_media_response(
     provider_id,
     cookie_header,
     media_url,
+    None,
     Duration::from_secs(600),
     Some(Duration::from_secs(30)),
   )
@@ -625,6 +643,7 @@ async fn fetch_media_response_inner(
   provider_id: &crate::providers::ProviderId,
   cookie_header: &str,
   media_url: &str,
+  gemini_view: Option<&tauri::Webview>,
   total_timeout: Duration,
   read_timeout: Option<Duration>,
 ) -> Option<reqwest::Response> {
@@ -648,6 +667,9 @@ async fn fetch_media_response_inner(
       .user_agent(CHROME_UA)
       .connect_timeout(Duration::from_secs(10))
       .timeout(deadline.checked_duration_since(tokio::time::Instant::now())?);
+    if gemini_view.is_some() {
+      builder = builder.http1_only();
+    }
     if let Some(rt) = read_timeout {
       builder = builder.read_timeout(rt);
     }
@@ -666,6 +688,21 @@ async fn fetch_media_response_inner(
     let client = builder.build().ok()?;
     send_cookie &= is_provider_first_party_media_url(provider_id, url.as_str());
     let mut request = client.get(url.clone());
+    if let Some(view) = gemini_view {
+      if !is_gemini_media_target(&url) {
+        return None;
+      }
+      request = request.header(reqwest::header::REFERER, "https://gemini.google.com/");
+      // Query the browser for this hop only. A redirect never inherits the preceding header.
+      let view = view.clone();
+      let target = url.clone();
+      let cookies = tauri::async_runtime::spawn_blocking(move || view.cookies_for_url(target))
+        .await.ok()?.ok()?;
+      let pairs = cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>();
+      if !pairs.is_empty() {
+        request = request.header(reqwest::header::COOKIE, pairs.join("; "));
+      }
+    }
     if send_cookie {
       request = request.header(reqwest::header::COOKIE, cookie_header);
     }
@@ -724,6 +761,18 @@ pub async fn fetch_media_as_data_url(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn gemini_download_validates_each_destination() {
+    let allowed = |s| is_gemini_media_target(&url::Url::parse(s).unwrap());
+    assert!(allowed("https://lh3.googleusercontent.com/a"));
+    assert!(allowed("https://v.googlevideo.com/b"));
+    assert!(!allowed("http://lh3.googleusercontent.com/a"));
+    assert!(!allowed("https://lh3.google.com.example.org/a"));
+    assert!(!allowed("https://user@lh3.google.com/a"));
+    assert!(!allowed("https://localhost:8181/"));
+    assert!(!allowed("https://lh3.google.com:8181/"));
+  }
 
   #[test]
   fn extract_markdown_media_deduplicates_and_classifies() {

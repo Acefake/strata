@@ -4268,6 +4268,11 @@ pub async fn test_account_proxy(target_url: &str, raw_proxy: &str) -> Result<Pro
     .pool_max_idle_per_host(1)
     .redirect(reqwest::redirect::Policy::none());
 
+  // Gemini can reset HTTP/2 probes with PROTOCOL_ERROR before returning headers.
+  if target_host == "gemini.google.com" {
+    builder = builder.http1_only();
+  }
+
   if let Some(ref proxy_url) = proxy_opt {
     let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy_url)?;
     let proxy = reqwest::Proxy::all(effective.as_str())
