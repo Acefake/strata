@@ -6924,8 +6924,12 @@ async function checkUpdateIfStale(): Promise<void> {
   }
 }
 
+function supportsUpdateCache(): boolean {
+  return snapshot?.platform === "windows" || snapshot?.platform === "macos";
+}
+
 function shouldDownloadUpdate(res: UpdateCheckResult | null): boolean {
-  return import.meta.env.PROD && snapshot?.platform === "windows" &&
+  return import.meta.env.PROD && supportsUpdateCache() &&
     readUpdateSetting(downloadKey) !== "false" && Boolean(res?.hasUpdate && res.downloadUrl && res.sha256) &&
     updateState.outcomeStatus !== "cached";
 }
@@ -6968,14 +6972,14 @@ async function runCheckForUpdates(silent: boolean): Promise<void> {
       rerenderPreservingScroll();
     }
   }
-  if (prefetch) await prefetchWindowsUpdate();
+  if (prefetch) await prefetchDesktopUpdate();
 }
 
 function updateRequest(res: UpdateCheckResult) {
   return { version: res.latestVersion, downloadUrl: res.downloadUrl, sha256: res.sha256, filename: res.filename };
 }
 
-async function prefetchWindowsUpdate(): Promise<void> {
+async function prefetchDesktopUpdate(): Promise<void> {
   const res = updateState.result;
   if (!res?.downloadUrl || updateState.checking || updateState.prefetching || updateState.installing) return;
   updateState.prefetching = true;
@@ -7011,7 +7015,7 @@ async function maybeAutoCheckForUpdates(): Promise<void> {
 
 async function runDownloadAndInstall(): Promise<void> {
   const res = updateState.result;
-  if (snapshot?.platform === "windows" && updateState.outcomeStatus !== "cached") return;
+  if (supportsUpdateCache() && updateState.outcomeStatus !== "cached") return;
   if (!res?.downloadUrl || updateState.checking || updateState.prefetching || updateState.installing) return;
   updateState.installing = true;
   updateState.error = null;
@@ -7347,7 +7351,7 @@ function renderUpdateModal(inSettings = false): string {
     updateState.checking ||
     updateState.installing ||
     updateState.outcomeStatus === "restarting";
-  const needsDownload = snapshot?.platform === "windows" && updateState.outcomeStatus !== "cached";
+  const needsDownload = supportsUpdateCache() && updateState.outcomeStatus !== "cached";
   const action = needsDownload ? "update-download-btn" : "update-install-btn";
   function actionLabel() {
     if (updateState.prefetching) return t("后台下载中...");
@@ -7398,7 +7402,7 @@ function renderUpdateModal(inSettings = false): string {
         </div>
       </div>
       <div class="about-card about-options">
-        ${preference(downloadKey, "发现新版本时尝试自动下载更新", snapshot?.platform === "windows")}
+        ${preference(downloadKey, "发现新版本时尝试自动下载更新", supportsUpdateCache())}
         ${preference(changelogKey, "更新版本后的首次启动时显示更新日志")}
       </div>
       <h3 class="settings-group-title">${tHtml("关于叠境")}</h3>
@@ -21892,7 +21896,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         updateState.error = t("无法保存更新偏好");
         rerenderPreservingScroll();
       } else if (input.dataset.updatePref === downloadKey && input.checked && shouldDownloadUpdate(updateState.result)) {
-        void prefetchWindowsUpdate();
+        void prefetchDesktopUpdate();
       }
     }, options);
   });
@@ -21901,7 +21905,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     await runCheckForUpdates(false);
   }, options);
 
-  document.querySelector("#update-download-btn")?.addEventListener("click", prefetchWindowsUpdate, options);
+  document.querySelector("#update-download-btn")?.addEventListener("click", prefetchDesktopUpdate, options);
   document.querySelector("#update-install-btn")?.addEventListener("click", async () => {
     await runDownloadAndInstall();
   }, options);

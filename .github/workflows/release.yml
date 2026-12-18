@@ -184,6 +184,7 @@ jobs:
           test "$(head -c 2 "$exe")" = MZ
           test "$(head -c 4 "$pkg")" = xar!
           sha256sum "$exe" "$pkg"
-          gh release create "$tag" "$exe" "$pkg" --verify-tag --latest \
+          python3 scripts/release-manifest.py "$version" .
+          gh release create "$tag" "$exe" "$pkg" latest.json --verify-tag --latest \
             --title "叠境 Strata $tag" \
             --notes "Windows x64 安装程序（EXE）与 macOS 安装程序（PKG，仅适用于 Apple 芯片）。两个安装程序均未使用开发者证书签名，macOS 安装程序未经公证。"

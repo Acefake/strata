@@ -227,6 +227,11 @@ fn default_filename_for_platform(version: &str, url: &str) -> String {
 
 fn select_github_asset<'a>(assets: &'a [GithubAsset], platform: &str) -> Option<&'a GithubAsset> {
   match platform {
+    "macos-arm64" => assets
+      .iter()
+      .find(|a| a.name.to_ascii_lowercase().ends_with("-macos-arm64.pkg")
+        && extract_sha256_digest(a.digest.as_deref()).is_some())
+      .or_else(|| select_github_asset(assets, "macos")),
     "macos" => assets
       .iter()
       .find(|a| a.name.to_ascii_lowercase().ends_with(".app.tar.gz"))
@@ -327,7 +332,6 @@ async fn fetch_text_with_status(
 }
 
 fn manifest_to_update_result(
-  _app: &AppHandle,
   current_version: &str,
   platform_key: &str,
   manifest: LatestManifest,
@@ -336,7 +340,14 @@ fn manifest_to_update_result(
   if latest_version.is_empty() {
     return None;
   }
-  let asset = manifest.platforms.get(platform_key);
+  let asset = if platform_key == "macos-arm64" {
+    manifest.platforms.get(platform_key).filter(|a| {
+      a.filename.as_deref().is_some_and(|name| name.to_ascii_lowercase().ends_with("-macos-arm64.pkg"))
+        && extract_sha256_digest(a.sha256.as_deref()).is_some()
+    }).or_else(|| manifest.platforms.get("macos"))
+  } else {
+    manifest.platforms.get(platform_key)
+  };
   let has_update = is_newer_version(current_version, &latest_version);
   Some(UpdateCheckResult {
     current_version: current_version.to_string(),
@@ -356,14 +367,18 @@ fn manifest_to_update_result(
 
 pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, String> {
   let current_version = app.package_info().version.to_string();
-  let platform_key = crate::platform::current_platform_name();
+  let platform_key = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "macos-arm64"
+  } else {
+    crate::platform::current_platform_name()
+  };
   let user_agent = format!("multi-agent-account-manager/{current_version}");
 
   if let Ok((200..=299, body)) =
     fetch_text_with_status(app, LATEST_MANIFEST_URL, &user_agent, Some("application/json")).await
   {
     if let Ok(manifest) = serde_json::from_str::<LatestManifest>(&body) {
-      if let Some(res) = manifest_to_update_result(app, &current_version, platform_key, manifest) {
+      if let Some(res) = manifest_to_update_result(&current_version, platform_key, manifest) {
         return Ok(res);
       }
     }
@@ -635,9 +650,13 @@ async fn install_macos_update(
     .unwrap_or("")
     .to_ascii_lowercase();
 
-  if lower_name.ends_with(".dmg") {
-    open::that_detached(dest_path).map_err(|e| format!("打开 DMG 安装包失败: {e}"))?;
-    let msg = "已打开 DMG 镜像，请将应用拖入 Applications 完成覆盖安装";
+  if lower_name.ends_with(".dmg") || lower_name.ends_with(".pkg") {
+    open::that_detached(dest_path).map_err(|e| format!("打开安装包失败: {e}"))?;
+    let msg = if lower_name.ends_with(".pkg") {
+      "已打开安装器，请按提示完成更新并重新启动叠境"
+    } else {
+      "已打开 DMG 镜像，请将应用拖入 Applications 完成覆盖安装"
+    };
     emit_progress(app, "ready", downloaded, Some(downloaded), Some(100), msg);
     return Ok(InstallUpdateOutcome {
       status: "installer_launched".to_string(),
@@ -857,6 +876,50 @@ mod release_tests {
   use super::*;
 
   #[test]
+  fn apple_silicon_release_selects_pkg() {
+    let mut assets = [GithubAsset {
+      name: "Strata-1.0.1-macOS-arm64.pkg".into(),
+      browser_download_url: "https://github.com/Acefake/strata/releases/download/v1.0.1/Strata-1.0.1-macOS-arm64.pkg".into(),
+      size: 31371255,
+      digest: None,
+    }];
+    assert!(select_github_asset(&assets, "macos-arm64").is_none());
+    assets[0].digest = Some(format!("sha256:{}", "a".repeat(64)));
+    assert!(select_github_asset(&assets, "macos-arm64").is_some());
+    assert!(select_github_asset(&assets, "macos").is_none());
+  }
+
+  #[test]
+  fn manifest_keeps_legacy_mac_on_manual_download() {
+    let manifest = |digest: &str| serde_json::from_value(serde_json::json!({
+      "version":"1.0.1", "platforms":{"macos-arm64":{
+        "url":"https://github.com/Acefake/strata/releases/download/v1.0.1/Strata-1.0.1-macOS-arm64.pkg",
+        "filename":"Strata-1.0.1-macOS-arm64.pkg", "sha256":digest
+      }}
+    })).unwrap();
+    let valid = "a".repeat(64);
+    let legacy = manifest_to_update_result("1.0.0", "macos", manifest(&valid)).unwrap();
+    assert!(legacy.has_update && legacy.download_url.is_none());
+    let invalid = manifest_to_update_result("1.0.0", "macos-arm64", manifest("bad")).unwrap();
+    assert!(invalid.has_update && invalid.download_url.is_none());
+    let arm = manifest_to_update_result("1.0.0", "macos-arm64", manifest(&valid)).unwrap();
+    let mut req = InstallUpdateRequest {
+      version: arm.latest_version.clone(), download_url: arm.download_url.clone().unwrap(),
+      filename: arm.filename.clone(), sha256: arm.sha256.clone(),
+    };
+    assert_eq!(mac_asset(&req, &arm, true).unwrap(), ("Strata-1.0.1-macOS-arm64.pkg".into(), valid));
+    assert!(mac_asset(&req, &arm, false).is_err());
+    req.sha256 = Some("b".repeat(64));
+    assert!(mac_asset(&req, &arm, true).is_err());
+    req.sha256 = arm.sha256.clone();
+    req.filename = Some("other.pkg".into());
+    assert!(mac_asset(&req, &arm, true).is_err());
+    req.filename = arm.filename.clone();
+    req.version = "1.0.2".into();
+    assert!(mac_asset(&req, &arm, true).is_err());
+  }
+
+  #[test]
   fn community_defaults_follow_project_config() {
     let config: serde_json::Value = serde_json::from_str(include_str!("../../community.json")).unwrap();
     let info = fallback_community_qr();
@@ -914,24 +977,64 @@ async fn cache_windows_update(app: &AppHandle, req: &InstallUpdateRequest) -> Re
   download_to_updates_cache(app, url.as_str(), Some(&digest), "account-manager-windows-x64-setup.exe", &agent).await
 }
 
-#[cfg(windows)]
+#[cfg(any(target_os = "macos", test))]
+fn mac_asset(req: &InstallUpdateRequest, latest: &UpdateCheckResult, arm64: bool) -> Result<(String, String), String> {
+  let url = validate_download_url(&req.download_url)?;
+  let filename = default_filename_for_platform(&req.version, url.as_str());
+  let lower = filename.to_ascii_lowercase();
+  let supported = lower.ends_with(".app.tar.gz") || lower.ends_with(".dmg")
+    || (arm64 && lower.ends_with("-macos-arm64.pkg"));
+  if !supported || !latest.has_update || latest.latest_version != req.version
+    || latest.download_url.as_deref() != Some(req.download_url.as_str())
+    || latest.filename != req.filename
+    || latest.filename.as_ref().is_some_and(|name| name != &filename)
+  {
+    return Err("安装包已变更，请重新检查更新".into());
+  }
+  let digest = extract_sha256_digest(latest.sha256.as_deref()).ok_or("更新包缺少 SHA-256 校验值")?;
+  if extract_sha256_digest(req.sha256.as_deref()).as_ref() != Some(&digest) {
+    return Err("更新包校验值已变化，请重新检查更新".into());
+  }
+  Ok((filename, digest))
+}
+
+#[cfg(target_os = "macos")]
+async fn cache_macos_update(app: &AppHandle, req: &InstallUpdateRequest) -> Result<(std::path::PathBuf, u64), String> {
+  let latest = check_for_updates(app).await?;
+  let (filename, digest) = mac_asset(req, &latest, cfg!(target_arch = "aarch64"))?;
+  let agent = format!("Strata/{}", latest.current_version);
+  download_to_updates_cache(app, &req.download_url, Some(&digest), &filename, &agent).await
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 pub async fn prefetch_update(app: &AppHandle, req: InstallUpdateRequest) -> Result<(), String> {
   let _guard = UpdateLockGuard::try_acquire()?;
+  #[cfg(windows)]
   cache_windows_update(app, &req).await?;
+  #[cfg(target_os = "macos")]
+  cache_macos_update(app, &req).await?;
   Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub async fn download_and_install_update(app: &AppHandle, req: InstallUpdateRequest) -> Result<InstallUpdateOutcome, String> {
   let _guard = UpdateLockGuard::try_acquire()?;
-  let (path, downloaded) = match cache_windows_update(app, &req).await {
+  #[cfg(windows)]
+  let cached = cache_windows_update(app, &req).await;
+  #[cfg(target_os = "macos")]
+  let cached = cache_macos_update(app, &req).await;
+  let (path, downloaded) = match cached {
     Ok(pair) => pair,
     Err(err) => {
       emit_progress(app, "error", 0, None, None, &err);
       return Err(err);
     }
   };
-  match install_windows_update(app, &path, downloaded).await {
+  #[cfg(windows)]
+  let result = install_windows_update(app, &path, downloaded).await;
+  #[cfg(target_os = "macos")]
+  let result = install_macos_update(app, &path, downloaded).await;
+  match result {
     Ok(outcome) => Ok(outcome),
     Err(err) => {
       emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
@@ -940,7 +1043,7 @@ pub async fn download_and_install_update(app: &AppHandle, req: InstallUpdateRequ
   }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub async fn download_and_install_update(
   app: &AppHandle,
   req: InstallUpdateRequest,
@@ -997,18 +1100,6 @@ pub async fn download_and_install_update(
       }
     };
 
-    #[cfg(target_os = "macos")]
-    {
-      match install_macos_update(app, &dest_path, downloaded).await {
-        Ok(outcome) => Ok(outcome),
-        Err(err) => {
-          emit_progress(app, "error", downloaded, Some(downloaded), None, &err);
-          Err(err)
-        }
-      }
-    }
-
-    #[cfg(all(not(target_os = "macos"), not(windows)))]
     {
       open::that_detached(&dest_path).map_err(|e| format!("打开更新文件失败: {e}"))?;
       let msg = "已下载更新包并打开文件";

@@ -2925,12 +2925,12 @@ async fn check_for_updates(app: AppHandle) -> Result<UpdateCheckResult, String> 
 
 #[tauri::command]
 async fn prefetch_update(app: AppHandle, request: InstallUpdateRequest) -> Result<(), String> {
-  #[cfg(windows)]
+  #[cfg(any(windows, target_os = "macos"))]
   return updater::prefetch_update(&app, request).await;
-  #[cfg(not(windows))]
+  #[cfg(not(any(windows, target_os = "macos")))]
   {
     let _ = (app, request);
-    Err("仅 Windows 支持后台下载更新".into())
+    Err("当前平台不支持后台下载更新".into())
   }
 }
 
