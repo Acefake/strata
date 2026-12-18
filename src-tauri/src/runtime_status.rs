@@ -108,9 +108,9 @@ pub(crate) async fn snapshot(mgr: &crate::session_manager::SessionManager, inclu
     .count();
   let local = mgr.get_local_mcp_status();
   Status {
-    running: local.running,
+    running: local.running || local.muse_running,
     enabled: local.enabled,
-    failed: local.last_error.is_some(),
+    failed: local.last_error.is_some() || local.muse_error.is_some(),
     port: local.port,
     external,
     memory,

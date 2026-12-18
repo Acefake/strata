@@ -897,6 +897,11 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  pub async fn set_muse_mcp(self: &Arc<Self>, app: &AppHandle, enabled: bool) -> crate::storage::LocalMcpStatus {
+    self.local_mcp.set_muse(Arc::clone(self), app, enabled).await
+  }
+
+  #[cfg(desktop)]
   pub async fn update_local_mcp_server(
     self: &Arc<Self>,
     app: &AppHandle,

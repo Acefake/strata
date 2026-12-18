@@ -2,9 +2,13 @@
 import { readFile } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 
-if (!process.env.APPDATA) throw new Error('Missing APPDATA for Muse MCP configuration')
-const configPath = join(process.env.APPDATA, 'com.ldjx.accountmanager', 'muse-mcp.json')
+const dataDir = process.platform === 'darwin'
+  ? join(homedir(), 'Library', 'Application Support')
+  : process.env.APPDATA
+if (!dataDir) throw new Error('Missing Muse MCP application data directory')
+const configPath = join(dataDir, 'com.ldjx.accountmanager', 'muse-mcp.json')
 const port = Number(process.argv[2] ?? 19732)
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Invalid MCP port')
 

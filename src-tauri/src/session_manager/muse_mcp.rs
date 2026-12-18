@@ -23,7 +23,7 @@ const MIB: usize = 1024 * 1024;
 const MAX_INPUT: usize = 32 * MIB;
 const CACHE_LIMIT: usize = 2048 * MIB;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
   enabled: bool,
@@ -196,9 +196,87 @@ fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
   None
 }
 
+fn write_config(path: &Path, cfg: &Config, new: bool) -> Result<()> {
+  let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
+  let mut options = fs::OpenOptions::new();
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+  }
+  let mut file = options.create_new(true).write(true).open(&tmp).map_err(|_| "无法创建 Muse 配置")?;
+  let result = (|| -> std::io::Result<()> {
+    serde_json::to_writer_pretty(&mut file, cfg)?;
+    file.sync_all()?;
+    drop(file);
+    if new {
+      fs::hard_link(&tmp, path)
+    } else {
+      fs::rename(&tmp, path)
+    }
+  })();
+  let _ = fs::remove_file(tmp);
+  result.map_err(|_| "无法保存 Muse 配置")
+}
+
+fn desktop_config(path: &Path, home: &Path, desktop_token: &str, toggle: Option<bool>)
+  -> Result<Option<(Config, PathBuf, PathBuf)>>
+{
+  let new = !path.try_exists().map_err(|_| "无法访问 Muse 配置")?;
+  let mut cfg = if new {
+    if !cfg!(any(windows, target_os = "macos", test)) && toggle.is_none() {
+      return Ok(None);
+    }
+    Config {
+      enabled: true,
+      token: crate::browser_bridge::generate_bridge_token(),
+      input_root: None,
+      output_root: None,
+      reserve_percent: default_reserve(),
+    }
+  } else {
+    reject_link(path)?;
+    let raw = fs::read(path).map_err(|_| "无法读取 Muse 配置")?;
+    serde_json::from_slice(raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw))
+      .map_err(|_| "请检查 muse-mcp.json 的格式")?
+  };
+  let changed = toggle.is_some_and(|v| v != cfg.enabled);
+  cfg.enabled = toggle.unwrap_or(cfg.enabled);
+  if cfg.enabled && (cfg.input_root.is_none() || cfg.output_root.is_none()) {
+    check_root(home)?;
+    let movies = home.join("Movies");
+    let base = movies.join("视频工坊");
+    for dir in [movies, base.clone(), base.join("参考图"), base.join("输出")] {
+      if let Err(e) = fs::create_dir(&dir) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+          return Err("无法创建 Muse 视频工坊目录");
+        }
+      }
+      reject_link(&dir)?;
+      if !dir.is_dir() {
+        return Err("视频工坊路径不是目录");
+      }
+    }
+  }
+  let resolved = if cfg.enabled {
+    Some(validate_config(&cfg, home, desktop_token).ok_or("请检查 Muse 专用密钥及输入、输出目录")?)
+  } else {
+    None
+  };
+  if new || changed {
+    write_config(path, &cfg, new)?;
+  }
+  Ok(resolved)
+}
+
+#[cfg(test)]
 fn resolve_config(raw: &[u8], home: &Path, desktop_token: &str) -> Option<(Config, PathBuf, PathBuf)> {
   let clean = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
   let config: Config = serde_json::from_slice(clean).ok()?;
+  validate_config(&config, home, desktop_token)
+}
+
+fn validate_config(config: &Config, home: &Path, desktop_token: &str) -> Option<(Config, PathBuf, PathBuf)> {
   if !config.enabled
     || config.reserve_percent > 100
     || config.token.len() < 32
@@ -225,7 +303,7 @@ fn resolve_config(raw: &[u8], home: &Path, desktop_token: &str) -> Option<(Confi
   {
     return None;
   }
-  Some((config, input_root, output_root))
+  Some((config.clone(), input_root, output_root))
 }
 
 fn scoped_path(home: &Path, root: &Path, raw: &str, dir: bool) -> Result<PathBuf> {
@@ -607,12 +685,24 @@ async fn collect_media(
 }
 
 impl Service {
-  pub(crate) async fn load(mgr: &SessionManager, app: &AppHandle, desktop_token: &str) -> Option<Arc<Self>> {
-    let home = app.path().home_dir().ok()?;
+  pub(crate) async fn load(mgr: &SessionManager, app: &AppHandle, desktop_token: String, toggle: Option<bool>) -> Result<Option<Arc<Self>>> {
+    let home = app.path().home_dir().map_err(|_| "无法定位用户目录")?;
     let path = mgr.app_data_dir().await.join("muse-mcp.json");
-    let raw = fs::read(path).ok()?;
-    let (config, input_root, output_root) = resolve_config(&raw, &home, desktop_token)?;
-    Some(Self::new(config, home, input_root, output_root, Some(app.clone())))
+    let app = app.clone();
+    tokio::task::spawn_blocking(move || {
+      Ok(desktop_config(&path, &home, &desktop_token, toggle)?.map(|(cfg, input, output)| {
+        Self::new(cfg, home, input, output, Some(app))
+      }))
+    }).await.map_err(|_| "无法初始化 Muse MCP")?
+  }
+
+  pub(crate) fn same_config(&self, other: &Self) -> bool {
+    self.authorized(other.token()) && self.input_root == other.input_root
+      && self.output_root == other.output_root && self.config.reserve_percent == other.config.reserve_percent
+  }
+
+  pub(crate) fn token(&self) -> &str {
+    &self.config.token
   }
 
   fn new(config: Config, home: PathBuf, input_root: PathBuf, output_root: PathBuf, app: Option<AppHandle>) -> Arc<Self> {
@@ -1191,6 +1281,42 @@ mod tests {
     fs::remove_file(alias).unwrap();
     fs::remove_dir_all(home).unwrap();
     assert!(!loaded && !allowed, "loaded={loaded}, allowed={allowed}");
+  }
+
+  #[test]
+  fn desktop_bootstrap_keeps_existing_paths_and_zero_reserve() {
+    let home = test_directory();
+    fs::create_dir(&home).unwrap();
+    let path = home.join("muse-mcp.json");
+    let token = "z".repeat(64);
+    let custom = json!({"enabled": true, "token": token, "inputRoot": "~", "outputRoot":"~", "reservePercent":0}).to_string();
+    fs::write(&path, &custom).unwrap();
+    let (cfg, input, output) = desktop_config(&path, &home, "desktop", None).unwrap().unwrap();
+    assert_eq!((cfg.reserve_percent, input, output), (0,home.clone(),home.clone()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    assert!(!home.join("Movies").exists());
+    assert!(desktop_config(&path, &home, &token, None).is_err());
+    fs::remove_dir_all(home).unwrap();
+  }
+
+  #[test]
+  fn desktop_bootstrap_preserves_token_and_opt_out() {
+    let home = test_directory();
+    fs::create_dir(&home).unwrap();
+    let path = home.join("muse-mcp.json");
+    let load = |toggle| desktop_config(&path, &home, "desktop", toggle);
+    let (first, input, output) = load(None).unwrap().unwrap();
+    assert!(input.is_dir() && output.is_dir());
+    assert!(first.token.len() >= 32);
+    assert_eq!(first.reserve_percent, 1);
+    assert_eq!(load(None).unwrap().unwrap().0.token, first.token);
+    assert!(load(Some(false)).unwrap().is_none());
+    assert!(load(None).unwrap().is_none());
+    assert_eq!(load(Some(true)).unwrap().unwrap().0.token, first.token);
+    fs::write(&path, b"invalid").unwrap();
+    assert!(load(None).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"invalid");
+    fs::remove_dir_all(home).unwrap();
   }
 
   #[test]

@@ -1647,6 +1647,10 @@ async fn get_local_mcp_status(
   {
     let _ = mgr;
     Ok(LocalMcpStatus {
+      muse_enabled: false,
+      muse_running: false,
+      muse_error: None,
+      muse_token: None,
       supported: false,
       enabled: false,
       running: false,
@@ -1666,12 +1670,16 @@ async fn update_local_mcp_server(
   enabled: bool,
   port: u16,
   regenerate_token: Option<bool>,
+  muse_enabled: Option<bool>,
 ) -> Result<LocalMcpStatus, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以配置本地 MCP Server".to_string());
   }
   #[cfg(desktop)]
   {
+    if let Some(active) = muse_enabled {
+      return Ok(mgr.set_muse_mcp(&app, active).await);
+    }
     let (_snap, status) = mgr
       .update_local_mcp_server(&app, enabled, port, regenerate_token.unwrap_or(false))
       .await?;
@@ -1679,7 +1687,7 @@ async fn update_local_mcp_server(
   }
   #[cfg(not(desktop))]
   {
-    let _ = (app, mgr, enabled, port, regenerate_token);
+    let _ = (app, mgr, enabled, port, regenerate_token, muse_enabled);
     Err("本地 MCP Server 仅支持桌面端".to_string())
   }
 }

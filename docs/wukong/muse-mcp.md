@@ -1,6 +1,8 @@
 # 叠境 Strata Muse MCP 使用说明
 
-桌面版启动时读取应用数据目录下的 `muse-mcp.json`。Windows 目录为 `%APPDATA%\com.ldjx.accountmanager`。缺少配置时不开放 Muse 工具。以下配置中的 token 必须换成独立的随机密钥，建议用 32 字节安全随机数转十六进制。先建好两个目录，并保证它们不经过目录联接或符号链接。
+Windows 和 macOS 首次启动默认启用 Muse MCP，自动生成独立随机密钥并创建 `~/Movies/视频工坊/参考图` 和 `~/Movies/视频工坊/输出`。点击状态栏 MCP 旁的齿轮可关闭服务或复制 Muse 连接配置。关闭后重启仍保持关闭。生成会消耗账号额度，请只把配置交给可信客户端。
+
+配置文件位于 Windows 的 `%APPDATA%\com.ldjx.accountmanager\muse-mcp.json` 或 macOS 的 `~/Library/Application Support/com.ldjx.accountmanager/muse-mcp.json`。已有密钥和自定义目录会保留。手动指定的目录应事先创建，路径不能经过符号链接或目录联接。下方示例中的 token 需替换为独立密钥。
 
 ```json
 {
@@ -12,9 +14,9 @@
 }
 ```
 
-配置变更和撤销令牌均需重启。仅本机 POST `http://127.0.0.1:19732/mcp`，使用 `Authorization: Bearer <专用令牌>`。共享桌面 MCP 的端口，两个令牌分开，桌面 MCP 和电脑操控可以关闭。更改本机 MCP 端口后也要更改客户端端口。
+设置中的开关立即生效。手动修改配置文件后请重启。仅本机 POST `http://127.0.0.1:19732/mcp`，使用 `Authorization: Bearer <专用令牌>`。共享桌面 MCP 的端口，两个令牌分开，桌面 MCP 和电脑操控可以关闭。更改本机 MCP 端口后也要更改客户端端口。
 
-Windows Orca 使用命令型服务 `diehao-muse`，命令为 Node.js 22 或更高版本的绝对路径，参数依次为复制到应用数据目录的 `scripts/muse-mcp-stdio.mjs` 的绝对路径和端口。该适配器逐次读取密钥，不把密钥放进命令行。若工坊是独立客户端，可直接配置上述 HTTP 地址和专用令牌。禁止将带密钥的配置提交到 Git。
+Windows 和 macOS 上的 Orca 使用命令型服务 `diehao-muse`，命令为 Node.js 22 或更高版本的绝对路径，参数依次为复制到应用数据目录的 `scripts/muse-mcp-stdio.mjs` 的绝对路径和端口。该适配器逐次读取密钥，不把密钥放进命令行。若工坊是独立客户端，可直接配置上述 HTTP 地址和专用令牌。禁止将带密钥的配置提交到 Git。
 
 ## 工坊调用顺序
 

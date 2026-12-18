@@ -663,6 +663,10 @@ impl Default for LocalMcpServerConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalMcpStatus {
+  pub muse_enabled: bool,
+  pub muse_running: bool,
+  pub muse_error: Option<String>,
+  pub muse_token: Option<String>,
   pub supported: bool,
   pub enabled: bool,
   pub running: bool,

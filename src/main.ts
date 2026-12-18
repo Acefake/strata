@@ -9509,14 +9509,30 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             .join("");
 
     const mcpTabHtml = `
+      ${localMcpSt?.supported ? `
       <div class="mcp-section-box">
         <div class="mcp-section-head">
-          <span class="mcp-section-title">${tHtml("本地 MCP Server（开放叠境能力给 Claude Code / Codex）")}</span>
+          <span class="mcp-section-title">Muse MCP</span>
+          <span class="cu-perm-pill ${localMcpSt.museRunning ? "ok" : "warn"}">${tHtml(localMcpSt.museRunning ? "运行中" : localMcpSt.museError || (localMcpSt.museEnabled && localMcpSt.lastError) ? "异常" : "未启动")}</span>
+        </div>
+        <label class="modal-check-row">
+          <input id="mcp-muse-enabled" type="checkbox" class="setting-checkbox" ${localMcpSt.museEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+          <span>${tHtml("允许本机客户端使用 Muse 生成图片和视频")}</span>
+        </label>
+        <div class="mcp-btn-row">
+          <button id="mcp-muse-copy" class="mini-btn" type="button" ${!localMcpSt.museRunning || !localMcpSt.museToken ? "disabled" : ""}>${tHtml("复制 Muse 连接配置")}</button>
+          <span class="modal-desc">${tHtml("配置含专用密钥，生成会消耗账号额度。")}</span>
+        </div>
+        ${localMcpSt.museError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.museError)}</div>` : ""}
+      </div>` : ""}
+      <div class="mcp-section-box">
+        <div class="mcp-section-head">
+          <span class="mcp-section-title">${tHtml("桌面 MCP")}</span>
           <span class="cu-perm-pill ${localMcpSt?.running ? "ok" : "warn"}">${localMcpSt?.running ? tHtml("运行中") : tHtml("未启动")}</span>
         </div>
         <label class="modal-check-row">
           <input id="mcp-local-enabled" class="setting-checkbox" type="checkbox" ${bModal.localMcpEnabledDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
-          <span>${tHtml("开启本地 HTTP MCP 服务（仅监听 127.0.0.1，需开启桌面控制后调用）")}</span>
+          <span>${tHtml("启用桌面工具（需开启桌面控制，与 Muse 共用端口）")}</span>
         </label>
         <div class="cu-grid-row">
           <div class="cu-field cu-field-sm">
@@ -24017,7 +24033,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const val = Number((ev.currentTarget as HTMLInputElement).value);
     if (Number.isFinite(val)) modal.localMcpPortDraft = Math.round(val);
   }, options);
-  const saveLocalMcp = async (regenerateToken: boolean) => {
+  const saveLocalMcp = async (regenerateToken: boolean, museEnabled?: boolean) => {
     const cur = modal;
     if (cur.kind !== "brain" || cur.saving) return;
     cur.saving = true;
@@ -24028,9 +24044,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         enabled: cur.localMcpEnabledDraft,
         port: Math.max(1024, Math.min(65535, cur.localMcpPortDraft || 19732)),
         regenerateToken,
+        museEnabled,
       });
       if (modal === cur) {
         cur.localMcpStatus = st;
+        if (museEnabled !== undefined) {
+          if (st.museError || (museEnabled && st.lastError)) cur.error = st.museError || st.lastError || undefined;
+          return;
+        }
         cur.localMcpEnabledDraft = st.enabled;
         cur.localMcpPortDraft = st.port;
         showInlineNotice(regenerateToken ? t("本地 MCP 密钥已重置") : t("本地 MCP 服务配置已保存"));
@@ -24042,6 +24063,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal === cur) rerenderPreservingScroll();
     }
   };
+  document.querySelector<HTMLInputElement>("#mcp-muse-enabled")?.addEventListener("change", (ev) => {
+    void saveLocalMcp(false, (ev.currentTarget as HTMLInputElement).checked);
+  }, options);
+  document.querySelector("#mcp-muse-copy")?.addEventListener("click", (ev) => {
+    if (modal.kind !== "brain") return;
+    const st = modal.localMcpStatus;
+    if (!st?.museRunning || !st.museToken) return;
+    const config = { mcpServers: { "diehao-muse": {
+      type: "http", url: st.endpoint, headers: { Authorization: `Bearer ${st.museToken}` },
+    } } };
+    void copyTextWithFlash(JSON.stringify(config, null, 2), ev.currentTarget as HTMLButtonElement);
+  }, options);
   document.querySelector("#mcp-local-save-btn")?.addEventListener("click", () => {
     void saveLocalMcp(false);
   }, options);

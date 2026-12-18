@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::watch;
 
 const MCP_DISCOVER_TIMEOUT: Duration = Duration::from_secs(25);
 #[cfg(desktop)]
@@ -796,14 +796,33 @@ pub fn desktop_tools_to_mcp_list() -> Vec<Value> {
     .collect()
 }
 
+#[derive(Default)]
+struct MuseState {
+  cached: Option<Arc<muse_mcp::Service>>,
+  enabled: bool,
+  error: Option<String>,
+}
+
+impl MuseState {
+  fn activate(&mut self, service: Arc<muse_mcp::Service>) -> Option<Arc<muse_mcp::Service>> {
+    // Jobs and approval guards belong to the original service for the entire process.
+    let cached = self.cached.get_or_insert_with(|| service.clone());
+    if !cached.same_config(&service) {
+      self.error = Some("Muse 配置已更改，请重启应用后使用".into());
+      return None;
+    }
+    Some(cached.clone())
+  }
+}
+
 pub struct LocalMcpServerRuntime {
   config: StdMutex<LocalMcpServerConfig>,
   running: AtomicBool,
   last_error: StdMutex<Option<String>>,
-  server_stop: StdMutex<Option<oneshot::Sender<()>>>,
+  server_stop: StdMutex<Option<watch::Sender<()>>>,
   server_handle: tokio::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
   lifecycle_lock: tokio::sync::Mutex<()>,
-  muse: tokio::sync::OnceCell<Option<Arc<muse_mcp::Service>>>,
+  muse: StdMutex<MuseState>,
 }
 
 impl LocalMcpServerRuntime {
@@ -821,20 +840,26 @@ impl LocalMcpServerRuntime {
       server_stop: StdMutex::new(None),
       server_handle: tokio::sync::Mutex::new(None),
       lifecycle_lock: tokio::sync::Mutex::new(()),
-      muse: tokio::sync::OnceCell::new(),
+      muse: StdMutex::default(),
     })
   }
 
   pub(crate) fn muse_requires_manual_approval(&self, id: &str) -> bool {
-    self.muse.get().and_then(Option::as_ref).is_some_and(|service| service.requires_manual_approval(id))
+    self.muse.lock().map_or(true, |m| m.cached.as_ref().is_some_and(|service| service.requires_manual_approval(id)))
   }
 
   pub fn status(&self) -> LocalMcpStatus {
     let cfg = self.config.lock().map(|g| g.clone()).unwrap_or_default();
     let port = if cfg.port >= 1024 { cfg.port } else { default_local_mcp_port() };
     let last_error = self.last_error.lock().ok().and_then(|g| g.clone());
+    let muse = self.muse.lock().unwrap_or_else(|e| e.into_inner());
+    let muse_running = muse.enabled && muse.error.is_none() && self.running.load(Ordering::SeqCst);
     LocalMcpStatus {
       supported: true,
+      muse_enabled: muse.enabled,
+      muse_running,
+      muse_error: muse.error.clone(),
+      muse_token: muse.cached.as_ref().filter(|_| muse_running).map(|svc| svc.token().to_owned()),
       enabled: cfg.enabled,
       running: cfg.enabled && self.running.load(Ordering::SeqCst),
       port,
@@ -857,9 +882,26 @@ impl LocalMcpServerRuntime {
     self: &Arc<Self>,
     mgr: Arc<SessionManager>,
     app: &tauri::AppHandle,
-    mut next_cfg: LocalMcpServerConfig,
+    next_cfg: LocalMcpServerConfig,
   ) {
     let _guard = self.lifecycle_lock.lock().await;
+    self.apply_config(mgr, app, next_cfg, None).await;
+  }
+
+  pub async fn set_muse(self: &Arc<Self>, mgr: Arc<SessionManager>, app: &tauri::AppHandle, enabled: bool) -> LocalMcpStatus {
+    let _guard = self.lifecycle_lock.lock().await;
+    let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    self.apply_config(mgr, app, cfg, Some(enabled)).await;
+    self.status()
+  }
+
+  async fn apply_config(
+    self: &Arc<Self>,
+    mgr: Arc<SessionManager>,
+    app: &tauri::AppHandle,
+    mut next_cfg: LocalMcpServerConfig,
+    toggle: Option<bool>,
+  ) {
     self.stop();
     if let Some(prev) = self.server_handle.lock().await.take() {
       let _ = tokio::time::timeout(Duration::from_millis(600), prev).await;
@@ -876,9 +918,13 @@ impl LocalMcpServerRuntime {
     if let Ok(mut err_g) = self.last_error.lock() {
       *err_g = None;
     }
-    // Desktop token rotation must not orphan in-flight Muse jobs.
-    let muse = self.muse.get_or_init(|| muse_mcp::Service::load(&mgr, app, &next_cfg.token))
-      .await.clone().filter(|service| !service.authorized(&next_cfg.token));
+    let loaded = muse_mcp::Service::load(&mgr, app, next_cfg.token.clone(), toggle).await;
+    let muse = {
+      let mut state = self.muse.lock().unwrap_or_else(|e| e.into_inner());
+      state.error = loaded.as_ref().err().map(|e| e.to_string());
+      state.enabled = matches!(loaded, Ok(Some(_)));
+      loaded.ok().flatten().and_then(|service| state.activate(service))
+    };
     if !next_cfg.enabled && muse.is_none() {
       return;
     }
@@ -894,7 +940,7 @@ impl LocalMcpServerRuntime {
       }
     };
 
-    let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+    let (stop_tx, mut stop_rx) = watch::channel(());
     if let Ok(mut sg) = self.server_stop.lock() {
       *sg = Some(stop_tx);
     }
@@ -905,15 +951,16 @@ impl LocalMcpServerRuntime {
     let handle = tauri::async_runtime::spawn(async move {
       loop {
         tokio::select! {
-          _ = &mut stop_rx => break,
+          _ = stop_rx.changed() => break,
           accepted = listener.accept() => {
             match accepted {
               Ok((stream, _)) => {
                 let mgr_conn = Arc::clone(&mgr);
                 let tok = expected_token.clone();
                 let service = muse.clone();
+                let shutdown = stop_rx.clone();
                 tauri::async_runtime::spawn(async move {
-                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service).await;
+                  let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service, shutdown).await;
                 });
               }
               Err(err) => {
@@ -1059,8 +1106,14 @@ async fn handle_local_mcp_http(
   mgr: Arc<SessionManager>,
   expected_token: &str,
   muse: Option<Arc<muse_mcp::Service>>,
+  mut shutdown: watch::Receiver<()>,
 ) -> Result<(), String> {
-  let (req_line, headers, body) = read_http_request(&mut stream).await?;
+  // Stop pending reads on reconfiguration without cancelling already dispatched jobs.
+  let (req_line, headers, body) = tokio::select! {
+    biased;
+    _ = shutdown.changed() => return Ok(()),
+    result = read_http_request(&mut stream) => result?,
+  };
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
   let presented_token = auth_header
     .strip_prefix("Bearer ")
@@ -1214,6 +1267,47 @@ async fn handle_local_mcp_http(
 mod tests {
   use super::*;
 
+  #[test]
+  fn reconfiguration_preserves_jobs_and_approval_guard() {
+    let mut state = MuseState::default();
+    let service = |key| muse_mcp::Service::new_for_test(key, std::path::Path::new("."));
+    let first = state.activate(service("original")).unwrap();
+    assert!(Arc::ptr_eq(&first, &state.activate(service("original")).unwrap()));
+    assert!(state.activate(service("changed")).is_none());
+    assert!(state.error.is_some());
+    assert!(Arc::ptr_eq(&first, state.cached.as_ref().unwrap()));
+  }
+
+  #[test]
+  fn muse_only_listener_keeps_desktop_disabled() {
+    let rt = LocalMcpServerRuntime::new(LocalMcpServerConfig::default());
+    let service = muse_mcp::Service::new_for_test("muse-token", std::path::Path::new("."));
+    *rt.muse.lock().unwrap() = MuseState { cached: Some(service), enabled: true, error: None };
+    assert!(!rt.status().muse_running);
+    rt.running.store(true, Ordering::SeqCst);
+    let st = rt.status();
+    assert!(st.muse_running && !st.running && !st.enabled);
+    assert_eq!(st.muse_token.as_deref(), Some("muse-token"));
+    rt.stop();
+    assert!(rt.status().muse_token.is_none());
+  }
+
+  #[tokio::test]
+  async fn shutdown_closes_idle_mcp_connections() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&root).unwrap();
+    let mgr = Arc::new(SessionManager::new(root.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let (stop, shutdown) = watch::channel(());
+    stop.send(()).unwrap();
+    let handler = handle_local_mcp_http(stream, mgr, "", None, shutdown);
+    tokio::time::timeout(Duration::from_secs(1), handler).await.unwrap().unwrap();
+    assert_eq!(client.read(&mut [0u8; 1]).await.unwrap(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
   #[tokio::test]
   async fn local_http_isolates_muse_and_desktop_tokens() {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -1238,8 +1332,9 @@ mod tests {
       );
       client.write_all(request.as_bytes()).await.unwrap();
       let mut response = String::new();
+      let (_stop, shutdown) = watch::channel(());
       let (handled, read) = tokio::join!(
-        handle_local_mcp_http(stream, mgr.clone(), desktop, Some(service.clone())),
+        handle_local_mcp_http(stream, mgr.clone(), desktop, Some(service.clone()), shutdown),
         client.read_to_string(&mut response)
       );
       handled.unwrap();

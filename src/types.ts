@@ -245,6 +245,10 @@ export interface LocalMcpServerConfig {
 }
 
 export interface LocalMcpStatus {
+  museEnabled: boolean;
+  museRunning: boolean;
+  museError?: string | null;
+  museToken?: string | null;
   supported: boolean;
   enabled: boolean;
   running: boolean;
