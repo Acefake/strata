@@ -40,8 +40,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: norm
+        env:
+          VERSION_TAG: ${{ inputs.version_tag }}
         run: |
-          raw="${{ inputs.version_tag }}"
+          raw="$VERSION_TAG"
           raw="${raw#refs/tags/}"
           raw="$(printf '%s' "$raw" | tr -d '[:space:]')"
           semver="${raw#[vV]}"
@@ -51,7 +53,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/ldjx7/diehao-sync-server
+          images: ghcr.io/${{ github.repository_owner }}/strata-sync-server
           tags: |
             type=ref,event=tag
             type=semver,pattern={{version}}
