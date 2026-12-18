@@ -227,16 +227,36 @@ fn muse_creds_cache_key(cookie_header: &str, proxy_url: Option<&url::Url>) -> St
   digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn noise_proxy(
+  account: Option<&url::Url>,
+  gateway: &url::Url,
+  system: impl FnOnce() -> hyper_util::client::proxy::matcher::Matcher,
+) -> Result<Option<url::Url>, &'static str> {
+  if let Some(proxy) = account {
+    return Ok(Some(proxy.clone()));
+  }
+  // The system matcher only understands HTTP(S). Match the origin before adding credentials.
+  let authority = &gateway[url::Position::BeforeHost..url::Position::AfterPort];
+  let target = format!("https://{authority}/").parse().map_err(|_| "Muse 网关地址无效")?;
+  let Some(matched) = system().intercept(&target) else {
+    return Ok(None);
+  };
+  let proxy = crate::protocol_client::system_proxy_url(matched).ok_or("Muse 系统代理地址无效")?;
+  if !matches!(proxy.scheme(), "http" | "https" | "socks5" | "socks5h") {
+    return Err("Muse 系统代理协议不受支持");
+  }
+  Ok(Some(proxy))
+}
+
 pub fn resolve_noise_ws_url(gateway_url: &str) -> url::Url {
   let trimmed = gateway_url.trim();
   if !trimmed.is_empty() {
-    let normalized = if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+    // The WebSocket upgrade carries credentials, so never accept a plaintext gateway.
+    let normalized = if trimmed.starts_with("wss://") {
       trimmed.to_string()
     } else if let Some(rest) = trimmed.strip_prefix("https://") {
       format!("wss://{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix("http://") {
-      format!("ws://{rest}")
-    } else if trimmed.contains('.') {
+    } else if !trimmed.contains("://") && trimmed.contains('.') {
       format!("wss://{trimmed}")
     } else {
       String::new()
@@ -2329,6 +2349,29 @@ async fn upload_muse_attachments(
   Ok(items)
 }
 
+async fn connect_noise_gateway(
+  account: Option<&url::Url>,
+  gateway: &url::Url,
+  system: impl FnOnce() -> hyper_util::client::proxy::matcher::Matcher,
+) -> Result<(tokio::net::TcpStream, &'static str), String> {
+  let host = gateway.host_str().ok_or("Muse 网关地址缺少主机名")?;
+  let port = gateway.port_or_known_default().unwrap_or(443);
+  let upstream = noise_proxy(account, gateway, system)?;
+  let route = if account.is_some() {
+    "账号代理"
+  } else if upstream.is_some() {
+    "系统代理"
+  } else {
+    "直连"
+  };
+  let connect = crate::proxy_bridge::connect_proxied_tcp(upstream.as_ref(), host, port);
+  let stream = tokio::time::timeout(Duration::from_secs(12), connect)
+    .await
+    .map_err(|_| format!("Muse Noise {route}连接超时"))?
+    .map_err(|e| format!("Muse Noise {route}连接失败: {e}"))?;
+  Ok((stream, route))
+}
+
 async fn connect_muse_noise(
   client: &reqwest::Client,
   proxy_url: Option<&url::Url>,
@@ -2353,11 +2396,15 @@ async fn connect_muse_noise(
     } else {
       url::Url::parse(DEFAULT_MUSE_NOISE_WS).unwrap()
     };
-    let Some(ws_host) = ws_url.host_str().map(ToString::to_string) else {
-      last_ws_err = Some("Muse 网关地址缺少主机名".to_string());
-      continue;
+    let (tcp_stream, route) = match connect_noise_gateway(
+      proxy_url, &ws_url, hyper_util::client::proxy::matcher::Matcher::from_system,
+    ).await {
+      Ok(connection) => connection,
+      Err(reason) => {
+        last_ws_err = Some(reason);
+        continue;
+      }
     };
-    let ws_port = ws_url.port_or_known_default().unwrap_or(443);
     {
       let mut q = ws_url.query_pairs_mut();
       q.append_pair("vm_id", &creds.vm_id);
@@ -2368,14 +2415,6 @@ async fn connect_muse_noise(
       q.append_pair("app_id", "hatch-web");
       q.append_pair("request_id", &request_id);
     }
-
-    let tcp_stream = match crate::proxy_bridge::connect_proxied_tcp(proxy_url, &ws_host, ws_port).await {
-      Ok(s) => s,
-      Err(e) => {
-        last_ws_err = Some(format!("Muse Noise 代理隧道建立失败: {e}"));
-        continue;
-      }
-    };
 
     match tokio::time::timeout(
       Duration::from_secs(12),
@@ -2388,10 +2427,10 @@ async fn connect_muse_noise(
         break;
       }
       Ok(Err(e)) => {
-        last_ws_err = Some(format!("Muse Noise WS 连接失败: {e}"));
+        last_ws_err = Some(format!("Muse Noise WS 连接失败（{route}）: {e}"));
       }
       Err(_) => {
-        last_ws_err = Some("Muse Noise WS 连接超时".to_string());
+        last_ws_err = Some(format!("Muse Noise WS 连接超时（{route}）"));
       }
     }
   }
@@ -6196,6 +6235,58 @@ where
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn noise_rejects_plaintext_gateways_before_attaching_credentials() {
+    for gateway in ["ws://us-east.metaaivm.com", "http://us-east.metaaivm.com"] {
+      assert_eq!(resolve_noise_ws_url(gateway).as_str(), DEFAULT_MUSE_NOISE_WS);
+    }
+  }
+
+  #[test]
+  fn noise_proxy_obeys_account_system_and_exclusions() {
+    use hyper_util::client::proxy::matcher::Matcher;
+    let gateway = url::Url::parse(DEFAULT_MUSE_NOISE_WS).unwrap();
+    let account = url::Url::parse("http://localhost:9080").unwrap();
+    let system = || Matcher::builder().https("http://user:pass@localhost:8888").build();
+    assert_eq!(noise_proxy(Some(&account), &gateway, || panic!()).unwrap(), Some(account));
+    let proxy = noise_proxy(None, &gateway, system).unwrap().expect("missing system HTTPS proxy");
+    assert_eq!(proxy.as_str(), "http://user:pass@localhost:8888/");
+    let bypass = || Matcher::builder().https("http://localhost:8888").no("metaaivm.com").build();
+    assert_eq!(noise_proxy(None, &gateway, bypass).unwrap(), None);
+    let unsupported = || Matcher::builder().https("socks4://localhost:1080").build();
+    assert!(noise_proxy(None, &gateway, unsupported).is_err());
+    assert_eq!(noise_proxy(None, &gateway, || Matcher::builder().build()).unwrap(), None);
+  }
+
+  #[tokio::test]
+  async fn noise_gateway_tunnels_tls_through_system_proxy_without_account_proxy() {
+    use hyper_util::client::proxy::matcher::Matcher;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let gateway = url::Url::parse("wss://gateway.invalid:8443/v1/noise").unwrap();
+    let server = async {
+      let (socket, _) = listener.accept().await.unwrap();
+      let mut reader = BufReader::new(socket);
+      let mut head = String::new();
+      while !head.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut head).await.unwrap(), 0);
+      }
+      assert!(head.starts_with("CONNECT gateway.invalid:8443 HTTP/1.1\r\n"));
+      reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+      let mut record = [0; 6];
+      reader.read_exact(&mut record).await.unwrap();
+      assert_eq!((record[0], record[5]), (22, 1)); // TLS handshake, ClientHello
+    };
+    let client = async {
+      let (stream, route) = connect_noise_gateway(None, &gateway, || Matcher::builder().https(&proxy).build())
+        .await.unwrap();
+      assert_eq!(route, "系统代理");
+      assert!(tokio_tungstenite::client_async_tls(gateway.as_str(), stream).await.is_err());
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(server, client) }).await.unwrap();
+  }
 
   #[test]
   fn pb_codec_roundtrip_and_noise_pattern_valid() {

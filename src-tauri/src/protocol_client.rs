@@ -607,6 +607,19 @@ pub async fn fetch_large_media_response(
   .await
 }
 
+pub(crate) fn system_proxy_url(proxy: hyper_util::client::proxy::matcher::Intercept) -> Option<url::Url> {
+  let mut upstream = url::Url::parse(&proxy.uri().to_string()).ok()?;
+  let basic = proxy.basic_auth().and_then(|value| {
+    let encoded = value.to_str().ok()?.strip_prefix("Basic ")?;
+    String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).ok()?).ok()
+  });
+  if let Some((username, password)) = proxy.raw_auth().or_else(|| basic.as_deref()?.split_once(':')) {
+    upstream.set_username(username).ok()?;
+    upstream.set_password(Some(password)).ok()?;
+  }
+  Some(upstream)
+}
+
 async fn fetch_media_response_inner(
   proxy_url: Option<&url::Url>,
   provider_id: &crate::providers::ProviderId,
@@ -642,16 +655,7 @@ async fn fetch_media_response_inner(
       matcher.intercept(&url.as_str().parse().ok()?)
     });
     let system_url = if let Some(proxy) = matched {
-      let mut upstream = url::Url::parse(&proxy.uri().to_string()).ok()?;
-      let basic = proxy.basic_auth().and_then(|value| {
-        let encoded = value.to_str().ok()?.strip_prefix("Basic ")?;
-        String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).ok()?).ok()
-      });
-      if let Some((username, password)) = proxy.raw_auth().or_else(|| basic.as_deref()?.split_once(':')) {
-        upstream.set_username(username).ok()?;
-        upstream.set_password(Some(password)).ok()?;
-      }
-      Some(upstream)
+      Some(system_proxy_url(proxy)?)
     } else {
       None
     };

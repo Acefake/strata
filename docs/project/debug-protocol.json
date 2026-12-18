@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": 2,
-  "updatedAt": "2026-12-17T15:43:03+00:00",
+  "version": 3,
+  "updatedAt": "2026-12-18T04:05:55+00:00",
   "entries": [
     {
       "id": "entry-no-media-dbfd795b",
@@ -18,6 +18,22 @@
       "occurrences": 1,
       "createdAt": "2026-12-17T15:43:03+00:00",
       "lastMatchedAt": "2026-12-17T15:43:03+00:00"
+    },
+    {
+      "id": "entry-generation-failed-or-4a9b6849",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "generation_failed_or_uncertain",
+        "messagePattern": "muse_get_result.*generation_failed_or_uncertain",
+        "fileContext": "src-tauri/src/protocol_muse.rs"
+      },
+      "rootCause": "Mac mini 未配置账号代理时，Muse Noise WebSocket 直连网关，TLS 握手被重置。系统代理可连通。该错误码也包含其他失败原因，排查时应先对照两条连接路径。",
+      "verifiedFix": "账号代理优先，否则按网关匹配系统 HTTP(S) 代理和 NO_PROXY。Mac mini 图生视频与文生视频各一次成功，两个 MP4 均通过 96 帧完整解码。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T04:05:55+00:00",
+      "lastMatchedAt": "2026-12-18T04:05:55+00:00"
     }
   ],
   "rules": []
