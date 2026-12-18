@@ -949,17 +949,20 @@ impl LocalMcpServerRuntime {
     let rt = Arc::clone(self);
     let expected_token = if next_cfg.enabled { next_cfg.token } else { String::new() };
     let handle = tauri::async_runtime::spawn(async move {
+      let slots = Arc::new(tokio::sync::Semaphore::new(16));
       loop {
         tokio::select! {
           _ = stop_rx.changed() => break,
           accepted = listener.accept() => {
             match accepted {
               Ok((stream, _)) => {
+                let Ok(permit) = slots.clone().try_acquire_owned() else { continue };
                 let mgr_conn = Arc::clone(&mgr);
                 let tok = expected_token.clone();
                 let service = muse.clone();
                 let shutdown = stop_rx.clone();
                 tauri::async_runtime::spawn(async move {
+                  let _permit = permit;
                   let _ = handle_local_mcp_http(stream, mgr_conn, &tok, service, shutdown).await;
                 });
               }
@@ -991,16 +994,18 @@ async fn write_http_response(
     "HTTP/1.1 {status}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
     bytes.len()
   );
-  stream.write_all(header.as_bytes()).await?;
-  stream.write_all(bytes).await?;
-  stream.flush().await
+  tokio::time::timeout(Duration::from_secs(10), async {
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(bytes).await?;
+    stream.flush().await
+  }).await?
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
+async fn read_http_head(stream: &mut TcpStream) -> Result<(String, HashMap<String, String>, Vec<u8>), String> {
   let mut buf = Vec::with_capacity(4096);
   let mut tmp = [0u8; 2048];
   let header_end = loop {
-    if buf.len() > 262_144 {
+    if buf.len() >= 16_384 {
       return Err("HTTP 请求头过大".to_string());
     }
     let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
@@ -1010,9 +1015,14 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
     if n == 0 {
       return Err("连接已关闭".to_string());
     }
+    let scan_from = buf.len().saturating_sub(3);
     buf.extend_from_slice(&tmp[..n]);
-    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-      break pos;
+    if let Some(offset) = buf[scan_from..].windows(4).position(|w| w == b"\r\n\r\n") {
+      let end = scan_from + offset;
+      if end + 4 > 16_384 {
+        return Err("HTTP 请求头过大".into());
+      }
+      break end;
     }
   };
 
@@ -1021,20 +1031,29 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
   let req_line = lines.next().unwrap_or("").to_string();
   let mut headers = HashMap::new();
   for line in lines {
-    if let Some((k, v)) = line.split_once(':') {
-      headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+    let (k, v) = line.split_once(':').ok_or("无效的 HTTP 请求头")?;
+    let key = k.to_ascii_lowercase();
+    if k.is_empty() || k.trim() != k || (matches!(key.as_str(), "host" | "authorization" | "content-length" | "transfer-encoding")
+      && headers.contains_key(&key)) {
+      return Err("无效或重复的 HTTP 请求头".into());
     }
+    headers.insert(key, v.trim().to_string());
   }
-  let is_chunked = headers
-    .get("transfer-encoding")
-    .map(|v| {
-      v.split(',')
-        .any(|part| part.trim().eq_ignore_ascii_case("chunked"))
-    })
-    .unwrap_or(false);
+  Ok((req_line, headers, buf.split_off(header_end + 4)))
+}
 
-  if is_chunked {
-    let mut raw = buf[header_end + 4..].to_vec();
+fn local_request(headers: &HashMap<String, String>, port: u16) -> bool {
+  !headers.contains_key("origin") && headers.get("host").is_some_and(|host| {
+    host == &format!("127.0.0.1:{port}") || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
+  })
+}
+
+async fn read_http_body(stream: &mut TcpStream, headers: &HashMap<String, String>, mut raw: Vec<u8>) -> Result<Vec<u8>, String> {
+  let mut tmp = [0u8; 2048];
+  if let Some(encoding) = headers.get("transfer-encoding") {
+    if headers.contains_key("content-length") || !encoding.eq_ignore_ascii_case("chunked") {
+      return Err("无效的 HTTP 消息长度".into());
+    }
     let mut decoded = Vec::new();
     let mut pos = 0usize;
     loop {
@@ -1053,14 +1072,14 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
       }
       let line_rel = raw[pos..].windows(2).position(|w| w == b"\r\n").unwrap();
       let size_line = String::from_utf8_lossy(&raw[pos..pos + line_rel]);
-      let size_hex = size_line.split(';').next().unwrap_or("").trim();
+      let size_hex = size_line.split(';').next().unwrap_or("");
+      if size_hex.is_empty() || !size_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("无效的 chunked 长度".into());
+      }
       let chunk_len = usize::from_str_radix(size_hex, 16)
         .map_err(|_| "无效的 chunked 长度".to_string())?;
       pos += line_rel + 2;
-      if chunk_len == 0 {
-        break;
-      }
-      if decoded.len().saturating_add(chunk_len) > 2 * 1024 * 1024 {
+      if decoded.len().saturating_add(chunk_len) > 2 * 1024 * 1024 || pos + chunk_len + 2 > 2 * 1024 * 1024 + 65_536 {
         return Err("请求体过大".to_string());
       }
       while raw.len() < pos + chunk_len + 2 {
@@ -1073,32 +1092,29 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, HashMap<St
         }
         raw.extend_from_slice(&tmp[..n]);
       }
+      if &raw[pos + chunk_len..pos + chunk_len + 2] != b"\r\n" {
+        return Err("无效的分块结束符".into());
+      }
+      if chunk_len == 0 {
+        return Ok(decoded);
+      }
       decoded.extend_from_slice(&raw[pos..pos + chunk_len]);
       pos += chunk_len + 2;
     }
-    return Ok((req_line, headers, decoded));
   }
 
-  let content_len: usize = headers
-    .get("content-length")
-    .and_then(|v| v.parse().ok())
-    .unwrap_or(0);
-  if content_len > 2 * 1024 * 1024 {
-    return Err("请求体过大".to_string());
+  let length = headers.get("content-length").map(String::as_str).unwrap_or("0");
+  if !length.bytes().all(|v| v.is_ascii_digit()) {
+    return Err("无效的 Content-Length".into());
   }
-  let mut body = buf[header_end + 4..].to_vec();
-  while body.len() < content_len {
-    let n = tokio::time::timeout(Duration::from_secs(10), stream.read(&mut tmp))
-      .await
-      .map_err(|_| "读取 HTTP 请求体超时".to_string())?
-      .map_err(|e| e.to_string())?;
-    if n == 0 {
-      break;
-    }
-    body.extend_from_slice(&tmp[..n]);
+  let len: usize = length.parse().map_err(|_| "无效的 Content-Length")?;
+  if len > 2 * 1024 * 1024 {
+    return Err("请求体过大".into());
   }
-  body.truncate(content_len);
-  Ok((req_line, headers, body))
+  let received = raw.len().min(len);
+  raw.resize(len, 0);
+  stream.read_exact(&mut raw[received..]).await.map_err(|_| "请求体不完整")?;
+  Ok(raw)
 }
 
 async fn handle_local_mcp_http(
@@ -1109,11 +1125,16 @@ async fn handle_local_mcp_http(
   mut shutdown: watch::Receiver<()>,
 ) -> Result<(), String> {
   // Stop pending reads on reconfiguration without cancelling already dispatched jobs.
-  let (req_line, headers, body) = tokio::select! {
+  let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+  let (req_line, headers, prefix) = tokio::select! {
     biased;
     _ = shutdown.changed() => return Ok(()),
-    result = read_http_request(&mut stream) => result?,
+    _ = tokio::time::sleep_until(deadline) => return Ok(()),
+    result = read_http_head(&mut stream) => result?,
   };
+  if !local_request(&headers, stream.local_addr().map_err(|e| e.to_string())?.port()) {
+    return write_http_response(&mut stream, "403 Forbidden", "{}").await.map_err(|e| e.to_string());
+  }
   let auth_header = headers.get("authorization").map(String::as_str).unwrap_or("");
   let presented_token = auth_header
     .strip_prefix("Bearer ")
@@ -1137,6 +1158,15 @@ async fn handle_local_mcp_http(
     .await;
     return Ok(());
   }
+  let body = tokio::select! {
+    biased;
+    _ = shutdown.changed() => return Ok(()),
+    _ = tokio::time::sleep_until(deadline) => return Ok(()),
+    result = read_http_body(&mut stream, &headers, prefix) => match result {
+      Ok(body) => body,
+      Err(_) => return write_http_response(&mut stream, "400 Bad Request", "{}").await.map_err(|e| e.to_string()),
+    },
+  };
   let req: Value = match serde_json::from_slice(&body) {
     Ok(v) => v,
     Err(err) => {
@@ -1265,6 +1295,29 @@ async fn handle_local_mcp_http(
 
 #[cfg(test)]
 mod tests {
+  #[tokio::test]
+  async fn local_http_checks_origin_host_and_framing() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (mut stream, _) = listener.accept().await.unwrap();
+    client.write_all(b"POST /mcp HTTP/1.1\r\nHost: localhost:19732\r\nContent-Length: 10\r\n\r\n").await.unwrap();
+    let (_, mut headers, prefix) = tokio::time::timeout(Duration::from_secs(1), read_http_head(&mut stream)).await.unwrap().unwrap();
+    assert!(local_request(&headers, 19732));
+    assert!(!local_request(&headers, 19733));
+    headers.insert("origin".into(), "null".into());
+    assert!(!local_request(&headers, 19732));
+    client.shutdown().await.unwrap();
+    assert!(read_http_body(&mut stream, &headers, prefix).await.is_err());
+    headers.insert("transfer-encoding".into(), "chunked".into());
+    let body = b"2\r\n{}\r\n0\r\n\r\n";
+    assert!(read_http_body(&mut stream, &headers, body.to_vec()).await.is_err());
+    headers.remove("content-length");
+    assert_eq!(read_http_body(&mut stream, &headers, body.to_vec()).await.unwrap(), b"{}");
+    for invalid in ["0\r\n", "+0\r\n\r\n", " 0\r\n\r\n"] {
+      assert!(read_http_body(&mut stream, &headers, invalid.as_bytes().to_vec()).await.is_err());
+    }
+  }
+
   use super::*;
 
   #[test]
@@ -1326,8 +1379,11 @@ mod tests {
       let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
       let (stream, _) = listener.accept().await.unwrap();
       let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+      let host = listener.local_addr().unwrap();
+      // An unauthorized client must get a response even if it never sends the body.
+      let payload = if status == "401" { "" } else { body };
       let request = format!(
-        "{method} /mcp HTTP/1.1\r\nAuthorization: Bearer {presented}\r\nContent-Length: {}\r\n\r\n{body}",
+        "{method} /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {presented}\r\nContent-Length: {}\r\n\r\n{payload}",
         body.len()
       );
       client.write_all(request.as_bytes()).await.unwrap();

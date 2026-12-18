@@ -13,3 +13,8 @@ class_name = "RelayDropDO"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["RelayDropDO"]
+
+[[ratelimits]]
+name = "CLOUD_LIMIT"
+namespace_id = "19732"
+simple = { limit = 60, period = 60 }

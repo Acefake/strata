@@ -196,6 +196,29 @@ fn strip_root_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
   None
 }
 
+// Protect the open file before writing any token. OW is the file owner, SY is SYSTEM.
+#[cfg(windows)]
+fn protect_config(file: &fs::File) -> std::io::Result<()> {
+  use std::os::windows::io::AsRawHandle;
+  use windows_sys::Win32::{
+    Foundation::LocalFree,
+    Security::{Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+      SetKernelObjectSecurity, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION},
+  };
+  let acl: Vec<u16> = "D:P(A;;FA;;;OW)(A;;FA;;;SY)\0".encode_utf16().collect();
+  let mut descriptor = std::ptr::null_mut();
+  // SAFETY: the descriptor is allocated by the conversion and lives through the handle call.
+  unsafe {
+    if ConvertStringSecurityDescriptorToSecurityDescriptorW(acl.as_ptr(), 1, &mut descriptor, std::ptr::null_mut()) == 0 {
+      return Err(std::io::Error::last_os_error());
+    }
+    let ok = SetKernelObjectSecurity(file.as_raw_handle(), DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, descriptor);
+    let result = if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) };
+    LocalFree(descriptor);
+    result
+  }
+}
+
 fn write_config(path: &Path, cfg: &Config, new: bool) -> Result<()> {
   let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
   let mut options = fs::OpenOptions::new();
@@ -204,8 +227,15 @@ fn write_config(path: &Path, cfg: &Config, new: bool) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     options.mode(0o600);
   }
+  #[cfg(windows)]
+  {
+    use std::os::windows::fs::OpenOptionsExt;
+    options.access_mode(0x4000_0000 | 0x0004_0000); // GENERIC_WRITE | WRITE_DAC
+  }
   let mut file = options.create_new(true).write(true).open(&tmp).map_err(|_| "无法创建 Muse 配置")?;
   let result = (|| -> std::io::Result<()> {
+    #[cfg(windows)]
+    protect_config(&file)?;
     serde_json::to_writer_pretty(&mut file, cfg)?;
     file.sync_all()?;
     drop(file);
@@ -236,7 +266,29 @@ fn desktop_config(path: &Path, home: &Path, desktop_token: &str, toggle: Option<
     }
   } else {
     reject_link(path)?;
-    let raw = fs::read(path).map_err(|_| "无法读取 Muse 配置")?;
+    if !path.is_file() {
+      return Err("Muse 配置必须是普通文件");
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+      use std::os::windows::fs::OpenOptionsExt;
+      options.access_mode(0x8000_0000 | 0x0004_0000); // GENERIC_READ | WRITE_DAC
+    }
+    let mut file = options.open(path).map_err(|_| "无法打开 Muse 配置")?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+      return Err("Muse 配置必须是普通文件");
+    }
+    #[cfg(windows)]
+    protect_config(&file).map_err(|_| "无法保护 Muse 配置")?;
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      file.set_permissions(fs::Permissions::from_mode(0o600)).map_err(|_| "无法保护 Muse 配置")?;
+    }
+    let mut raw = Vec::new();
+    file.read_to_end(&mut raw).map_err(|_| "无法读取 Muse 配置")?;
     serde_json::from_slice(raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw))
       .map_err(|_| "请检查 muse-mcp.json 的格式")?
   };
@@ -302,6 +354,13 @@ fn validate_config(config: &Config, home: &Path, desktop_token: &str) -> Option<
     || !output_root.is_dir()
   {
     return None;
+  }
+  let home = home.canonicalize().ok()?;
+  for root in [&input_root, &output_root] {
+    let canonical = root.canonicalize().ok()?;
+    if canonical.parent().is_none() || strip_root_prefix(&home, &canonical).is_some() {
+      return None;
+    }
   }
   Some((config.clone(), input_root, output_root))
 }
@@ -445,6 +504,8 @@ struct Account {
   account_id: String,
   name: String,
   remaining_percent: Option<u8>,
+  topup_balance: Option<f64>,
+  topup_fallback: bool,
   unlimited: bool,
   reset_at: Option<u64>,
   reset_in_seconds: Option<u64>,
@@ -460,11 +521,18 @@ struct Account {
 }
 impl Account {
   fn rank(&self) -> (bool, bool, bool, u8) {
-    (!self.busy, !self.stale, self.unlimited, if self.stale { 0 } else { self.remaining_percent.unwrap_or(0) })
+    let plan = if self.stale || self.topup_fallback { 0 } else { self.remaining_percent.unwrap_or(0) };
+    (!self.busy, !self.stale, self.unlimited, plan)
+  }
+
+  fn has_topup(&self) -> bool {
+    self.topup_balance.is_some_and(|balance| balance > 0.0)
   }
 
   fn apply_policy(&mut self, reserve: u8, cooldown: u64) {
-    self.reserved = !self.stale && !self.unlimited && self.remaining_percent.is_some_and(|p| p > 0 && p <= reserve);
+    let at_limit = !self.stale && !self.unlimited && self.remaining_percent.is_some_and(|p| p <= reserve);
+    self.topup_fallback = at_limit && self.has_topup();
+    self.reserved = at_limit && !self.topup_fallback && self.remaining_percent != Some(0);
     self.cooldown_seconds = cooldown;
     self.available &= !self.reserved && cooldown == 0;
   }
@@ -473,13 +541,15 @@ impl Account {
     match result {
       Ok(status) => {
         self.remaining_percent = status.quota_percent;
+        self.topup_balance = status.topup_balance;
         self.unlimited = status.unlimited;
         self.reset_at = status.reset_at;
         self.stale = !self.unlimited && self.remaining_percent.is_none();
-        self.available = self.unlimited || self.remaining_percent != Some(0);
+        self.available = self.unlimited || self.remaining_percent != Some(0) || self.has_topup();
         self.refresh_error = self.stale.then(|| "quota_unknown".into());
       }
       Err(code) => {
+        self.topup_balance = None;
         self.stale = true;
         self.available = !matches!(code.as_str(), "quota_unauthorized" | "quota_forbidden" | "quota_rate_limited");
         self.refresh_error = Some(code);
@@ -489,6 +559,12 @@ impl Account {
 }
 
 type Candidate = (Account, Arc<Mutex<()>>);
+
+fn defer_new_topup(row: &Account, was_topup: bool, others: &[Candidate]) -> bool {
+  row.topup_fallback && !was_topup && others.iter().any(|(other, lock)| {
+    !other.stale && !other.topup_fallback && lock.try_lock().is_ok()
+  })
+}
 
 fn sort_candidates(rows: &mut [Candidate], pool: &HashMap<String, Dispatch>) {
   rows.sort_by_key(|(row, _)| {
@@ -758,6 +834,8 @@ impl Service {
     row.stale = true;
     row.available = false;
     row.unlimited = false;
+    row.topup_balance = None;
+    row.topup_fallback = false;
     row.timings_ms = Timings::default();
     let start = std::time::Instant::now();
     let Some(app) = self.app.as_ref() else {
@@ -811,6 +889,8 @@ impl Service {
             account_id: a.uuid.clone(),
             name: a.alias.clone(),
             remaining_percent: a.quota_percent,
+            topup_balance: None,
+            topup_fallback: false,
             unlimited: false,
             reset_at: None,
             reset_in_seconds: None,
@@ -868,7 +948,8 @@ impl Service {
         sort_candidates(&mut candidates, &pool);
       }
       let (idx, _turn, waited) = acquire_turn(&candidates).await;
-      let (row, _) = candidates.remove(idx);
+      let (row, lock) = candidates.remove(idx);
+      let was_topup = row.topup_fallback;
       // Reacquire the current slot under the turn lock. A previous submission
       // invalidates it even when the original list snapshot looked idle.
       let force = waited || row.busy;
@@ -879,6 +960,15 @@ impl Service {
         let dispatch = pool.entry(row.account_id.clone()).or_default();
         row.apply_policy(self.config.reserve_percent, dispatch.cooling());
         if !row.available {
+          continue;
+        }
+        // A previous turn may have spent the plan balance after the first ranking.
+        if defer_new_topup(&row, was_topup, &candidates) {
+          for (other, turn) in &mut candidates {
+            other.busy = turn.try_lock().is_err();
+          }
+          row.busy = false;
+          candidates.push((row, lock));
           continue;
         }
         dispatch.last_used = Some(std::time::Instant::now());
@@ -1117,6 +1207,8 @@ mod tests {
       account_id: String::new(),
       name: String::new(),
       remaining_percent,
+      topup_balance: None,
+      topup_fallback: false,
       unlimited,
       reset_at: None,
       reset_in_seconds: None,
@@ -1130,6 +1222,44 @@ mod tests {
       refresh_error: None,
       timings_ms: Timings::default(),
     }
+  }
+
+  #[test]
+  fn muse_topup_keeps_depleted_and_reserved_accounts_available() {
+    let mut row = make(false, None, false);
+    for used in [100, 99] {
+      for balance in [json!(0.01), json!(0), Value::Null] {
+        let body = json!({"subscription":{
+          "subscriptionType":"PAID", "tier":{"name":"Plus"},
+          "usage":{"state":"ACTIVE", "percentUsed":used, "quotaStatus":if used == 100 { "DEPLETED" } else { "LOW" }},
+          "topupBalance":balance, "topupTotal":100
+        }});
+        let status = protocol_muse::parse_muse_subscription_response(&body.to_string()).unwrap();
+        row.apply_quota(Ok(status));
+        row.apply_policy(1, 0);
+        assert_eq!(row.available, balance == json!(0.01), "used={used} balance={balance}");
+        assert_eq!(row.topup_fallback, row.available);
+        if row.available {
+          assert!(!row.reserved);
+          assert!(row.rank() < make(false, Some(2), false).rank());
+          row.apply_policy(1, 60);
+          assert!(!row.available);
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn muse_topup_does_not_override_plan_priority_or_auth() {
+    let mut row = make(false, None, false);
+    let body = r#"{"subscription":{"subscriptionType":"PAID","usage":{"state":"ACTIVE","percentUsed":98},"topup_balance":5}}"#;
+    row.apply_quota(Ok(protocol_muse::parse_muse_subscription_response(body).unwrap()));
+    row.apply_policy(1, 0);
+    assert_eq!(row.topup_balance, Some(5.0));
+    assert!(row.available && !row.topup_fallback);
+    row.apply_quota(Err("quota_forbidden".into()));
+    row.apply_policy(1, 0);
+    assert!(!row.available && !row.topup_fallback && row.topup_balance.is_none());
   }
 
   #[test]
@@ -1147,6 +1277,25 @@ mod tests {
     assert!(make(true, None, true).rank() < make(false, Some(100), false).rank());
     assert!(make(false, Some(60), true).rank() < make(false, Some(59), false).rank());
     assert!(make(false, Some(60), false).rank() > make(false, Some(60), true).rank());
+  }
+
+  #[tokio::test]
+  async fn muse_topup_reranks_after_another_turn_spends_the_plan() {
+    let mut row = make(false, Some(3), false);
+    let mut others = vec![(make(false, Some(2), false), Arc::new(Mutex::new(())))];
+    let was_topup = row.topup_fallback;
+    row.apply_quota(Ok(protocol_muse::MuseAccountStatus {
+      quota_percent: Some(0), topup_balance: Some(5.0), ..Default::default()
+    }));
+    row.apply_policy(1, 0);
+    let guard = others[0].1.clone().lock_owned().await;
+    assert!(!defer_new_topup(&row, was_topup, &others));
+    drop(guard);
+    assert!(defer_new_topup(&row, was_topup, &others));
+    assert!(!defer_new_topup(&row, true, &others));
+    others.push((row, Arc::new(Mutex::new(()))));
+    sort_candidates(&mut others, &HashMap::new());
+    assert_eq!(others[0].0.remaining_percent, Some(2));
   }
 
   #[tokio::test]
@@ -1289,10 +1438,16 @@ mod tests {
     fs::create_dir(&home).unwrap();
     let path = home.join("muse-mcp.json");
     let token = "z".repeat(64);
-    let custom = json!({"enabled": true, "token": token, "inputRoot": "~", "outputRoot":"~", "reservePercent":0}).to_string();
+    let scoped = home.join("custom");
+    fs::create_dir(&scoped).unwrap();
+    for root in [Path::new("~"), &home, home.ancestors().last().unwrap()] {
+      let unsafe_cfg = json!({"enabled":true,"token":token,"inputRoot":root,"outputRoot":scoped});
+      assert!(resolve_config(unsafe_cfg.to_string().as_bytes(), &home, "desktop").is_none());
+    }
+    let custom = json!({"enabled": true, "token": token, "inputRoot": "~/custom", "outputRoot":"~/custom", "reservePercent":0}).to_string();
     fs::write(&path, &custom).unwrap();
     let (cfg, input, output) = desktop_config(&path, &home, "desktop", None).unwrap().unwrap();
-    assert_eq!((cfg.reserve_percent, input, output), (0,home.clone(),home.clone()));
+    assert_eq!((cfg.reserve_percent, input, output), (0,scoped.clone(),scoped));
     assert_eq!(fs::read_to_string(&path).unwrap(), custom);
     assert!(!home.join("Movies").exists());
     assert!(desktop_config(&path, &home, &token, None).is_err());

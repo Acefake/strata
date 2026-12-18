@@ -206,6 +206,7 @@ pub struct MuseAccountStatus {
   pub unlimited: bool,
   pub quota_text: Option<String>,
   pub quota_percent: Option<u8>,
+  pub topup_balance: Option<f64>,
   pub quota_detail: Option<QuotaDetail>,
 }
 
@@ -524,6 +525,7 @@ fn map_muse_subscription_value(node: &Value) -> Option<MuseAccountStatus> {
   Some(MuseAccountStatus {
     quota_text: Some(plan_value),
     quota_percent: if exhausted { Some(0) } else { rem_pct },
+    topup_balance: topup_bal,
     quota_detail: Some(detail),
     reset_at,
     unlimited: !exhausted && state_str == "UNLIMITED",
@@ -557,7 +559,7 @@ fn find_muse_sub_in_value(val: &Value, depth: u8) -> Option<MuseAccountStatus> {
   None
 }
 
-fn parse_muse_subscription_response(body: &str) -> Option<MuseAccountStatus> {
+pub(crate) fn parse_muse_subscription_response(body: &str) -> Option<MuseAccountStatus> {
   for line in body.lines() {
     let trimmed = line.trim();
     let Some(start) = trimmed.find(['{', '[']) else {

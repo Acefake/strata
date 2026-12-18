@@ -50,56 +50,29 @@ export class RelayDropDO {
     await this.state.storage.deleteAll();
   }
 
-  async verifyCloudToken(request, storedMeta, allowUnbound) {
-    const token = (request.headers.get("x-sync-token") || "").trim();
-    if (token.length < 8 || token.length > 256) {
-      return { ok: false };
-    }
-    const gotHash = await sha256Hex(token);
-    const envToken = typeof this.env?.CLOUD_SYNC_TOKEN === "string" ? this.env.CLOUD_SYNC_TOKEN.trim() : "";
-    if (envToken) {
-      const expectedEnvHash = await sha256Hex(envToken);
-      if (!timingSafeEqualHex(gotHash, expectedEnvHash)) {
-        return { ok: false };
-      }
-      return { ok: true, tokenHash: gotHash };
-    }
-    if (!storedMeta) {
-      return allowUnbound ? { ok: true, tokenHash: gotHash } : { ok: false, notFound: true };
-    }
-    if (!timingSafeEqualHex(gotHash, storedMeta.tokenHash)) {
-      return { ok: false };
-    }
-    return { ok: true, tokenHash: gotHash };
-  }
-
   async handleCloudRequest(request) {
     const method = request.method;
     const meta = await this.state.storage.get("cloud:meta");
-
-    if (method === "HEAD") {
-      if (!meta) {
-        const envCheck = await this.verifyCloudToken(request, null, true);
-        if (!envCheck.ok && typeof this.env?.CLOUD_SYNC_TOKEN === "string" && this.env.CLOUD_SYNC_TOKEN.trim()) {
-          return new Response(null, { status: 403, headers: BASE_HEADERS });
-        }
-        return new Response(null, { status: 404, headers: BASE_HEADERS });
-      }
-      const auth = await this.verifyCloudToken(request, meta, false);
-      if (!auth.ok) {
-        return new Response(null, { status: 403, headers: BASE_HEADERS });
-      }
-      return new Response(null, { status: 200, headers: BASE_HEADERS });
+    const token = (request.headers.get("x-sync-token") || "").trim();
+    const secret = this.env.CLOUD_SYNC_TOKEN?.trim() || "";
+    // Old metadata cannot distinguish a rotated deployment secret from a per-slot token.
+    // Never revive a stored hash unless the operator opted into per-slot migration.
+    const managed = !meta || meta.managed === true || this.env.LEGACY_SLOT_TOKENS !== "true";
+    if (managed && (secret.length < 32 || secret.length > 256)) {
+      return jsonResp(503, { error: "cloud_sync_not_configured" });
     }
-
+    const tokenHash = await sha256Hex(token);
+    const expected = managed ? await sha256Hex(secret) : meta.tokenHash;
+    if (token.length < 8 || token.length > 256 || !timingSafeEqualHex(tokenHash, expected)) {
+      return jsonResp(403, { error: "forbidden" });
+    }
+    if (method === "HEAD") {
+      return new Response(null, { status: meta ? 200 : 404, headers: BASE_HEADERS });
+    }
+    if (!meta && method !== "PUT") {
+      return jsonResp(404, { error: "not_found" });
+    }
     if (method === "GET") {
-      if (!meta) {
-        return jsonResp(404, { error: "not_found" });
-      }
-      const auth = await this.verifyCloudToken(request, meta, false);
-      if (!auth.ok) {
-        return jsonResp(403, { error: "forbidden" });
-      }
       const keys = [];
       for (let i = 0; i < meta.chunkCount; i += 1) {
         keys.push(`cloud:chunk:${i}`);
@@ -120,10 +93,6 @@ export class RelayDropDO {
     }
 
     if (method === "PUT") {
-      const auth = await this.verifyCloudToken(request, meta, true);
-      if (!auth.ok) {
-        return jsonResp(403, { error: "forbidden" });
-      }
       const text = await request.text();
       if (!text || text.trim().length === 0) {
         return jsonResp(400, { error: "empty_body" });
@@ -154,7 +123,8 @@ export class RelayDropDO {
         }
       }
       await this.state.storage.put("cloud:meta", {
-        tokenHash: auth.tokenHash,
+        managed,
+        tokenHash: managed ? null : tokenHash,
         chunkCount: nextChunks.length,
         updatedAtMs: Date.now(),
       });
@@ -163,13 +133,6 @@ export class RelayDropDO {
     }
 
     if (method === "DELETE") {
-      if (!meta) {
-        return jsonResp(404, { error: "not_found" });
-      }
-      const auth = await this.verifyCloudToken(request, meta, false);
-      if (!auth.ok) {
-        return jsonResp(403, { error: "forbidden" });
-      }
       await this.state.storage.deleteAll();
       await this.state.storage.deleteAlarm();
       return jsonResp(200, { deleted: true });
@@ -332,6 +295,11 @@ export default {
       const slot = path.slice("/v1/cloud/".length);
       if (!SLOT_ID_RE.test(slot)) {
         return jsonResp(400, { error: "invalid_slot" });
+      }
+      const key = request.headers.get("CF-Connecting-IP") || "unknown";
+      const { success } = await env.CLOUD_LIMIT.limit({ key });
+      if (!success) {
+        return jsonResp(429, { error: "rate_limited" });
       }
       const token = (request.headers.get("x-sync-token") || "").trim();
       if (token.length < 8 || token.length > 256) {
