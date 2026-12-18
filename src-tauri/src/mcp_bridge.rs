@@ -846,6 +846,11 @@ impl LocalMcpServerRuntime {
     })
   }
 
+  pub(crate) fn gemini_service(&self) -> Option<Arc<muse_mcp::Service>> {
+    let state = self.gemini.lock().ok()?;
+    if state.enabled && state.error.is_none() { state.cached.clone() } else { None }
+  }
+
   pub(crate) fn muse_requires_manual_approval(&self, id: &str) -> bool {
     self.muse.lock().map_or(true, |m| m.cached.as_ref().is_some_and(|service| service.requires_manual_approval(id)))
   }

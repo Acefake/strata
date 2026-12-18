@@ -7940,42 +7940,23 @@ body,
   background: linear-gradient(135deg, #6366f1, #4f46e5);
 }
 
-.wx-avatar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  border-radius: 6px;
+.wx-gg-cell.wx-provider-avatar,
+.wx-drawer-grid-avatar.wx-provider-avatar,
+.wx-provider-avatar {
+  background: transparent;
 }
 
-.wx-micro-badge {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 18px;
-  height: 18px;
-  padding: 2px;
-  border-radius: var(--control-r);
-  background: #ffffff;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.16);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  box-sizing: border-box;
-}
-
-:root[data-theme="dark"] .wx-micro-badge {
-  background: #1e293b;
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
-}
-
-.wx-micro-logo {
+.wx-chat-logo {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  border-radius: var(--control-r);
+  border-radius: inherit;
+}
+
+.group-provider-tag.wx-chat-logo {
+  display: grid;
+  place-items: center;
+  padding: 0;
 }
 
 .wx-online-pip,
@@ -8492,26 +8473,8 @@ body,
   overflow: hidden;
 }
 
-.wx-gg-cell.cue {
-  background: #0ea5e9;
-}
-
-.wx-gg-cell.hark {
-  background: #6366f1;
-}
-
-.wx-gg-cell.muse {
-  background: #10b981;
-}
-
 .wx-gg-cell.ext {
   background: #8b5cf6;
-}
-
-.wx-gg-cell img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .wx-presence-dot {

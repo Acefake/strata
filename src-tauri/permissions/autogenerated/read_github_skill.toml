@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-github-skill"
+description = "Enables the read_github_skill command without any pre-configured scope."
+commands.allow = ["read_github_skill"]
+
+[[permission]]
+identifier = "deny-read-github-skill"
+description = "Denies the read_github_skill command without any pre-configured scope."
+commands.deny = ["read_github_skill"]

@@ -274,6 +274,7 @@ mod tests {
           service.start(
             mgr.clone(),
             Generate {
+              policy: Default::default(),
               prompt: outcome.into(),
               reference_images: vec![],
               idempotency_key: None,

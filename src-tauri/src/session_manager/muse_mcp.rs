@@ -1,5 +1,6 @@
 pub(crate) mod gemini;
 mod idempotency;
+pub(crate) mod gemini_policy;
 use idempotency::{Claim, Fingerprint, Ledger, Stamp, RETENTION, RUN_LIMIT};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,6 +48,11 @@ fn default_reserve() -> u8 {
 
 #[derive(Default)]
 struct Dispatch {
+  quota: Option<gemini::Quota>,
+  modes: Option<gemini::Modes>,
+  quota_error: Option<(&'static str, u64)>,
+  quota_lock: Arc<Mutex<()>>,
+  gemini_cooldown: [Option<std::time::Instant>; 2],
   image: Option<bool>,
   video: Option<bool>,
   last_used: Option<std::time::Instant>,
@@ -108,6 +114,8 @@ pub(crate) fn tools() -> Value {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Generate {
+  #[serde(skip)]
+  policy: gemini_policy::Policy,
   idempotency_key: Option<String>,
   prompt: String,
   #[serde(default)]
@@ -233,7 +241,7 @@ fn protect_config(file: &fs::File) -> std::io::Result<()> {
   }
 }
 
-fn write_config(path: &Path, cfg: &Config, new: bool) -> Result<()> {
+fn write_config(path: &Path, cfg: &impl Serialize, new: bool) -> Result<()> {
   let tmp = path.with_extension(format!("{}.tmp", Uuid::new_v4()));
   let mut options = fs::OpenOptions::new();
   #[cfg(unix)]
@@ -1122,7 +1130,7 @@ impl Service {
             tokio::select! {
               biased;
               _ = closed.wait_for(|v| *v) => Err("service_disabled"),
-              result = service.generate_gemini(&mgr, &job, &args.prompt, kind, &files) => result,
+              result = service.generate_gemini(&mgr, &job, &args.prompt, kind, &files, &args.policy) => result,
             }
           } else {
             service.generate(&mgr, &job, &args.prompt, &files).await

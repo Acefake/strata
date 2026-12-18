@@ -707,8 +707,17 @@ html, body, body * {
   opacity: 0;
 }
 #app .list-edge .list-toggle svg { width: 14px; height: 14px; }
-/* The native view starts at the measured stage edge and paints above the shell. */
-#app .wx-workspace-body:has(.wx-stage-webview) > .list-edge { margin-right: 11px; }
+/* Keep the toggle on the list side of the native WebView without reserving a gutter. */
+#app .wx-workspace-body:has(.wx-stage-webview) > .list-edge .list-toggle { right: 0; }
+#app .wx-workspace-body:has(.wx-stage-webview) > .wx-middle-col.is-collapsed + .list-edge::before {
+  right: 0;
+}
+/* With both columns hidden, the header is the only space outside the native view. */
+#app .wx-workspace-body:has(.wx-stage-webview) > .wx-rail.is-collapsed + .wx-middle-col.is-collapsed + .list-edge .list-toggle {
+  top: 26px;
+  right: -18px;
+  opacity: 1;
+}
 #app .list-toggle[aria-expanded="false"] svg { transform: rotate(180deg); }
 #app .list-edge::before {
   content: "";

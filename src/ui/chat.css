@@ -96,9 +96,6 @@
   font-size: 12px;
 }
 
-#app .wx-desktop .group-chat-stage .brain-feed { gap: 18px; }
-#app .brain-feed .group-msg.assistant { width: 100%; }
-#app .brain-feed .group-msg-main { width: 100%; min-width: 0; gap: 8px; }
 #app .brain-feed .brain-progress {
   display: flex;
   align-items: center;
@@ -126,10 +123,8 @@
   font-weight: 600;
 }
 #app .brain-feed .brain-progress button.group-progress-sender:hover { text-decoration: underline; }
-#app .brain-feed .brain-progress time { margin-left: auto; font-size: 12px; }
 #app .brain-feed .group-status-pill { background: none; padding: 0; font: inherit; }
 #app .brain-feed .brain-progress .group-status-pill { color: inherit; }
-#app .brain-feed .group-bubble.assistant { width: 100%; border: 0; box-shadow: none; }
 #app .brain-feed .group-bubble.assistant:not(:has(> *)) { display: none; }
 #app .group-bubble.assistant .reply-placeholder {
   display: flex;
@@ -194,31 +189,10 @@
 #app .wx-desktop .cue-direct-stage .group-msg-meta { min-height: 26px; gap: 7px; }
 #app .wx-desktop .cue-direct-stage .group-msg-avatar { width: 30px; flex: none; }
 #app .wx-desktop .cue-direct-stage .group-msg-avatar img { width: 30px; height: 30px; }
-#app .wx-desktop .chat-msg-actions { gap: 3px; margin: 0; }
-#app .wx-desktop .chat-msg-actions .group-pin-icon-btn {
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  color: var(--secondary);
-}
-#app .wx-desktop .chat-msg-actions .group-pin-icon-btn:is(:hover, :focus-visible) {
-  color: var(--ink);
-  background: var(--hover);
-}
-#app .wx-desktop .chat-msg-actions svg { width: 15px; height: 15px; }
-#app .wx-desktop .chat-msg-actions.user button:last-child::after { right: 0; }
-#app .wx-desktop .chat-msg-actions.assistant button:first-child::after { left: 0; }
-@media (hover: hover) {
-  #app .wx-desktop .brain-feed .group-msg:not(:hover, :focus-within) .chat-msg-actions:not(.is-active) {
-    opacity: 0;
-    pointer-events: none;
-  }
-}
-
 /* The message column and editor share the same reading width. */
+#app :is(.group-chat-stage, .cue-direct-modal) { container: chat / inline-size; }
 #app .wx-desktop .group-chat-stage {
   --gutter: max(20px, (100% - 780px) / 2);
-  container: chat / inline-size;
 }
 #app .wx-desktop .group-chat-stage .wx-group-header {
   padding: 0 56px 0 20px;
@@ -227,14 +201,9 @@
 #app .wx-desktop .has-split-corner-btn .group-chat-stage .wx-group-header { padding-right: 94px; }
 #app .wx-desktop .group-chat-stage .group-chat-title { font-size: 16px; font-weight: 600; }
 #app .wx-desktop .wx-stage-corner-actions { top: 10px; }
-#app .wx-desktop .group-chat-stage .group-messages { gap: 22px; padding-block: 22px 28px; }
-#app .wx-desktop .group-msg.user { max-width: 84%; }
 #app .wx-desktop .group-msg.user .chat-user-avatar { display: none; }
-#app .wx-desktop .group-bubble.user { padding: 11px 15px; background: var(--control-fill); }
-#app .wx-desktop .group-msg.assistant { max-width: 100%; gap: 10px; }
 #app .wx-desktop .group-msg-head { min-height: 26px; gap: 7px; }
 #app .wx-desktop .group-msg-name { font-weight: 600; }
-#app .wx-desktop .group-msg .group-bubble.assistant { padding: 0; }
 #app .wx-desktop .group-msg .group-error-box {
   background: transparent;
   border: 0;
@@ -594,4 +563,227 @@
     padding-block: 8px 4px;
   }
   #app .wx-desktop .wx-direct-header .wx-direct-ident { flex-basis: 100%; }
+}
+
+#app .group-msg-text .chat-follow-up {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  height: auto;
+  margin-top: 8px;
+  padding: 6px 10px;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: inherit;
+  line-height: 1.5;
+  color: var(--wx-accent);
+}
+
+/* Shared transcript layout. The bubble sizes to its contents, with room for the action rail. */
+#app .group-messages {
+  --reply-bg: #e9eaeb;
+  --question-bg: #cce5ff;
+  --message-ink: #101216;
+  --message-menu: #f4f9ff;
+  --message-muted: #686e76;
+}
+[data-theme="dark"] #app .group-messages {
+  --reply-bg: #303238;
+  --question-bg: #234a70;
+  --message-ink: #f5f7fa;
+  --message-menu: #282d35;
+  --message-muted: #b9c1cc;
+}
+#app .wx-desktop .group-chat-stage .group-messages {
+  gap: 16px;
+  padding: 22px max(32px, (100% - 780px) / 2) 28px;
+}
+#app .group-messages .group-msg:is(.user,.assistant) {
+  width: fit-content;
+  min-width: 0;
+  max-width: min(100%, 71% + 90px);
+  flex-shrink: 0;
+}
+#app .group-messages .group-msg.user { align-self: flex-end; }
+#app .group-messages .group-msg.assistant { align-self: flex-start; }
+#app .group-messages .group-msg > :is(.group-msg-main,.group-msg-col,.group-msg-user-col) {
+  display: grid;
+  grid-template-columns: minmax(0, auto) max-content;
+  width: fit-content;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 0 6px;
+}
+#app .group-messages .group-msg.user > :is(.group-msg-col,.group-msg-user-col) {
+  grid-template-columns: max-content minmax(0, auto);
+}
+#app .group-messages .group-msg :is(.brain-progress,.group-msg-head,.group-msg-meta) {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-width: 0;
+  margin: 0 12px 4px;
+  color: var(--message-muted);
+  font-size: 12px;
+  line-height: 17px;
+}
+#app .group-messages .group-msg .group-bubble {
+  grid-row: 2;
+  grid-column: 1;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 22px;
+  background: var(--reply-bg);
+  color: var(--message-ink);
+  box-shadow: none;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+#app .group-messages .group-msg .group-bubble.user {
+  grid-column: 2;
+  justify-self: end;
+  background: var(--question-bg);
+}
+#app .group-messages .group-msg .group-msg-text {
+  font-size: 16px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+#app .group-messages .group-msg-text .md-p { margin-block: 0 20px; }
+#app .group-messages .group-msg-text .md-p:last-child { margin-bottom: 0; }
+#app .group-messages .group-msg .group-bubble:has(> .reply-placeholder:only-child) {
+  background: none;
+  padding: 0;
+}
+#app .group-messages .group-msg-quote-ref {
+  color: inherit;
+  border-color: var(--message-muted);
+  background: color-mix(in srgb, var(--message-ink) 6%, transparent);
+}
+#app .group-messages .group-msg .chat-msg-actions {
+  grid-row: 2;
+  grid-column: 2;
+  display: flex;
+  gap: 0;
+  padding: 0;
+  margin: 0;
+  align-items: center;
+  color: var(--message-muted);
+}
+#app .group-messages .group-msg .chat-msg-actions.user { grid-column: 1; }
+#app .group-messages .chat-msg-actions > button,
+#app .group-messages .message-popup button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  width: 28px;
+  height: 30px;
+  min-height: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  box-shadow: none;
+  cursor: pointer;
+  font-size: 14px;
+}
+#app .group-messages .chat-msg-actions button:enabled:is(:hover,:focus-visible) {
+  color: var(--message-ink);
+  background: color-mix(in srgb, var(--message-ink) 7%, transparent);
+}
+#app .group-messages .chat-msg-actions button svg { width: 16px; height: 16px; stroke-width: 1.7; flex: none; }
+#app .group-messages .chat-msg-actions:has(:popover-open) { opacity: 1; pointer-events: auto; }
+#app .group-messages .message-popup {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  box-sizing: border-box;
+  width: min(224px, 100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  border: none;
+  border-radius: 16px;
+  color: var(--message-ink);
+  background: color-mix(in srgb, var(--message-menu) 94%, transparent);
+  backdrop-filter: blur(22px);
+  box-shadow: 0 8px 28px #10192735, 0 2px 6px #10192710;
+  user-select: none;
+}
+#app .group-messages .message-popup:popover-open { display: flex; flex-direction: column; }
+#app .group-messages .message-popup button:disabled { opacity: .5; cursor: default; }
+#app .group-messages .message-popup time { font-size: 12px; color: var(--message-muted); padding: 4px 8px 6px; }
+#app .group-messages .message-popup.options button {
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding-inline: 12px;
+  height: 36px;
+  flex: none;
+}
+#app .group-messages .message-popup.reactions:popover-open { width: auto; flex-direction: row; flex-wrap: wrap; }
+#app .group-messages .message-popup.reactions button { font-size: 19px; width: 36px; height: 36px; }
+@media (hover: hover) {
+  #app .group-messages .group-msg:not(:hover,:focus-within) .chat-msg-actions:not(:has(:popover-open)) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+@container chat (max-width: 560px) {
+  #app .wx-desktop .group-chat-stage .group-messages { padding-inline: 12px; }
+}
+@media (hover: none), (max-width: 640px) {
+  #app .group-messages .group-msg .chat-msg-actions > button { width: 34px; height: 34px; }
+}
+@container chat (max-width: 490px) {
+  #app .group-messages .group-msg:is(.user,.assistant) { max-width: 100%; }
+  #app .group-messages .group-msg:is(.user,.assistant) > :is(.group-msg-main,.group-msg-col,.group-msg-user-col) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #app .group-messages .group-msg .group-bubble.user { grid-column: 1; }
+  #app .group-messages .group-msg .chat-msg-actions:is(.user,.assistant) {
+    grid-column: 1 / -1;
+    grid-row: 3;
+  }
+}
+
+#app .group-messages .message-popup.reactions button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+#app .group-messages .group-msg:has(.message-reaction) {
+  padding-bottom: 20px;
+}
+#app .group-messages .group-bubble > .message-reaction {
+  position: absolute;
+  z-index: 1;
+  right: 4px;
+  bottom: -20px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 26px;
+  padding: 0;
+  border: 2px solid var(--canvas, var(--wx-stage-bg));
+  border-radius: 999px;
+  box-sizing: border-box;
+  background: var(--reply-bg);
+  color: var(--message-ink);
+  font: 15px/1 "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
+  cursor: pointer;
+  user-select: none;
+}
+#app .group-messages .group-bubble.user > .message-reaction {
+  left: 4px;
+  right: auto;
+}
+#app .group-messages .group-bubble > .message-reaction:is(:hover,:focus-visible) {
+  box-shadow: 0 0 0 1px var(--primary);
 }

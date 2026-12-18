@@ -1,5 +1,38 @@
 use super::*;
 
+#[cfg(desktop)]
+#[derive(Default)]
+struct XiaodouLoginWatch {
+  previous: Option<String>,
+}
+
+#[cfg(desktop)]
+impl XiaodouLoginWatch {
+  // A shared profile can already be signed in, or rotate its session without user input.
+  // Verify each distinct session once, without treating it as a request to close the window.
+  fn observe(&mut self, header: &str) -> bool {
+    let session = crate::protocol_xiaodou::extract_xiaodou_session(header);
+    let changed = session.is_some() && self.previous != session;
+    self.previous = session;
+    changed
+  }
+}
+
+#[cfg(all(test, desktop))]
+#[test]
+fn xiaodou_popup_syncs_existing_and_new_sessions_once() {
+  let mut watch = XiaodouLoginWatch::default();
+  assert!(watch.observe("sessionid=old"));
+  assert!(!watch.observe("sessionid=old; unrelated=1"));
+  assert!(watch.observe("sessionid=new"));
+  assert!(!watch.observe("sessionid=new"));
+  assert!(!watch.observe(""));
+  assert!(watch.observe("sessionid=new"));
+  let mut fresh = XiaodouLoginWatch::default();
+  assert!(!fresh.observe(""));
+  assert!(fresh.observe("sid_tt=first"));
+}
+
 impl SessionManager {
   pub(super) async fn read_multi_host_cookie_header(
     &self,
@@ -2242,17 +2275,25 @@ impl SessionManager {
         let _ = platform::configure_desktop_proxy(&wv, proxy_url.clone()).await;
       }
 
-      #[cfg(not(target_os = "macos"))]
-      let _ = &proxy_url;
-
+      // The same label can be reopened while an older status request is in flight.
+      let closed = Arc::new(AtomicBool::new(false));
+      let on_close = closed.clone();
+      popup.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+          on_close.store(true, Ordering::Release);
+        }
+      });
       let mgr = Arc::clone(self);
       let app_bg = app.clone();
       let label_bg = label.clone();
       let key_bg = key.clone();
       tauri::async_runtime::spawn(async move {
-        for _ in 0..500 {
-          tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-          if app_bg.get_webview_window(&label_bg).is_none() {
+        let mut watch = XiaodouLoginWatch::default();
+        for attempt in 0..500 {
+          if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+          }
+          if closed.load(Ordering::Acquire) || app_bg.get_webview_window(&label_bg).is_none() {
             break;
           }
           #[cfg(windows)]
@@ -2271,16 +2312,24 @@ impl SessionManager {
           #[cfg(not(windows))]
           let cookie_hdr_opt = mgr.read_xiaodou_cookie_header_for_key(&app_bg, &key_bg).await.ok();
 
-          if let Some(hdr) = cookie_hdr_opt {
-            if crate::protocol_xiaodou::extract_xiaodou_session(&hdr).is_some() {
-              if let Some(w) = app_bg.get_webview_window(&label_bg) {
-                let _ = w.close();
-              }
-              tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-              let _ = mgr.refresh_lightweight_account_status(&app_bg, key_bg.clone(), true).await;
-              break;
-            }
+          let Some(hdr) = cookie_hdr_opt else { continue };
+          if !watch.observe(&hdr) {
+            continue;
           }
+          use crate::protocol_client::ProtocolOutcome;
+          let status = match crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &hdr).await {
+            ProtocolOutcome::Ok(status) => status,
+            ProtocolOutcome::FallbackWebView(_) => {
+              tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+              watch = XiaodouLoginWatch::default();
+              continue;
+            }
+            _ => continue,
+          };
+          if closed.load(Ordering::Acquire) {
+            break;
+          }
+          mgr.apply_xiaodou_status(&app_bg, key_bg.clone(), status, true).await;
         }
       });
 

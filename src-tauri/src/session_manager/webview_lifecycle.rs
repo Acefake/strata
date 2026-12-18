@@ -1,5 +1,28 @@
 use super::*;
 
+#[cfg(windows)]
+pub(super) const XIAODOU_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(windows)]
+fn xiaodou_visit_needs_refresh(
+  expected: (u64, u64),
+  current: (u64, u64),
+  last_refresh_age: Option<std::time::Duration>,
+) -> bool {
+  expected == current && last_refresh_age.is_none_or(|age| age >= XIAODOU_REFRESH_INTERVAL)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn xiaodou_visit_skips_stale_views_and_recent_refreshes() {
+  let visit = (3, 7);
+  assert!(xiaodou_visit_needs_refresh(visit, visit, None));
+  assert!(!xiaodou_visit_needs_refresh(visit, (4, 7), None));
+  assert!(!xiaodou_visit_needs_refresh(visit, (3, 0), None));
+  assert!(!xiaodou_visit_needs_refresh(visit, visit, Some(std::time::Duration::from_secs(59))));
+  assert!(xiaodou_visit_needs_refresh(visit, visit, Some(XIAODOU_REFRESH_INTERVAL)));
+}
+
 impl SessionManager {
   #[cfg(desktop)]
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
@@ -953,6 +976,25 @@ impl SessionManager {
               let app_bg = app.clone();
               let key_bg = key.clone();
               tauri::async_runtime::spawn(async move {
+                #[cfg(windows)]
+                if key_bg.provider_id.is_xiaodou() {
+                  // Cookie reads can create a temporary WebView2. Avoid it on brief visits.
+                  tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                  let locked = mgr_bg.inner.lock().await;
+                  let current = (
+                    mgr_bg.current_seq.load(Ordering::SeqCst),
+                    mgr_bg.active_view_id.load(Ordering::SeqCst),
+                  );
+                  let age = locked.xiaodou_status_started.get(&key_bg).map(|at| at.elapsed());
+                  if !xiaodou_visit_needs_refresh((next_seq, vid), current, age)
+                    || !locked.store.accounts.iter().any(|a| {
+                      a.provider_id == key_bg.provider_id && a.uuid == key_bg.uuid
+                        && a.lightweight_chat && a.auth_state == AuthState::Authenticated
+                    })
+                  {
+                    return;
+                  }
+                }
                 let _ = mgr_bg.refresh_lightweight_account_status(&app_bg, key_bg, false).await;
               });
             }

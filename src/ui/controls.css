@@ -611,7 +611,9 @@
   inset: auto;
   margin: 0;
   box-sizing: border-box;
-  width: 166px;
+  width: min(214px, 100%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 5px;
   border: 1px solid var(--rule);
   border-radius: var(--control-r);
@@ -632,6 +634,10 @@
   background: transparent;
   font-size: var(--control-font);
   cursor: pointer;
+}
+#app .chat-actions button.separated { position: relative; margin-top: 9px; }
+#app .chat-actions button.separated::before {
+  content: ""; position: absolute; inset: -5px 6px auto; border-top: 1px solid var(--rule);
 }
 #app .chat-actions button.danger { color: #df4545; }
 #app .chat-actions button:is(:hover,:focus-visible) { background: var(--control-fill); }

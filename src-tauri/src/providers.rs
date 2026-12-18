@@ -335,7 +335,7 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
       ],
     },
     builtin_web_provider(
-      "gemini", "Gemini", "https://gemini.google.com/agent", &["gemini.google.com", "accounts.google.com"],
+      "gemini", "Gemini", "https://gemini.google.com/app", &["gemini.google.com", "accounts.google.com"],
     ),
   ]
 }
@@ -516,7 +516,7 @@ fn gemini_builtin_needs_no_custom_site() {
   let spec = resolve_provider(&id).unwrap();
   assert!(spec.info.enabled && !spec.info.is_custom);
   assert_eq!(builtin_provider_specs().iter().filter(|p| p.info.id == id).count(), 1);
-  assert_eq!(spec.info.entry_url, "https://gemini.google.com/agent");
+  assert_eq!(spec.info.entry_url, "https://gemini.google.com/app");
   let decision = |raw| classify_top_level_url(&spec, &Url::parse(raw).unwrap(), false);
   assert_eq!(decision(&spec.info.entry_url), NavigationDecision::AllowHttps);
   assert_eq!(decision("https://accounts.google.com/"), NavigationDecision::AllowHttps);

@@ -1,0 +1,49 @@
+#gem-policy-toggle { align-self: flex-start; }
+#gem-policy {
+  container-type: inline-size;
+  min-width: 0;
+  margin: 2px 0 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  color: var(--text-main);
+  font-size: 12px;
+}
+:is(#gem-policy, .gem-drawer-quota) small { color: var(--text-sub); font-size: 11px; font-variant-numeric: tabular-nums; }
+#gem-policy .gem-table { background: var(--surface); border: 1px solid var(--border); border-radius: var(--control-r); margin-bottom: 6px; }
+#gem-policy .gem-row { display: grid; grid-template-columns: minmax(0,1fr) repeat(2,minmax(100px,24%)); padding: 9px 10px; gap: 10px; align-items: center; }
+#gem-policy .gem-row + .gem-row { border-top: 1px solid var(--border); }
+#gem-policy .gem-head { color: var(--text-sub); font-weight: 500; }
+#gem-policy .gem-name, #gem-policy .gem-row label { display: grid; gap: 4px; min-width: 0; }
+#gem-policy .gem-name strong { overflow-wrap: anywhere; font-weight: 500; }
+#gem-policy .modal-input { width: 100%; min-width: 0; box-sizing: border-box; font: inherit; }
+#gem-policy input.modal-input { padding: 5px 8px; height: 30px; }
+#app #gem-policy textarea { resize: vertical; height: 82px; min-height: 78px; line-height: 1.55; }
+#gem-policy .gem-mobile-label { display: none; }
+#gem-policy .mcp-btn-row { align-items: center; }
+#gem-policy .gem-spacer { flex: 1; }
+#gem-policy .gem-saved { color: var(--primary); }
+#gem-policy :focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+@container (max-width: 385px) {
+  #gem-policy .gem-row { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #gem-policy .gem-name { grid-column: 1 / -1; }
+  #gem-policy .gem-head { display: none; }
+  #gem-policy .gem-mobile-label { display: block; color: var(--text-sub); }
+}
+
+#gem-policy .gem-auto { grid-template-columns: minmax(0,1fr) repeat(2,minmax(122px,27%)); }
+:is(#gem-policy, .gem-drawer-quota) .gem-metric { display: grid; gap: 5px; min-width: 0; font-variant-numeric: tabular-nums; }
+:is(#gem-policy, .gem-drawer-quota) .gem-metric > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; }
+:is(#gem-policy, .gem-drawer-quota) progress { width: 100%; height: 5px; appearance: none; border: 0; }
+:is(#gem-policy, .gem-drawer-quota) progress::-webkit-progress-bar { background: var(--border); border-radius: 5px; }
+:is(#gem-policy, .gem-drawer-quota) progress::-webkit-progress-value { background: var(--online); border-radius: 5px; }
+#gem-limits summary { cursor: pointer; font-weight: 500; }
+#gem-limits .modal-desc { margin: 8px 0; }
+@container (max-width: 455px) {
+  #gem-policy .gem-auto { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  #gem-policy .gem-auto .gem-name { grid-column: 1 / -1; }
+}
+.gem-drawer-quota .gem-metric + .gem-metric { margin-top: 12px; }

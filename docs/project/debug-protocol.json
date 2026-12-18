@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": 3,
-  "updatedAt": "2026-12-18T04:05:55+00:00",
+  "version": 9,
+  "updatedAt": "2026-12-18T05:14:18+00:00",
   "entries": [
     {
       "id": "entry-no-media-dbfd795b",
@@ -20,6 +20,54 @@
       "lastMatchedAt": "2026-12-17T15:43:03+00:00"
     },
     {
+      "id": "entry-cloud-sync-not-confi-96445219",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "cloud_sync_not_configured",
+        "messagePattern": "cloud_sync_not_configured",
+        "fileContext": "relay-worker/src/index.js"
+      },
+      "rootCause": "云同步旧版本允许未配置部署密钥时首次写入并绑定任意令牌。旧元数据不能区分历史部署密钥和独立槽位令牌。",
+      "verifiedFix": "新槽位要求配置 32 至 256 字符的 CLOUD_SYNC_TOKEN。旧槽位默认校验当前部署密钥，仅原先使用独立槽位令牌的部署可开启 LEGACY_SLOT_TOKENS。使用 node --test relay-worker/cloud.test.mjs 验证密钥轮换、旧槽位和限流。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T02:36:17+00:00",
+      "lastMatchedAt": "2026-12-18T02:36:17+00:00"
+    },
+    {
+      "id": "entry-github-update-403-19d6f5bd",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "GITHUB_UPDATE_403",
+        "messagePattern": "GitHub API HTTP 403",
+        "fileContext": null
+      },
+      "rootCause": "发布缺少 latest.json，客户端回退到 GitHub API 时收到 403。旧 Mac 更新器无法安装 PKG。",
+      "verifiedFix": "随安装包发布 latest.json。PKG 使用 macos-arm64 键，旧版引导手动下载，新版检查 SHA-256 后打开安装器。已核对 v1.0.1 清单和更新器测试。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T02:43:51+00:00",
+      "lastMatchedAt": "2026-12-18T02:43:51+00:00"
+    },
+    {
+      "id": "entry-gemini-probe-http2-r-06b9a377",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "GEMINI_PROBE_HTTP2_RESET",
+        "messagePattern": "error sending request for url \\(https://gemini\\.google\\.com/app\\)",
+        "fileContext": "src-tauri/src/platform.rs"
+      },
+      "rootCause": "出口 IP 查询与站点探测独立。本机 reqwest 0.13.5 对 Gemini 的 HTTP/2 HEAD 和 GET 收到 PROTOCOL_ERROR，未返回状态码。",
+      "verifiedFix": "仅为 gemini.google.com 账号测速指定 HTTP/1.1，保留代理和证书校验。系统网络下两轮测速均返回 HTTP 200。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T03:44:38+00:00",
+      "lastMatchedAt": "2026-12-18T03:44:38+00:00"
+    },
+    {
       "id": "entry-generation-failed-or-4a9b6849",
       "kind": "reactive",
       "signature": {
@@ -34,6 +82,54 @@
       "occurrences": 1,
       "createdAt": "2026-12-18T04:05:55+00:00",
       "lastMatchedAt": "2026-12-18T04:05:55+00:00"
+    },
+    {
+      "id": "entry-gemini-login-probe-2897598f",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "GEMINI_LOGIN_PROBE",
+        "messagePattern": "Gemini.*(待登录账号|登录态失效)",
+        "fileContext": "src-tauri/src/session_manager/webview_scripts.rs"
+      },
+      "rootCause": "Gemini 未进入身份探测分支，Agent 收起侧栏时账号控件不可见。",
+      "verifiedFix": "为 Gemini 网页单独检测 Google 账号信号，使用原有状态同步与手动备注保护。实机确认 Agent 页面和 authenticated 状态。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T04:09:19+00:00",
+      "lastMatchedAt": "2026-12-18T04:09:19+00:00"
+    },
+    {
+      "id": "entry-muse-noise-ws-tls-f9f5729e",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "muse_noise_ws_tls",
+        "messagePattern": "Muse Noise WS 连接失败.*TLS error.*connection closed via error",
+        "fileContext": "src-tauri/src/protocol_muse.rs"
+      },
+      "rootCause": "旧版 Muse 群聊未设置账号代理时，WebSocket 会绕过系统代理直连。在直连网关受阻的网络下，TLS 握手可能被重置。仅凭错误文字不能确定原因，先核对失败提示中的连接路径。",
+      "verifiedFix": "账号代理优先，否则按 HTTPS 网关匹配系统代理及排除项。用 noise_gateway_tunnels_tls_through_system_proxy_without_account_proxy 核对 CONNECT 目标和 TLS ClientHello。该测试不覆盖 macOS 系统代理发现和真实群聊收发。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T04:12:48+00:00",
+      "lastMatchedAt": "2026-12-18T04:12:48+00:00"
+    },
+    {
+      "id": "entry-gemini-media-downloa-706fc44b",
+      "kind": "reactive",
+      "signature": {
+        "stage": "runtime",
+        "errorCode": "GEMINI_MEDIA_DOWNLOAD",
+        "messagePattern": "Gemini.*(download_failed|mode_unavailable)",
+        "fileContext": "src-tauri/src/session_manager/muse_mcp/gemini.rs"
+      },
+      "rootCause": "网页工具选择器未能确认生成模式。协议返回的图片需要跨域重定向，视频使用独立的 Google 下载域名。",
+      "verifiedFix": "改用账号隔离会话提交协议请求。下载逐跳检查目标并读取该地址适用的会话信息。使用同轮原始结果验证 JPEG 和 MP4 解码。",
+      "tags": [],
+      "occurrences": 1,
+      "createdAt": "2026-12-18T05:14:18+00:00",
+      "lastMatchedAt": "2026-12-18T05:14:18+00:00"
     }
   ],
   "rules": []

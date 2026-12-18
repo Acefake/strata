@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-gemini-account-modes"
+description = "Enables the gemini_account_modes command without any pre-configured scope."
+commands.allow = ["gemini_account_modes"]
+
+[[permission]]
+identifier = "deny-gemini-account-modes"
+description = "Denies the gemini_account_modes command without any pre-configured scope."
+commands.deny = ["gemini_account_modes"]

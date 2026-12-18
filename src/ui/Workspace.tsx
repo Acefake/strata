@@ -2,7 +2,7 @@ import { type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import {
-  ContactRound, UsersRound, MessageCircle, NotebookPen, PanelLeft, ChevronLeft, Settings,
+  ContactRound, UsersRound, MessageCircle, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
   Command, Laptop, SlidersVertical, Minus, Plus, Square, UserRound, X,
 } from "lucide-react";
 import { t } from "../i18n";
@@ -10,6 +10,7 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { StatusBar } from "./StatusBar";
 import { HtmlRegion } from "./HtmlRegion";
 import { Notebook, type NotebookProps } from "./Notebook";
+import { SkillCenter, type SkillsProps } from "./SkillCenter";
 import "./utilities.css";
 
 import { Button, ListColumn, type ColumnProps } from "./Controls";
@@ -48,7 +49,7 @@ function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
           {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
         </span>
       </Button>
-      {([["contacts", ContactRound, t("通讯录")], ["notes", NotebookPen, t("笔记本")]] as const).map(([id, icon, label]) =>
+      {([["contacts", ContactRound, t("通讯录")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")]] as const).map(([id, icon, label]) =>
         <Button key={id} icon={icon} label={label} data-desktop-tab={id} aria-pressed={tab === id}
           className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}/>)}
       <span className="rail-divider" aria-hidden="true"/>
@@ -117,12 +118,13 @@ function AccountEmpty({ provider }: { provider: Empty }) {
 }
 
 type WorkspaceProps = {
+  skills?: SkillsProps;
   dialogOwner: object;
   bar?: Bar; column?: ColumnProps; notebook?: NotebookProps; mobileChat?: boolean; content: string; right?: string; empty?: Empty;
   overlays: string; dialog: string; onClose: () => void; blocked: boolean;
 };
 
-function Workspace({ bar, column, notebook, mobileChat, content, right, empty, overlays, dialog, onClose, blocked, revision, dialogKey }: WorkspaceProps & { revision: number; dialogKey: number }) {
+function Workspace({ bar, column, notebook, skills, mobileChat, content, right, empty, overlays, dialog, onClose, blocked, revision, dialogKey }: WorkspaceProps & { revision: number; dialogKey: number }) {
   const shell = bar ? "desktop-shell wx-desktop is-" + bar.platform
     : "mobile-shell wx-mobile" + (mobileChat ? "" : " mobile-im-shell");
   // Legacy view fragments still own their event bindings and streaming DOM patches.
@@ -144,6 +146,7 @@ function Workspace({ bar, column, notebook, mobileChat, content, right, empty, o
       </div>}
       {content && stage}
       {notebook && <Notebook key={"notes-" + revision} {...notebook}/>}
+      {skills && <SkillCenter {...skills}/>}
       {empty && <AccountEmpty key={revision} provider={empty}/>}
       {right && fragment("right", right)}
     </div> : stage}

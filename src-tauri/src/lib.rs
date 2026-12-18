@@ -1667,6 +1667,77 @@ async fn get_local_mcp_status(
 }
 
 #[tauri::command]
+async fn read_github_skill(webview: tauri::Webview, path: String) -> Result<String, String> {
+  if webview.label() != "manager" || !path.ends_with("/SKILL.md") || path.len() > 1024
+    || path.split('/').count() < 4
+    || path.split('/').any(|s| matches!(s, "" | "." | "..") || s.contains(['\\', '?', '#', '%']))
+  {
+    return Err("无效的 GitHub 技能路径".into());
+  }
+  let client = platform::new_reqwest_client_builder()
+    .redirect(reqwest::redirect::Policy::none())
+    .timeout(std::time::Duration::from_secs(25))
+    .build().map_err(|e| e.to_string())?;
+  let mut res = client.get(format!("https://raw.githubusercontent.com/{path}"))
+    .send().await.map_err(|_| "无法连接 GitHub，请检查网络")?;
+  if !res.status().is_success() {
+    return Err(format!("无法读取公开的 SKILL.md（HTTP {}）", res.status()));
+  }
+  let bytes = protocol_client::read_media_bytes(&mut res, 512 * 1024).await.ok_or("文件为空、过大或读取失败")?;
+  String::from_utf8(bytes).map_err(|_| "请使用 UTF-8 文本".into())
+}
+
+#[tauri::command]
+async fn gemini_account_modes(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  app: tauri::AppHandle,
+  uuid: String,
+  select: Option<String>,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换 Gemini 模式".into());
+  }
+  #[cfg(desktop)]
+  {
+    session_manager::muse_mcp::gemini::account_modes(&mgr, &app, uuid, select).await.map_err(String::from)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, app, uuid, select);
+    Err("Gemini 网页模式仅支持桌面端".into())
+  }
+}
+
+#[tauri::command]
+async fn gemini_policy_settings(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  update: Option<serde_json::Value>,
+  quota_uuid: Option<String>,
+) -> Result<serde_json::Value, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以配置 Gemini MCP".into());
+  }
+  #[cfg(desktop)]
+  {
+    if let Some(uuid) = quota_uuid {
+      if update.is_some() {
+        return Err("invalid_arguments".into());
+      }
+      return session_manager::muse_mcp::gemini::drawer_quota(&mgr, &app, uuid).await.map_err(String::from);
+    }
+    session_manager::muse_mcp::gemini_policy::settings(&mgr, update).await.map_err(String::from)
+  }
+  #[cfg(not(desktop))]
+  {
+    let _ = (mgr, update, app, quota_uuid);
+    Err("Gemini MCP 仅支持桌面端".into())
+  }
+}
+
+#[tauri::command]
 async fn update_local_mcp_server(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -3393,6 +3464,9 @@ pub fn run() {
       clear_runtime_logs,
       get_local_mcp_status,
       update_local_mcp_server,
+      gemini_account_modes,
+      read_github_skill,
+      gemini_policy_settings,
       upsert_mcp_server,
       delete_mcp_server,
       test_mcp_server,

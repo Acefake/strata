@@ -577,6 +577,8 @@ fn is_gemini_media_target(url: &url::Url) -> bool {
   url.scheme() == "https" && url.port().is_none() && url.username().is_empty() && url.password().is_none()
     && url.host_str().is_some_and(|host| {
       matches!(host, "gemini.google.com" | "lh3.google.com" | "video.google.com" | "contribution.usercontent.google.com")
+        // Gemini's lh3 /gg-dl/ links redirect here for the generated image.
+        || (host == "work.fife.usercontent.google.com" && url.path().starts_with("/rd-gg-dl/"))
         || host.ends_with(".googleusercontent.com") || host.ends_with(".googlevideo.com")
     })
 }
@@ -690,6 +692,8 @@ async fn fetch_media_response_inner(
     let mut request = client.get(url.clone());
     if let Some(view) = gemini_view {
       if !is_gemini_media_target(&url) {
+        #[cfg(debug_assertions)]
+        eprintln!("Gemini media: rejected host {:?}", url.host_str());
         return None;
       }
       request = request.header(reqwest::header::REFERER, "https://gemini.google.com/");
@@ -707,6 +711,10 @@ async fn fetch_media_response_inner(
       request = request.header(reqwest::header::COOKIE, cookie_header);
     }
     let response = request.send().await.ok()?;
+    #[cfg(debug_assertions)]
+    if gemini_view.is_some() {
+      eprintln!("Gemini media: {} HTTP {}", url.host_str().unwrap_or_default(), response.status());
+    }
     if response.status().is_success() {
       return Some(response);
     }
@@ -766,6 +774,11 @@ mod tests {
   fn gemini_download_validates_each_destination() {
     let allowed = |s| is_gemini_media_target(&url::Url::parse(s).unwrap());
     assert!(allowed("https://lh3.googleusercontent.com/a"));
+    assert!(allowed("https://work.fife.usercontent.google.com/rd-gg-dl/image"));
+    assert!(!allowed("https://work.fife.usercontent.google.com/other/image"));
+    assert!(!allowed("https://other.usercontent.google.com/rd-gg-dl/image"));
+    assert!(!allowed("https://work.fife.usercontent.google.com.example.org/rd-gg-dl/image"));
+    assert!(!allowed("http://work.fife.usercontent.google.com/rd-gg-dl/image"));
     assert!(allowed("https://v.googlevideo.com/b"));
     assert!(!allowed("http://lh3.googleusercontent.com/a"));
     assert!(!allowed("https://lh3.google.com.example.org/a"));

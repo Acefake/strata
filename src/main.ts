@@ -1,11 +1,16 @@
+import type { ChatAction } from "./ui/Controls";
 /// <reference types="vite/client" />
 import { isUpgrade, settingsKeywords } from "./ui/settingsHelpers";
 import { version as appVersion } from "../src-tauri/tauri.conf.json";
 import licenseText from "../LICENSE?raw";
 import { resendGroupMessage } from "./modules/group-chat";
+import { appendFollowUp, renderFollowUps } from "./modules/chat/followUp";
+import { isReactionTurn, markReactionTurn, reactionRequest } from "./modules/chat/reaction";
+import { bindMessageTools, messageTools, reactionBadge } from "./ui/messageTools";
 import { AccountTopics } from "./ui/accountTopics";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { readGeminiDrawerQuota, bindGeminiDrawerQuota, bindGeminiEditor, renderGeminiEditor, type GeminiEditor } from "./ui/geminiPolicy";
 import { escapeHtml, getLanguage, setLanguage, t, tBackend, tHtml } from "./i18n";
 
 function localizeProviderName(prov: Pick<ProviderInfo, "name"> | null | undefined): string {
@@ -29,6 +34,8 @@ import "./ui/settings.css";
 import { bindContactOrder } from "./ui/contactOrder";
 import { choices, segments, stagePill } from "./ui/templateControls";
 import { renderWorkspace } from "./ui/Workspace";
+import { orderedSkills, skillBar, skillIcon, welcome } from "./ui/skillComposer";
+import { instruction, remember, type Skill } from "./modules/chat/skills";
 import { patchHtml } from "./ui/HtmlRegion";
 import { attachLiquidLens } from "./liquid_glass";
 import {
@@ -461,6 +468,7 @@ type ModalMode =
       localBrainKeysDraft: string[];
       cuPerms?: DesktopPermissionStatus | null;
       localMcpEnabledDraft: boolean;
+      geminiEditor: GeminiEditor;
       localMcpPortDraft: number;
       localMcpStatus?: LocalMcpStatus | null;
       mcpNameDraft: string;
@@ -1278,7 +1286,8 @@ function renderMessageMediaHtml(
     localPath?: string | null;
     textPreview?: string | null;
     sizeBytes?: number | null;
-  }>
+  }>,
+  { imageOnly = false } = {}
 ): string {
   if (!mediaItems || mediaItems.length === 0) return "";
   const cards = mediaItems
@@ -1316,7 +1325,7 @@ function renderMessageMediaHtml(
               title="${escapeHtml(m.name || t("点击查看大图"))}"
             >${imgTag}</button>
             ${
-              m.localPath
+              m.localPath && !imageOnly
                 ? `<div class="group-media-doc-ops"><button class="mini-link-btn" data-media-save-cache="${safeCache}" data-media-save-name="${safeName}" type="button">${tHtml("保存")}</button></div>`
                 : ""
             }
@@ -1882,7 +1891,7 @@ const {
   ICON_PROXY_STATUS, ICON_REFRESH, ICON_EDIT, ICON_TRASH, ICON_USER_PLUS, ICON_UPDATE,
   ICON_SETTINGS, ICON_THEME_DARK, ICON_THEME_LIGHT, ICON_THEME_SYSTEM, ICON_BOLT, ICON_SORT,
   ICON_GROUP, ICON_SEND, ICON_THUMBTACK, ICON_PIN, ICON_SYNC, ICON_QR_SCAN, ICON_COPY,
-  ICON_QUOTE, ICON_SEARCH, ICON_EXPORT, ICON_CONTACTS, ICON_ME, ICON_PLUS, ICON_GRIP_SIX,
+  ICON_SEARCH, ICON_EXPORT, ICON_CONTACTS, ICON_ME, ICON_PLUS, ICON_GRIP_SIX,
   ICON_CHAT_BUBBLE, ICON_MORE_DOTS, ICON_PANEL_LEFT_CLOSE, ICON_PANEL_RIGHT_OPEN,
   ICON_PANEL_RIGHT_CLOSE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT,
   ICON_DASHBOARD, ICON_TEMPLATE, ICON_HISTORY, ICON_BRAIN, ICON_NOTEBOOK_SM
@@ -2960,6 +2969,7 @@ function findSplitExtensionTab() {
 }
 
 function isDesktopSplitWorkspaceActive(): boolean {
+  if (desktopTab === "skills") return false;
   if (!snapshot || isMobilePlatform(snapshot.platform)) return false;
   const splitTab = findSplitExtensionTab();
   if (!splitTab || desktopTab === splitTab.id || findDesktopExtensionTab(desktopTab)?.fullWidthStage) {
@@ -3245,7 +3255,7 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
 }
 
 function isLibraryTab(): boolean {
-  return desktopTab === "notes";
+  return desktopTab === "notes" || desktopTab === "skills";
 }
 
 function emptyFilterProvider(state: ManagerSnapshot): ProviderInfo | undefined {
@@ -3903,26 +3913,10 @@ function renderGroupAvatarGrid(
   const cells = members
     .map((m) => {
       const meta = resolveMemberMeta(state, m);
-      const avUrl = resolveAccountAvatarUrl(meta.acc);
-      if (avUrl) {
-        return `<span class="wx-gg-cell"><img src="${escapeHtml(avUrl)}" alt="" /></span>`;
-      }
+      const avatar = renderMemberAvatarContent(state, meta.acc ?? m);
+      if (avatar) return `<span class="wx-gg-cell wx-provider-avatar">${avatar}</span>`;
       const ch = Array.from((meta.alias || "A").trim())[0] || "A";
-      const pid = m.providerId;
-      const tone =
-        pid === "cue"
-          ? "cue"
-          : pid === "hark"
-            ? "hark"
-            : pid === "muse"
-              ? "muse"
-              : pid === "xiaodou"
-                ? "xiaodou"
-                : pid === "dot"
-                  ? "dot"
-                  : pid === "api" || pid === "cli"
-                  ? "ext"
-                  : "default";
+      const tone = meta.isExternal ? "ext" : "default";
       return `<span class="wx-gg-cell ${tone}">${escapeHtml(ch.toUpperCase())}</span>`;
     })
     .join("");
@@ -4702,12 +4696,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
       activityMs,
       html: `
         <div class="wx-chat-row ${active ? "active" : ""} ${switching ? "switching" : ""} ${pinned ? "pinned" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}" ${canDragChatRow(pinned) ? `draggable="true"` : ""}>
-          <div class="wx-chat-avatar ${isAlertSub ? "warn" : ""}">
-            ${(() => {
-              const av = resolveAccountAvatarUrl(acc);
-              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
-            })()}
-            <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
+          <div class="wx-chat-avatar wx-provider-avatar ${isAlertSub ? "warn" : ""}">
+            ${renderAccountAvatarContent(acc, prov)}
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>
           <div class="wx-chat-body">
@@ -4940,11 +4930,8 @@ function renderDesktopContactsTab(
                             ].filter(Boolean);
                             return `
                               <div class="wx-contact-row account-row ${active ? "active" : ""} ${switching ? "switching" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" ${canReorderAccs ? `draggable="true"` : ""}>
-                                <div class="wx-contact-avatar ${isAlertSub ? "warn" : ""}">
-                                  ${(() => {
-                                    const av = resolveAccountAvatarUrl(acc);
-                                    return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
-                                  })()}
+                                <div class="wx-contact-avatar wx-provider-avatar ${isAlertSub ? "warn" : ""}">
+                                  ${renderAccountAvatarContent(acc, p)}
                                   ${renderPresencePip(presence)}
                                 </div>
                                 <div class="wx-contact-meta">
@@ -5115,6 +5102,155 @@ function editNote(note?: NonNullable<ManagerSnapshot["notes"]>[number]): void {
   });
 }
 
+function editChatAccount(acc: AccountRecord) {
+  return setModal({
+    kind: "rename",
+    account: acc,
+    draft: acc.autoAlias ? "" : acc.alias,
+    proxyDraft: acc.proxyUrl ?? "",
+    proxyViaRelayDraft: Boolean(acc.proxyViaRelay),
+    proxyPoolIdDraft: acc.proxyPoolId ?? "",
+    proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "",
+    timezoneDraft: acc.timezone ?? "",
+    cookieDraft: "",
+    lightweightChat: Boolean(acc.lightweightChat),
+  });
+}
+
+async function deleteDirectTopic(activeDirectPid: ProviderId, activeCueUuid: string, topicId: string) {
+  const activeDraftKey = `${activeDirectPid}:${activeCueUuid}`;
+  if (switchingTopicKey) return;
+  const clearing = topicId === "__current__";
+  if (clearing && loadingDirectAttachments.has(activeDraftKey)) {
+    throw new Error(t("正在读取附件，请稍后再试。"));
+  }
+  if (clearing && (cueDirectDrafts[activeDraftKey]?.trim() || directAttachedFiles[activeDraftKey]?.length)) {
+    throw new Error(t("当前新对话有未发送的内容，请先发送或清空后再切换话题。"));
+  }
+  const generation = navSwitchGen;
+  const searchRevision = directSearchRevision;
+  switchingTopicKey = activeDraftKey;
+  try {
+    rerenderPreservingScroll();
+    const next = await invoke<ManagerSnapshot>("delete_direct_chat_topic", {
+      providerId: activeDirectPid,
+      uuid: activeCueUuid,
+      topicId,
+    });
+
+    if (generation !== navSwitchGen) return;
+    snapshot = next;
+    if (clearing && next.activeAccount?.providerId === activeDirectPid && next.activeAccount.uuid === activeCueUuid) {
+      if (searchRevision === directSearchRevision) {
+        directSearchOpen = false;
+        directSearchQuery = "";
+      }
+      directTopicsOpen = false;
+    }
+  } finally {
+    switchingTopicKey = null;
+  }
+}
+
+function chatRowActions(state: ManagerSnapshot, row: DOMStringMap): ChatAction[] {
+  const actions: ChatAction[] = [];
+  const add = (icon: ChatAction["icon"], label: string, run: ChatAction["run"], divider = false, danger = false) =>
+    actions.push({ icon, label: t(label), divider, danger, run: async () => {
+      try { await run(); } catch (error) { showInlineNotice(String(error)); }
+    } });
+  const group = state.groupChats.find(g => g.id === row.selectGroupId);
+  const account = state.accounts.find(a => a.providerId === row.providerId && a.uuid === row.switchUuid);
+  const ext = findDirectExternalAgentById(state, row.desktopExtId);
+  if (!group && !account && !ext) return actions;
+  const providerId: ProviderId = account?.providerId ?? (ext?.kind === "openai_api" ? "api" : "cli");
+  const uuid = account?.uuid ?? ext?.id ?? "";
+  const key = { providerId, uuid };
+  const select = async () => {
+    const current = () => group ? snapshot?.activeGroupId === group.id :
+      !snapshot?.activeGroupId && snapshot?.activeAccount?.providerId === providerId && snapshot.activeAccount.uuid === uuid;
+    viewMode = group ? "groups" : "provider";
+    if (!current()) {
+      const ok = group ? await callCommand("select_group_chat", { groupId: group.id })
+        : await callCommand("switch_account", key);
+      if (!ok || !current()) return false;
+    }
+    return true;
+  };
+  const details = async (tasks = false) => {
+    if (!await select()) return;
+    await setDesktopDrawerOpen(true);
+    if (!canShowDesktopDrawer()) showInlineNotice(t("请加宽窗口以查看详情"));
+    else if (tasks && snapshot?.activeGroupId === group?.id)
+      document.querySelector(".wx-detail-drawer .wx-drawer-section-head")?.scrollIntoView({ block: "nearest" });
+  };
+  if (group) {
+    add("details", "查看群聊详情", () => details());
+    add("members", "编辑群名与成员", () => openEditGroupModal(group));
+    if (hasProExtensions()) add("tasks", "查看任务卡", () => details(true));
+    if (group.messages.length) {
+      add("export", "导出聊天记录 (MD)", () =>
+        exportConversationMarkdown(group.name + ".md", t("群聊：{0}", group.name), group.messages, "group:" + group.id), true);
+      add("clear", "清空群聊记录", async () => {
+        if (groupSending || group.messages.some(m => ["queued", "sending", "streaming", "waiting_approval"].includes(m.status)))
+          return showInlineNotice(t("发送中…"));
+        if (window.confirm(t("确定清空群聊「{0}」的聊天记录？此操作无法撤销。", group.name)))
+          await callCommand("clear_group_messages", { groupId: group.id });
+      }, true, true);
+    }
+    add("remove", "删除群聊", () => setModal({ kind: "delete-group", group }), !group.messages.length, true);
+    return actions;
+  }
+  const name = account ? localizeAccountAlias(account.alias) : ext!.name;
+  const native = !account || usesNativeDirectStage(account);
+  const chat = native ? state.cueDirectChats?.find(c => (c.providerId ?? "cue") === providerId && c.accountUuid === uuid) : undefined;
+  if (chat && (chat.messages.length || chat.threadUrl)) {
+    add("new", "新建对话", async () => {
+      if (!await select() || !snapshot) return;
+      directTopicsOpen = false;
+      if (await changeDirectTopic(snapshot, providerId, uuid)) rerenderPreservingScroll();
+    });
+  }
+  add("details", account ? "查看详情与额度" : "查看详情", () => details());
+  if (account) {
+    const geminiQuota = providerId === "gemini" && account.authState === "authenticated";
+    add("refresh", geminiQuota ? "刷新账号额度" : native ? "刷新账号状态" : "刷新账号页面", async () => {
+      if (geminiQuota) {
+        const quota = await readGeminiDrawerQuota(uuid, true);
+        showInlineNotice(t(quota ? "「{0}」额度已更新" : "「{0}」额度暂不可用", name));
+      } else if (native || await select()) {
+        await callCommand("reload_account", key);
+      }
+    });
+    if (providerId === "xiaodou" || (supportsWebProtocolSwitch(providerId) &&
+      (account.authState === "authenticated" || account.lightweightChat))) {
+      add("mode", native ? "切换网页隔离模式" : "切换轻量原生对话", () => {
+        cueStageError = "";
+        return callCommand("set_account_lightweight_chat", { ...key, enabled: !native });
+      });
+    }
+    add("edit", "编辑账号", () => editChatAccount(account), true);
+  } else if (ext && state.externalAgents?.some(a => a.id === uuid)) {
+    add("edit", "编辑直连配置", () => openExternalAgentsModal(ext), true);
+  }
+  add("copy", account ? "复制账号名称" : "复制名称", async () => {
+    await navigator.clipboard.writeText(name);
+    showInlineNotice(t("已复制"));
+  });
+  if (chat?.messages.length) {
+    add("export", "导出聊天记录 (MD)", () => exportConversationMarkdown(
+      t("{0}-对话记录.md", name), t("{0} 单聊记录", name), chat.messages,
+      `direct:${providerId}:${uuid}:${chat.activeTopicId ?? ""}`), true);
+    add("clear", "清空当前对话记录", async () => {
+      if (topicBusy(chat) || cueDirectSending) return showInlineNotice(t("发送中…"));
+      if (!window.confirm(t("确定清空「{0}」当前对话的本地记录？历史话题会保留，此操作无法撤销。", name))) return;
+      await deleteDirectTopic(providerId, uuid, "__current__");
+      rerenderPreservingScroll();
+    }, true, true);
+  }
+  if (account) add("remove", "移除该账号", () => setModal({ kind: "remove", account }), !chat?.messages.length, true);
+  return actions;
+}
+
 function desktopColumn(state: ManagerSnapshot, provider: ProviderInfo) {
   const extTab = findDesktopExtensionTab(desktopTab);
   const extCtx = extTab ? buildDesktopExtensionContext(state) : null;
@@ -5161,10 +5297,7 @@ function desktopColumn(state: ManagerSnapshot, provider: ProviderInfo) {
       toggleDesktopPin(id);
       rerenderPreservingScroll();
     },
-    onRemove(providerId: string, uuid: string) {
-      const account = state.accounts.find(a => a.providerId === providerId && a.uuid === uuid);
-      if (account) void setModal({ kind: "remove", account });
-    },
+    actionsFor: (row: DOMStringMap) => chatRowActions(snapshot ?? state, row),
     menu: renderDesktopQuickMenu(state) + renderConflictsHtml(state), body: bodyHtml,
   };
 }
@@ -5296,15 +5429,12 @@ function renderDesktopDetailDrawer(
                   ? `data-desktop-ext-id="${escapeHtml(m.uuid)}"`
                   : `data-provider-id="${escapeHtml(m.providerId)}" data-switch-uuid="${escapeHtml(m.uuid)}"`;
                 const ch = Array.from((meta.alias || "A").trim())[0] || "A";
-                const accRec = !isExternalProviderId(m.providerId) ? findAccountRecord(state, m) : undefined;
-                const mPresence = accRec ? resolveAccountPresence(state, accRec) : null;
+                const avatar = renderMemberAvatarContent(state, meta.acc ?? m);
+                const mPresence = meta.acc ? resolveAccountPresence(state, meta.acc) : null;
                 return `
                   <button class="wx-drawer-grid-item" ${memberAttr} title="${escapeHtml(`${meta.alias} (${meta.providerShort})${role ? ` · ${role}` : ""}`)}" type="button">
-                    <span class="wx-drawer-grid-avatar">
-                      ${(() => {
-                        const av = resolveAccountAvatarUrl(accRec);
-                        return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" />` : `<span>${escapeHtml(ch.toUpperCase())}</span>`;
-                      })()}
+                    <span class="wx-drawer-grid-avatar${avatar ? " wx-provider-avatar" : ""}">
+                      ${avatar || escapeHtml(ch.toUpperCase())}
                       ${mPresence ? renderPresencePip(mPresence) : ""}
                     </span>
                     <span class="wx-drawer-grid-name">${escapeHtml(meta.alias)}</span>
@@ -5410,7 +5540,10 @@ function renderDesktopDetailDrawer(
         </div>
 
         ${
-          acc.quotaDetail
+          acc.providerId === "gemini" && acc.authState === "authenticated"
+            ? `<div class="wx-drawer-section-title">${tHtml("可用额度")}</div>
+               <div class="wx-drawer-card gem-drawer-quota" data-gem-quota="${escapeHtml(acc.uuid)}" aria-live="polite">${tHtml("加载中…")}</div>`
+            : acc.quotaDetail
             ? `<div class="wx-drawer-section-title">${tHtml("额度与套餐")}</div>
                <div class="wx-drawer-card">${renderQuotaDetailPanel(acc.quotaDetail, quotaState.status, quotaState.extraDepleted, "drawer")}</div>`
             : acc.quotaText
@@ -5477,6 +5610,72 @@ function renderDesktopLeftStageSplitBtn(): string {
     return `<button class="wx-hdr-btn icon-only" data-expand-split-side="right" title="${tHtml("展开右侧社交")}" aria-label="${tHtml("展开右侧社交")}" type="button">${ICON_PANEL_RIGHT_OPEN}</button>`;
   }
   return "";
+}
+
+type GeminiMode = "chat" | "task";
+type GeminiModeInfo = { modes: Record<GeminiMode, boolean>; preferred: GeminiMode };
+let geminiModeRequest: {
+  uuid: string;
+  navigation: number;
+  topicId?: string | null;
+  result: Promise<GeminiModeInfo>;
+} | undefined;
+
+function bindGeminiModes(signal: AbortSignal): void {
+  const host = document.querySelector<HTMLElement>("[data-gemini-modes]");
+  const uuid = host?.dataset.geminiModes;
+  if (!host || !uuid) {
+    geminiModeRequest = undefined;
+    return;
+  }
+  const chat = snapshot?.cueDirectChats?.find(item => item.providerId === "gemini" && item.accountUuid === uuid);
+  const topicId = chat?.activeTopicId;
+  const detecting = () => {
+    host.innerHTML = segments("wx-mode-opt", [{ label: t("检测中"), selected: false, disabled: true }]);
+  };
+  const request = (select?: GeminiMode) => {
+    const result = invoke<GeminiModeInfo>("gemini_account_modes", { uuid, select: select ?? null });
+    geminiModeRequest = { uuid, navigation: navSwitchGen, topicId, result };
+    return result;
+  };
+  const draw = (info: GeminiModeInfo) => {
+    if (signal.aborted || !host.isConnected) return;
+    const busy = topicBusy(chat);
+    const labels = { chat: t("对话"), task: t("任务") };
+    const available = (Object.keys(labels) as GeminiMode[]).filter(mode => info.modes[mode]);
+    host.innerHTML = segments("wx-mode-opt", available.map(mode => ({
+      label: labels[mode], selected: info.preferred === mode,
+      disabled: info.preferred === mode || cueDirectSending || busy,
+      title: t("切换此账号的协议发送模式"),
+      data: { "gemini-select": mode },
+    })));
+  };
+  const failed = () => {
+    if (!signal.aborted) host.innerHTML = segments("wx-mode-opt", [
+      { label: t("重新检测模式"), selected: false, title: t("未能读取 Gemini 权限，点击重试") },
+    ]);
+  };
+  // Snapshot redraws belong to the same visit. Every navigation and topic change starts a new probe.
+  const pending = geminiModeRequest?.uuid === uuid && geminiModeRequest.navigation === navSwitchGen &&
+    geminiModeRequest.topicId === topicId
+    ? geminiModeRequest.result : request();
+  detecting();
+  void pending.then(draw).catch(failed);
+  host.addEventListener("click", async event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+    if (!button || button.disabled || cueDirectSending || host.hasAttribute("aria-busy")) return;
+    const mode = button.dataset.geminiSelect as GeminiMode | undefined;
+    host.setAttribute("aria-busy", "true");
+    detecting();
+    try {
+      draw(await request(mode));
+    } catch {
+      failed();
+      if (!signal.aborted) showInlineNotice(t("Gemini 模式不可用，请检查登录状态后重试"));
+    } finally {
+      host.removeAttribute("aria-busy");
+    }
+  }, { signal });
 }
 
 function renderModeSwitch(account: AccountRecord, protocol: boolean): string {
@@ -6162,9 +6361,29 @@ function resolveAccountAvatarUrl(
   return undefined;
 }
 
+type AvatarAccount = AccountKey & { avatarUrl?: string | null };
+
+function renderAccountAvatarContent(
+  account: AvatarAccount,
+  provider: ProviderInfo | undefined
+): string {
+  const url = account.avatarUrl?.trim();
+  if (url) {
+    return `<img src="${escapeHtml(url)}" class="wx-chat-logo" alt="" draggable="false" />`;
+  }
+  return provider ? renderProviderLogo(provider, "wx-chat-logo") : "";
+}
+
+function renderMemberAvatarContent(
+  state: ManagerSnapshot,
+  member: AvatarAccount
+): string {
+  return renderAccountAvatarContent(member, state.providers.find((p) => p.id === member.providerId));
+}
+
 function renderMemberAvatarNode(
-  _state: ManagerSnapshot,
-  acc: AccountRecord | undefined,
+  state: ManagerSnapshot,
+  key: AvatarAccount | null | undefined,
   fallbackName: string,
   extraClass = "",
   externalKind?: ExternalAgentKind
@@ -6174,13 +6393,9 @@ function renderMemberAvatarNode(
     const badge = externalKind === "openai_api" ? "API" : "CLI";
     return `<div class="avatar ${extCls} ${escapeHtml(extraClass)}">${badge}</div>`;
   }
-  const avUrl = resolveAccountAvatarUrl(acc);
-  if (avUrl) {
-    return `<div class="avatar has-photo ${escapeHtml(extraClass)}"><img src="${escapeHtml(avUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`;
-  }
-  const cls = acc ? acc.providerId : "custom";
-  const initial = Array.from((acc?.alias || fallbackName).trim())[0]?.toUpperCase() || "#";
-  return `<div class="avatar ${cls} ${escapeHtml(extraClass)}">${escapeHtml(initial)}</div>`;
+  const avatar = key ? renderMemberAvatarContent(state, key) : "";
+  const initial = Array.from(fallbackName.trim())[0]?.toUpperCase() || "#";
+  return `<div class="avatar ${avatar ? "wx-provider-avatar" : "custom"} ${escapeHtml(extraClass)}">${avatar || escapeHtml(initial)}</div>`;
 }
 
 function effectiveSwitchingKey(state: ManagerSnapshot): AccountKey | null {
@@ -6217,15 +6432,6 @@ function renderCategoryIcon(
   }
   const initial = Array.from(cat.label.trim())[0]?.toUpperCase() || "A";
   return `<span class="group-provider-tag">${escapeHtml(initial)}</span>`;
-}
-
-function computeAvatarText(acc: AccountRecord): string {
-  if (acc.autoAlias) {
-    return "@";
-  }
-  const clean = acc.alias.trim();
-  const first = Array.from(clean)[0];
-  return first ? first.toUpperCase() : "#";
 }
 
 function splitQuotaValue(raw: string): { main: string; note: string | null } {
@@ -9079,7 +9285,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           return `
             <div class="role-row">
               <div class="role-member-meta">
-                ${renderMemberAvatarNode(state, meta.acc, meta.alias, "mini", meta.ext?.kind)}
+                ${renderMemberAvatarNode(state, meta.acc ?? meta.key, meta.alias, "mini", meta.ext?.kind)}
                 <span class="role-member-name">${escapeHtml(meta.alias)}</span>
                 <span class="group-provider-tag">${escapeHtml(meta.providerShort)}</span>
               </div>
@@ -9549,6 +9755,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <button id="mcp-gemini-copy" class="mini-btn" type="button" ${!localMcpSt.geminiRunning || !localMcpSt.geminiToken ? "disabled" : ""}>${tHtml("复制 Gemini 连接配置")}</button>
           <span class="modal-desc">${tHtml("配置含专用密钥，生成会消耗账号额度。")}</span>
         </div>
+        ${renderGeminiEditor(bModal.geminiEditor)}
         ${localMcpSt.geminiError ? `<div class="mcp-test-err">${escapeHtml(localMcpSt.geminiError)}</div>` : ""}
       </div>` : ""}
       <div class="mcp-section-box">
@@ -9826,7 +10033,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
             <div class="brain-footer-right">
               <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
-              <button id="brain-save-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? t("保存中...") : t("保存")}</button>
+              ${activeTab === "mcp" && bModal.geminiEditor.open
+                ? `<button id="gem-policy-save" class="btn primary" type="button" ${bModal.geminiEditor.busy || !bModal.geminiEditor.data ? "disabled" : ""}>${tHtml("保存额度与知识库")}</button>`
+                : `<button id="brain-save-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? t("保存中...") : t("保存")}</button>`}
             </div>
           </div>
         </div>
@@ -11211,6 +11420,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
 
 function renderAccountRowHtml(
   state: ManagerSnapshot,
+  provider: ProviderInfo,
   acc: AccountRecord,
   idx: number,
   totalCount: number,
@@ -11222,7 +11432,6 @@ function renderAccountRowHtml(
   const switchingKey = effectiveSwitchingKey(state);
   const switching = isSameKey(switchingKey, acc);
   const active = !switching && isSameKey(state.activeAccount, acc);
-  const avatarText = computeAvatarText(acc);
   const isCustomAcc = isCustomProviderId(acc.providerId);
   const isLoggedOut = !isCustomAcc && acc.authState === "logged_out";
   const pageError = isLoggedOut ? null : findAccountPageError(state, acc);
@@ -11335,16 +11544,6 @@ function renderAccountRowHtml(
     .filter(Boolean)
     .join(" ");
 
-  const avatarClass = [
-    "avatar",
-    acc.autoAlias ? "pending-identity" : acc.providerId,
-  ].join(" ");
-
-  const resolvedAvatarUrl = resolveAccountAvatarUrl(acc);
-  const avatarNodeHtml = resolvedAvatarUrl
-    ? `<div class="avatar has-photo"><img src="${escapeHtml(resolvedAvatarUrl)}" class="avatar-photo" alt="" draggable="false" /></div>`
-    : `<div class="${avatarClass}">${escapeHtml(avatarText)}</div>`;
-
   const showManualAliasHint =
     !isLoggedOut &&
     !hasPageError &&
@@ -11356,7 +11555,7 @@ function renderAccountRowHtml(
     <div class="${rowClass}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" ${!isMobile && canReorder ? `draggable="true"` : ""}>
       <div class="account-header">
         <div class="avatar-wrap">
-          ${avatarNodeHtml}
+          <div class="avatar wx-provider-avatar">${renderAccountAvatarContent(acc, provider)}</div>
           ${switching ? `<span class="avatar-spinner"></span>` : ""}
           ${active ? `<span class="status-dot ${isLoggedOut ? "offline" : hasPageError ? "error" : ""}"></span>` : ""}
         </div>
@@ -11590,12 +11789,8 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
       activityMs,
       html: `
         <div class="wx-chat-row wx-mob-chat-row ${active ? "active" : ""} ${pinned ? "pinned" : ""} ${switching ? "switching" : ""} ${presence.state === "limited" ? "is-limited" : ""}" data-provider-id="${escapeHtml(acc.providerId)}" data-switch-uuid="${escapeHtml(acc.uuid)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}">
-          <div class="wx-chat-avatar ${isAlertSub ? "warn" : ""}">
-            ${(() => {
-              const av = resolveAccountAvatarUrl(acc);
-              return av ? `<img src="${escapeHtml(av)}" alt="" class="wx-avatar-img" draggable="false" />` : `<span>${escapeHtml(computeAvatarText(acc))}</span>`;
-            })()}
-            <span class="wx-micro-badge">${renderProviderLogo(prov, "wx-micro-logo")}</span>
+          <div class="wx-chat-avatar wx-provider-avatar ${isAlertSub ? "warn" : ""}">
+            ${renderAccountAvatarContent(acc, prov)}
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : renderPresencePip(presence)}
           </div>
           <div class="wx-chat-body">
@@ -11802,7 +11997,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
                             const meta = resolveMemberMeta(state, m);
                             return renderMemberAvatarNode(
                               state,
-                              meta.acc,
+                              meta.acc ?? meta.key,
                               meta.alias || t("成员"),
                               "group-mini-avatar",
                               meta.ext?.kind
@@ -11886,6 +12081,7 @@ function renderMobileContactsTab(state: ManagerSnapshot): string {
                           .map((acc, idx) =>
                             renderAccountRowHtml(
                               state,
+                              p,
                               acc,
                               idx,
                               filteredAccs.length,
@@ -12501,8 +12697,9 @@ function chatPage(state: ManagerSnapshot, owner: string, recent: GroupChatMessag
   const loaded = earlierMessages?.messages ?? [];
   const before = earlierMessages ? earlierMessages.from : start;
   const matches = (m: GroupChatMessage) => matchesChatSearch(m, query);
-  const messages = query ? recent.filter(matches) : recent;
-  const history = query ? loaded.filter(matches) : loaded;
+  const visible = (m: GroupChatMessage) => query ? matches(m) : !isReactionTurn(owner, m);
+  const messages = recent.filter(visible);
+  const history = loaded.filter(visible);
   return {
     owner, messages, history, before,
     visible: messages.length + history.length, total: recent.length + loaded.length,
@@ -12529,9 +12726,11 @@ function renderHistory({ owner, before, history }: ReturnType<typeof chatPage>):
       <div class="group-msg-col">
         <div class="group-msg-head">${escapeHtml(name)} · ${escapeHtml(formatChatDividerTime(message.createdAtMs))}</div>
         <div class="group-bubble ${role}">
-          <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(content || message.error || "", [])}</div>
+          <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(content || message.error || "", [], owner.startsWith("direct:") && role === "assistant" ? "reply" : undefined)}</div>
           ${renderMessageMediaHtml(message.media ?? [])}
+          ${reactionBadge(owner, message.id)}
         </div>
+        ${transcriptTools(message)}
       </div>
     </div>`;
   }).join("");
@@ -12591,21 +12790,59 @@ async function loadHistory(button: HTMLButtonElement): Promise<void> {
 }
 
 
-function renderDirectMessageActions(msg: GroupChatMessage, mobile: boolean): string {
+async function sendMessageReaction(owner: string, id: string, emoji: string): Promise<void> {
+  const state = snapshot;
+  if (!state || switchingTopicKey) throw new Error(t("请等待会话切换完成"));
+  const recent = getRecentMessagesForOwner(state, owner);
+  const message = recent.find(m => m.id === id) ??
+    (earlierMessages?.owner === owner ? earlierMessages.messages.find(m => m.id === id) : undefined);
+  const request = message && reactionRequest(state, owner, message, emoji);
+  if (!request) throw new Error(t("无法确定接收表情的 AI，请选择一条 AI 回复"));
+  const direct = request.command === "send_direct_message";
+  if (request.busy || (direct ? cueDirectSending : groupSending)) {
+    throw new Error(t("请等当前回复完成后再发送表情"));
+  }
+  const navigation = navSwitchGen;
+  if (direct) cueDirectSending = true;
+  else groupSending = true;
+  try {
+    if (request.command === "send_direct_message" && request.args.providerId === "gemini" &&
+        geminiModeRequest?.uuid === request.args.uuid) {
+      const pending = geminiModeRequest.result;
+      await pending;
+      if (navigation !== navSwitchGen || pending !== geminiModeRequest?.result || switchingTopicKey ||
+          !snapshot || !reactionRequest(snapshot, owner, message, emoji)) {
+        throw new Error(t("请等待会话切换完成"));
+      }
+    }
+    const next = await invoke<ManagerSnapshot>(request.command, request.args);
+    const sent = getRecentMessagesForOwner(next, owner).find(m =>
+      m.role === "user" && m.content === request.args.content && !recent.some(previous => previous.id === m.id));
+    if (sent) markReactionTurn(owner, sent.id);
+    if (navigation === navSwitchGen) {
+      snapshot = next;
+      forceChatScrollBottomKeys.add(request.scrollKey);
+    }
+  } finally {
+    if (direct) cueDirectSending = false;
+    else groupSending = false;
+    rerenderPreservingScroll();
+  }
+}
+
+function transcriptTools(msg: GroupChatMessage, extras = "", group = false): string {
+  const time = formatChatDividerTime(msg.createdAtMs);
+  return messageTools(msg.role === "user" ? "user" : "assistant",
+    time === formatShortTime(msg.createdAtMs) ? t("今天 {0}", time) : time,
+    Boolean(msg.content.trim()), extras, group ? msg.id : undefined);
+}
+
+function renderDirectMessageActions(msg: GroupChatMessage): string {
   const id = escapeHtml(msg.id);
-  const action = (attr: string, label: string, icon: string, disabled = false) =>
-    `<button class="${mobile ? "mini-link-btn" : "group-pin-icon-btn"}" ${attr}="${id}" type="button"
-      aria-label="${label}" data-tooltip="${label}" ${disabled ? "disabled" : ""}>${mobile ? label : icon}</button>`;
-  const buttons = [];
-  if (msg.content.trim()) {
-    buttons.push(action("data-copy-direct-msg-id", tHtml("复制"), ICON_COPY),
-      action("data-save-note-direct-id", tHtml("存笔记"), ICON_NOTEBOOK_SM));
-  }
-  const user = msg.role === "user";
-  if (user && (buttons.length || msg.media?.length)) {
-    buttons.push(action("data-resend-direct-msg-id", tHtml("重发"), ICON_REFRESH, cueDirectSending));
-  }
-  return buttons.length ? `<div class="chat-msg-actions ${user ? "user" : "assistant"}">${buttons.join("")}</div>` : "";
+  const note = msg.content.trim() ? `<button data-save-note-direct-id="${id}" type="button">${ICON_NOTEBOOK_SM}${tHtml("存笔记")}</button>` : "";
+  const resend = msg.role === "user" && (note || msg.media?.length)
+    ? `<button data-resend-direct-msg-id="${id}" type="button" ${cueDirectSending ? "disabled" : ""}>${ICON_REFRESH}${tHtml("重发")}</button>` : "";
+  return transcriptTools(msg, note + resend);
 }
 
 function swapDirectTopicDraft(key: string, previous: string | undefined, after: CueDirectChatRecord, roleIds: string[]) {
@@ -12684,6 +12921,7 @@ async function changeDirectTopic(state: ManagerSnapshot, providerId: ProviderId,
 }
 
 function renderEmptyChat(state: ManagerSnapshot, members: AccountKey[], title: string, description: string): string {
+  if (!isMobilePlatform(state.platform)) return welcome(state);
   const icons = new Map<string, string>();
   for (const member of members) {
     const brain = member.providerId === "api" && member.uuid === getLocalBrainChannelId(state);
@@ -12746,8 +12984,9 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                       <div class="group-bubble user">
                         ${userMediaHtml}
                         ${msg.content.trim() ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(msg.content, [])}</div>` : ""}
+                        ${reactionBadge(owner, msg.id)}
                       </div>
-                      ${renderDirectMessageActions(msg, isMobile)}
+                      ${renderDirectMessageActions(msg)}
                     </div>
                     ${renderUserAvatarHtml()}
                   </div>
@@ -12766,9 +13005,11 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                           ? `<span class="group-status-pill err">${tHtml("发送失败")}</span>`
                           : "";
               const mediaItems = msg.media ?? [];
-              const mediaHtml = renderMessageMediaHtml(mediaItems);
+              const imageOnly = cfg.providerId === "gemini" && mediaItems.length > 0 &&
+                mediaItems.every((item) => item.kind === "image");
+              const mediaHtml = renderMessageMediaHtml(mediaItems, { imageOnly });
               const hasNoteActions = (msg.noteActions?.length ?? 0) > 0;
-              const displayDirectContent = hasNoteActions
+              const displayDirectContent = imageOnly ? "" : hasNoteActions
                 ? stripNoteActionBlocksForDisplay(msg.content)
                 : msg.content;
               const noteActionsHtml = renderAiNoteActionsHtml(
@@ -12779,7 +13020,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
               );
               const placeholder = renderReplyPlaceholder(msg, Boolean(displayDirectContent.trim() || mediaHtml || hasNoteActions));
               const bodyContent = (displayDirectContent.trim()
-                ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayDirectContent, [])}</div>`
+                ? `<div class="group-msg-text md-rendered">${renderMessageTextWithMentions(displayDirectContent, [], msg.status === "streaming" ? "stream" : "reply")}</div>`
                 : "") + mediaHtml;
               const approvalHtml =
                 msg.status === "waiting_approval" && msg.pendingApproval
@@ -12811,11 +13052,8 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
               const mobileMeta = isMobile && progressLabel
                 ? `<div class="group-msg-meta">${progressLabel}</div>`
                 : "";
-              const progress = isMobile ? "" : `
-                <div class="brain-progress">
-                  ${progressLabel ? `<span role="status">${progressLabel}</span>` : ""}
-                  <time>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</time>
-                </div>`;
+              const progress = !isMobile && progressLabel
+                ? `<div class="brain-progress"><span role="status">${progressLabel}</span></div>` : "";
               return `
                 ${timeDividerHtml}
                 <div class="group-msg assistant" data-msg-id="${escapeHtml(msg.id)}">
@@ -12828,9 +13066,10 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                       ${approvalHtml}
                       ${noteActionsHtml}
                       ${errHtml}
+                      ${reactionBadge(owner, msg.id)}
                     </div>
                     ${progress}
-                    ${renderDirectMessageActions(msg, isMobile)}
+                    ${renderDirectMessageActions(msg)}
                   </div>
                 </div>
               `;
@@ -12957,7 +13196,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
         <div class="group-input-row">
           <button id="direct-attach-btn" class="btn direct-attach-btn" type="button" title="${escapeHtml(attachTitle)}" ${cueDirectSending ? "disabled" : ""}>${isMobile ? "+" : uiIcons.ICON_ATTACH}</button>
-          <button id="direct-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>
+          ${isMobile ? `<button id="direct-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>` : skillBar(state)}
           <button id="direct-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           <div class="composer-input-box">
             ${attachTrayHtml}
@@ -13164,7 +13403,9 @@ function renderNativeDirectStageCard(
     const presenceDotHtml = `<span class="wx-hdr-presence ${presence.state}" title="${escapeHtml(presence.label)}"></span>`;
     const modeSegHtml = !canSwitchWebView
       ? stagePill("mode", t("⚡ 原生协议").replace("⚡", "").trim(), "proto", t("{0} 原生协议通道", isCue ? "Cue" : isDot ? "Dot" : t("小豆")))
-      : renderModeSwitch(acc, true);
+      : renderModeSwitch(acc, true) + (acc.providerId === "gemini"
+        ? `<div class="wx-mode-seg" role="group" aria-label="${tHtml("Gemini 协议模式")}" data-gemini-modes="${escapeHtml(acc.uuid)}"></div>`
+        : "");
     const quotaPillHtml =
       presence.state === "limited"
         ? stagePill("quota", t("已限额{0}", presence.resetText ? ` · ${presence.resetText}` : ""), "critical")
@@ -13736,6 +13977,7 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
     localBrainKeysDraft: [...(cu?.localBrainAgentKeys ?? [])],
     cuPerms: null,
     localMcpEnabledDraft: Boolean(lm?.enabled),
+    geminiEditor: {},
     localMcpPortDraft: lm?.port ?? 19732,
     localMcpStatus: null,
     mcpNameDraft: "",
@@ -14135,7 +14377,12 @@ function renderMarkdownBlocks(segment: string, memberAliases: string[]): string 
   return out.join("");
 }
 
-function renderMessageTextWithMentions(content: string, memberAliases: string[]): string {
+function renderMessageTextWithMentions(content: string, memberAliases: string[], direct?: "reply" | "stream"): string {
+  const prose = (text: string) => renderMarkdownBlocks(text, memberAliases);
+  const renderProse = (text: string) => direct
+    ? renderFollowUps(text, direct === "stream", prose, ({ label, query }) =>
+        `<button type="button" class="wx-tool-chip chat-follow-up" data-follow-up="${escapeHtml(query)}" title="${escapeHtml(query)}">${escapeHtml(label)}</button>`)
+    : prose(text);
   const normalized = content.replace(/\r\n/g, "\n");
   const fenceRegex = /```([a-zA-Z0-9_.+-]*)[ \t]*\n([\s\S]*?)```/g;
   let out = "";
@@ -14143,7 +14390,7 @@ function renderMessageTextWithMentions(content: string, memberAliases: string[])
   let match: RegExpExecArray | null;
   while ((match = fenceRegex.exec(normalized)) !== null) {
     if (match.index > cursor) {
-      out += renderMarkdownBlocks(normalized.slice(cursor, match.index), memberAliases);
+      out += renderProse(normalized.slice(cursor, match.index));
     }
     const lang = match[1]?.trim() || "text";
     const code = match[2].replace(/\n$/, "");
@@ -14155,15 +14402,15 @@ function renderMessageTextWithMentions(content: string, memberAliases: string[])
   if (openMatch) {
     const before = tail.slice(0, openMatch.index);
     if (before) {
-      out += renderMarkdownBlocks(before, memberAliases);
+      out += renderProse(before);
     }
     const lang = openMatch[1]?.trim() || "text";
     const code = openMatch[2];
     out += `<div class="md-code-block"><div class="md-code-head"><span class="md-code-lang">${escapeHtml(lang)}</span><button class="md-copy-code-btn" type="button">${tHtml("复制代码")}</button></div><pre class="md-pre"><code>${escapeHtml(code)}</code></pre></div>`;
   } else if (tail) {
-    out += renderMarkdownBlocks(tail, memberAliases);
+    out += renderProse(tail);
   }
-  return out || renderPlainTextWithMentions(content, memberAliases);
+  return out || (direct === "stream" ? "" : renderPlainTextWithMentions(content, memberAliases));
 }
 
 function formatReviewStageChain(labels: string[]): string {
@@ -14501,9 +14748,10 @@ function renderGroupMessagesHtml(
                 : !userMediaHtml
                   ? `<div class="group-msg-text md-rendered"></div>`
                   : "";
-              const quoteUserBtnHtml = msg.content.trim()
-                ? `<button class="group-pin-icon-btn" data-quote-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("引用回复")}" aria-label="${tHtml("引用回复")}" type="button">${ICON_QUOTE}</button>`
-                : "";
+              const groupUserTools = transcriptTools(msg, `
+                <button data-resend-group-msg-id="${escapeHtml(msg.id)}" type="button" ${groupSending ? "disabled" : ""}>${ICON_REFRESH}${tHtml("重发")}</button>
+                <button data-save-note-group-id="${escapeHtml(msg.id)}" type="button">${ICON_NOTEBOOK_SM}${tHtml("存笔记")}</button>
+                <button data-pin-msg-id="${escapeHtml(msg.id)}" type="button">${ICON_PIN}${tHtml("沉淀到共享上下文")}</button>`, true);
               return `
                 ${timeDividerHtml}
                 <div class="group-msg user" data-msg-id="${escapeHtml(msg.id)}">
@@ -14513,14 +14761,9 @@ function renderGroupMessagesHtml(
                       ${quotedRefHtml}
                       ${userTextHtml}
                       ${userMediaHtml}
-                      <div class="group-save-ctx-wrap">
-                        <button class="group-pin-icon-btn" data-resend-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("重发消息")}" aria-label="${tHtml("重发消息")}" type="button" ${groupSending ? "disabled" : ""}>${ICON_REFRESH}</button>
-                        ${quoteUserBtnHtml}
-                        <button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button>
-                        <button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>
-                        <button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>
-                      </div>
+                      ${reactionBadge(page.owner, msg.id)}
                     </div>
+                    ${groupUserTools}
                   </div>
                   ${renderUserAvatarHtml()}
                 </div>
@@ -14606,18 +14849,10 @@ function renderGroupMessagesHtml(
             );
             const isSyncing = syncingMsgIds.has(msg.id);
             const syncBtnHtml = canSyncReply
-              ? `<button class="group-pin-icon-btn ${isSyncing ? "is-spinning" : ""}" data-sync-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("同步最新回复（不重发）")}" aria-label="${tHtml("同步最新回复")}" type="button" ${isSyncing ? "disabled" : ""}>${ICON_REFRESH}</button>`
-              : "";
-            const pinBtnHtml = msg.content.trim()
-              ? `<button class="group-pin-icon-btn" data-pin-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("沉淀到共享上下文")}" aria-label="${tHtml("沉淀到共享上下文")}" type="button">${ICON_PIN}</button>`
-              : "";
-            const quoteBtnHtml = msg.content.trim()
-              ? `<button class="group-pin-icon-btn" data-quote-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("引用回复")}" aria-label="${tHtml("引用回复")}" type="button">${ICON_QUOTE}</button>`
-              : "";
-            const copyBtnHtml = msg.content.trim()
-              ? `${quoteBtnHtml}<button class="group-pin-icon-btn" data-copy-group-msg-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("复制消息")}" aria-label="${tHtml("复制消息")}" type="button">${ICON_COPY}</button><button class="group-pin-icon-btn" data-save-note-group-id="${escapeHtml(msg.id)}" data-tooltip="${tHtml("存到笔记本")}" aria-label="${tHtml("存到笔记本")}" type="button">${ICON_NOTEBOOK_SM}</button>`
-              : "";
-            const messageActions = copyBtnHtml + syncBtnHtml + pinBtnHtml;
+              ? `<button class="${isSyncing ? "is-spinning" : ""}" data-sync-msg-id="${escapeHtml(msg.id)}" type="button" ${isSyncing ? "disabled" : ""}>${ICON_REFRESH}${tHtml("同步最新回复")}</button>` : "";
+            const messageActions = transcriptTools(msg, syncBtnHtml + (msg.content.trim() ? `
+              <button data-save-note-group-id="${escapeHtml(msg.id)}" type="button">${ICON_NOTEBOOK_SM}${tHtml("存笔记")}</button>
+              <button data-pin-msg-id="${escapeHtml(msg.id)}" type="button">${ICON_PIN}${tHtml("沉淀到共享上下文")}</button>` : ""), true);
 
             const groupApprovalCard =
               msg.status === "waiting_approval" && msg.pendingApproval
@@ -14681,7 +14916,7 @@ function renderGroupMessagesHtml(
               <div class="group-msg assistant" data-msg-id="${escapeHtml(msg.id)}">
                 ${isMobile ? `
                 <button class="group-msg-avatar-btn" type="button" title="${memberTitle}" ${jumpAttrs}>
-                  ${renderMemberAvatarNode(state, meta?.acc, senderDisplayName, "", meta?.ext?.kind)}
+                  ${renderMemberAvatarNode(state, meta?.acc ?? senderKey, senderDisplayName, "", meta?.ext?.kind)}
                 </button>
                 ` : ""}
                 <div class="${isMobile ? "group-msg-col" : "group-msg-main"}">
@@ -14703,8 +14938,9 @@ function renderGroupMessagesHtml(
                       ${canContinueCommander ? `<button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" data-continue-commander type="button">${tHtml("继续指挥")}</button>` : ""}
                       ${canSummarizeAgain ? `<button class="mini-btn" data-retry-msg-id="${escapeHtml(msg.id)}" type="button">${tHtml("重新汇总")}</button>` : ""}
                     </div>` : ""}
-                    ${isMobile && messageActions ? `<div class="group-save-ctx-wrap ${isSyncing ? "is-active" : ""}">${messageActions}</div>` : ""}
+                    ${reactionBadge(page.owner, msg.id)}
                   </div>
+                  ${messageActions}
                   ${isMobile ? "" : `
                     <div class="brain-progress">
                       ${jumpAttrs
@@ -14712,9 +14948,7 @@ function renderGroupMessagesHtml(
                         : `<span class="group-progress-sender">${escapeHtml(senderLabel)}</span>`}
                       ${!placeholder && progressLabel ? `<span role="status">${progressLabel}</span>` : ""}
                       ${msg.autoRoutedChannel ? `<small title="${tHtml("由渠道按剩余额度自动选号")}">${tHtml("自动选号")}</small>` : ""}
-                      <time>${escapeHtml(formatChatDividerTime(msg.createdAtMs))}</time>
                     </div>
-                    ${messageActions ? `<div class="chat-msg-actions assistant${isSyncing ? " is-active" : ""}">${messageActions}</div>` : ""}
                   `}
                 </div>
               </div>
@@ -14906,7 +15140,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 const selectedIdx = selectedTargets.findIndex((t) => sameAccountKey(t, m.key));
                 const activeTarget = selectedIdx >= 0;
                 const orderPrefix = workflowMode === "review" && activeTarget ? `${selectedIdx + 1}·` : "";
-                return `<button class="group-target-chip ${activeTarget ? "active" : ""}" data-group-target-provider="${escapeHtml(m.key.providerId)}" data-group-target-uuid="${escapeHtml(m.key.uuid)}" type="button" title="${escapeHtml(cat.label)} · @${escapeHtml(m.alias)}" aria-pressed="${activeTarget}">${renderMemberAvatarNode(state, m.acc?.avatarUrl ? m.acc : undefined, m.alias, "target-avatar", m.ext?.kind)}<span>${orderPrefix}@${escapeHtml(m.alias)}</span></button>`;
+                return `<button class="group-target-chip ${activeTarget ? "active" : ""}" data-group-target-provider="${escapeHtml(m.key.providerId)}" data-group-target-uuid="${escapeHtml(m.key.uuid)}" type="button" title="${escapeHtml(cat.label)} · @${escapeHtml(m.alias)}" aria-pressed="${activeTarget}">${renderMemberAvatarNode(state, m.acc ?? m.key, m.alias, "target-avatar", m.ext?.kind)}<span>${orderPrefix}@${escapeHtml(m.alias)}</span></button>`;
               })
               .join("")}
           </div>
@@ -15247,7 +15481,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               >${escapeHtml(draftVal)}</textarea>
             </div>
             <button id="group-attach-btn" class="btn direct-attach-btn" type="button" title="${tHtml(isMobilePlatform(state.platform) ? "附加图片或文件（单次最多 6 个，单文件 ≤ 50MB）" : "附加图片或文件（≤ 50MB 直接上传，> 50MB 自动按本地路径引用；最多 6 个）")}" ${groupSending ? "disabled" : ""}>${uiIcons.ICON_ATTACH}</button>
-            <button id="group-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("Prompt 快捷指令模板（输入 / 呼出）")}">${ICON_TEMPLATE}</button>
+            ${isMobile ? `<button id="group-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("Prompt 快捷指令模板（输入 / 呼出）")}">${ICON_TEMPLATE}</button>` : skillBar(state)}
             <button id="group-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
             ${desktopToolbar}
             <button id="group-send-btn" class="btn primary group-send-btn" type="button" title="${tHtml(groupSending ? "发送中…" : "发送")}" aria-label="${tHtml(groupSending ? "发送中…" : "发送")}" ${groupSending ? "disabled" : ""}>${ICON_SEND}</button>
@@ -15483,7 +15717,19 @@ function render(): void {
       } : undefined,
       empty: empty ? { id: empty.id, name: localizeProviderName(empty), shortName: localizeProviderShortName(empty),
         noAccounts: Boolean(filtered), logo: renderProviderLogo(empty) } : undefined,
-      column: !hideEmptyPlatformList(snapshot) && desktopTab !== "notes" && !fullWidthExtStage && splitLeftVisible
+      skills: desktopTab === "skills" ? {
+        templates: snapshot.promptTemplates ?? [],
+        tools: snapshot.settings.mcpServers ?? [],
+        back: () => selectWorkspaceTab("chats"),
+        markdown: text => renderMarkdownBlocks(text, []),
+        updateTemplate: async (id, value) => {
+          snapshot = value ? await invoke<ManagerSnapshot>("save_prompt_template", {
+            id: id || null, shortcut:value.shortcut, title:value.title, content:value.content,
+          }) : await invoke<ManagerSnapshot>("delete_prompt_template", {id});
+          render();
+        },
+      } : undefined,
+      column: !hideEmptyPlatformList(snapshot) && !isLibraryTab() && !fullWidthExtStage && splitLeftVisible
         ? desktopColumn(snapshot, provider) : undefined,
       content: splitLeftVisible && !empty && !isLibraryTab()
         ? renderDesktopStageArea(snapshot, provider, isGroupsView) : "",
@@ -15908,19 +16154,6 @@ function bindGroupMessageRegionEvents(
     }, options);
   });
 
-  scopeRoot.querySelectorAll<HTMLButtonElement>("[data-copy-group-msg-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mid = btn.dataset.copyGroupMsgId;
-      const activeGroup = state.activeGroupId
-        ? state.groupChats.find((g) => g.id === state.activeGroupId)
-        : undefined;
-      const msg = activeGroup?.messages.find((m) => m.id === mid);
-      if (msg?.content) {
-        void copyTextWithFlash(msg.content, null);
-      }
-    }, options);
-  });
-
   scopeRoot.querySelectorAll<HTMLButtonElement>("[data-save-note-group-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mid = btn.dataset.saveNoteGroupId;
@@ -16081,6 +16314,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   workspaceBindings.abort();
   workspaceBindings = new AbortController();
   const options = { signal: workspaceBindings.signal };
+  bindGeminiModes(options.signal);
+  bindGeminiDrawerQuota(options.signal);
+  bindMessageTools(options.signal, (owner, id) => {
+    const recent = getRecentMessagesForOwner(snapshot ?? state, owner);
+    const earlier = earlierMessages?.owner === owner ? earlierMessages.messages : [];
+    return (recent.find(msg => msg.id === id) ?? earlier.find(msg => msg.id === id))?.content;
+  }, showInlineNotice, sendMessageReaction);
 
   const openAccountModal = async () => {
     if (modal.kind !== "none") return;
@@ -16285,6 +16525,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       state.activeAccount?.uuid === uuid &&
       !isMobilePlatform(state.platform)
     ) {
+      if (targetPid === "gemini") geminiModeRequest = undefined;
       rerenderPreservingScroll();
       return;
     }
@@ -17893,19 +18134,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     rerenderPreservingScroll();
   }, options);
 
-  document.querySelectorAll<HTMLButtonElement>("[data-copy-group-msg-id]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const mid = btn.dataset.copyGroupMsgId;
-      const activeGroup = state.activeGroupId
-        ? state.groupChats.find((g) => g.id === state.activeGroupId)
-        : undefined;
-      const msg = activeGroup?.messages.find((m) => m.id === mid);
-      if (msg?.content) {
-        void copyTextWithFlash(msg.content, null);
-      }
-    }, messageBindings.forTarget(btn));
-  });
-
   document.querySelectorAll<HTMLButtonElement>("[data-save-note-group-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mid = btn.dataset.saveNoteGroupId;
@@ -18428,15 +18656,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     menuEl: HTMLElement | null,
     onDraftChange: (nextVal: string) => void
   ): { isOpen: () => boolean; handleKeyDown: (ev: KeyboardEvent) => boolean } => {
-    const templates = state.promptTemplates ?? [];
+    const templates = orderedSkills(state);
     let activeStart = -1;
     let activeIdx = 0;
-    let filtered: PromptTemplate[] = [];
+    let filtered: Skill[] = [];
+    let search: HTMLInputElement | null = null;
 
     const hide = () => {
       activeStart = -1;
       activeIdx = 0;
       filtered = [];
+      search = null;
       if (menuEl) {
         menuEl.hidden = true;
         menuEl.innerHTML = "";
@@ -18448,34 +18678,47 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!picked || !inputEl || activeStart < 0) return;
       const cursor = inputEl.selectionStart ?? inputEl.value.length;
       const val = inputEl.value;
-      const nextVal = val.slice(0, activeStart) + picked.content + val.slice(cursor);
+      const prompt = instruction(picked, state.settings.mcpServers ?? []);
+      const nextVal = val.slice(0, activeStart) + prompt + val.slice(cursor);
+      remember(picked.id);
       inputEl.value = nextVal;
       onDraftChange(nextVal);
-      const nextCursor = activeStart + picked.content.length;
+      const nextCursor = activeStart + prompt.length;
+      inputEl.focus();
       inputEl.setSelectionRange(nextCursor, nextCursor);
       hide();
     };
 
     const renderMenu = () => {
-      if (!menuEl || filtered.length === 0) {
+      if (!menuEl || (!search && filtered.length === 0)) {
         hide();
         return;
       }
       if (activeIdx >= filtered.length) activeIdx = 0;
       if (activeIdx < 0) activeIdx = filtered.length - 1;
-      menuEl.innerHTML =
-        `<div class="group-mention-group-title">${tHtml("快捷指令模板（↑↓选择 · Enter插入）")}</div>` +
+      const results = menuEl.querySelector(".sk-results") ?? menuEl;
+      const quick = filtered.filter(t => t.id.startsWith("tpl:")).length;
+      results.innerHTML =
+        `<div class="group-mention-group-title">${quick ? tHtml("快捷模板") : tHtml("技能")} (${quick || filtered.length}) · ↑↓ ${tHtml("选择")} · Enter ${tHtml("插入")} <button type="button" data-skill-center>${tHtml("管理技能")}</button></div>` +
         filtered
           .map(
             (t, i) => `
+          ${quick && i === quick ? `<div class="group-mention-group-title">${tHtml("技能")} (${filtered.length - quick})</div>` : ""}
           <button class="group-mention-item ${i === activeIdx ? "active" : ""}" data-slash-idx="${i}" type="button">
-            <span class="group-mention-item-label">/${escapeHtml(t.shortcut)} · ${escapeHtml(t.title)}</span>
-            <span class="group-mention-item-sub">${escapeHtml(t.content.slice(0, 48))}</span>
+            ${skillIcon(t.id)}<span class="group-mention-item-label">${escapeHtml(t.title)}</span>
+            <span class="group-mention-item-sub">${escapeHtml((t.description||t.content).slice(0, 72))}</span>
+            <small>/${escapeHtml(t.shortcut)}</small>
           </button>
         `
           )
           .join("");
       menuEl.hidden = false;
+      menuEl.querySelector("[data-skill-center]")?.addEventListener("mousedown", ev => {
+        ev.preventDefault();
+        hide();
+        if (isMobilePlatform(state.platform)) void openPromptTemplatesModal();
+        else selectWorkspaceTab("skills");
+      });
       menuEl.querySelectorAll<HTMLButtonElement>("[data-slash-idx]").forEach((btn) => {
         btn.addEventListener("mousedown", (ev) => {
           ev.preventDefault();
@@ -18486,6 +18729,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       menuEl
         .querySelector<HTMLElement>(".group-mention-item.active")
         ?.scrollIntoView({ block: "nearest" });
+    };
+
+    const matches = (queryLower: string) => {
+      return templates.filter(
+        (t) =>
+          !queryLower ||
+          t.shortcut.toLowerCase().includes(queryLower) ||
+          t.title.toLowerCase().includes(queryLower) ||
+          t.description.toLowerCase().includes(queryLower) ||
+          t.content.toLowerCase().includes(queryLower)
+      ).sort((a,b) => Number(b.id.startsWith("tpl:")) - Number(a.id.startsWith("tpl:")));
     };
 
     const sync = () => {
@@ -18502,30 +18756,65 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
       const queryLower = m[1].toLowerCase();
       const slashStart = m.index + (m[0].startsWith("/") ? 0 : 1);
-      const matched = templates.filter(
-        (t) =>
-          !queryLower ||
-          t.shortcut.toLowerCase().includes(queryLower) ||
-          t.title.toLowerCase().includes(queryLower) ||
-          t.content.toLowerCase().includes(queryLower)
-      );
+      const matched = matches(queryLower);
       if (matched.length === 0) {
         hide();
         return;
       }
       activeStart = slashStart;
-      filtered = matched.slice(0, 12);
+      filtered = matched;
       activeIdx = 0;
       renderMenu();
     };
 
+    const stage = inputEl?.closest(".group-chat-stage, .cue-direct-modal");
+    stage?.querySelectorAll<HTMLButtonElement>("[data-pick-skill]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        if (!inputEl || inputEl.disabled) return;
+        activeStart = inputEl.selectionStart;
+        filtered = templates.filter(s=>s.id===btn.dataset.pickSkill);
+        applyCandidate(0);
+      }, options);
+    });
+    stage?.querySelectorAll<HTMLButtonElement>("[data-work-mode]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        stage.querySelectorAll<HTMLElement>("[data-work]").forEach(el=>el.hidden=el.dataset.work!==btn.dataset.workMode);
+        stage.querySelectorAll("[data-work-mode]").forEach(el=>el.setAttribute("aria-pressed",String(el===btn)));
+      }, options);
+    });
+    stage?.querySelector("[data-more-skills]")?.addEventListener("click", () => {
+      if (!inputEl || inputEl.disabled || !menuEl) return;
+      hide();
+      activeStart = inputEl.selectionStart;
+      menuEl.innerHTML = '<div class="sk-results"></div><input type="search" class="sk-query" placeholder="搜索技能或指令…" aria-label="搜索技能">';
+      search = menuEl.querySelector<HTMLInputElement>(".sk-query")!;
+      const refresh = () => {
+        filtered = matches(search?.value.trim().toLowerCase() ?? "");
+        activeIdx = 0;
+        renderMenu();
+      };
+      search.addEventListener("input", refresh);
+      search.addEventListener("keydown", ev => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          hide();
+          inputEl.focus();
+        } else if (!isImeComposingKeyEvent(ev)) controller.handleKeyDown(ev);
+      });
+      search.addEventListener("blur", () => {
+        if (search && !menuEl.contains(document.activeElement)) hide();
+      });
+      refresh();
+      search.focus();
+    }, options);
     inputEl?.addEventListener("input", sync, options);
     inputEl?.addEventListener("click", sync, options);
     inputEl?.addEventListener("blur", () => {
-      window.setTimeout(hide, 120);
+      window.setTimeout(() => { if (!search && document.activeElement !== inputEl) hide(); }, 120);
     }, options);
 
-    return {
+    const controller = {
       isOpen: () => Boolean(menuEl && !menuEl.hidden && filtered.length > 0),
       handleKeyDown: (ev: KeyboardEvent) => {
         if (!menuEl || menuEl.hidden || filtered.length === 0) return false;
@@ -18555,6 +18844,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return false;
       },
     };
+    return controller;
   };
 
   const groupInputEl = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
@@ -21161,18 +21451,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       );
     }, options);
-    document.querySelectorAll<HTMLButtonElement>("[data-copy-direct-msg-id]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const mid = btn.dataset.copyDirectMsgId;
-        const chat = (state.cueDirectChats ?? []).find(
-          (c) => (c.providerId ?? "cue") === activeDirectPid && c.accountUuid === activeCueUuid
-        );
-        const msg = chat?.messages.find((m) => m.id === mid);
-        if (msg?.content) {
-          void copyTextWithFlash(msg.content, btn);
-        }
-      }, options);
-    });
     document.querySelectorAll<HTMLButtonElement>("[data-save-note-direct-id]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const mid = btn.dataset.saveNoteDirectId;
@@ -21663,8 +21941,27 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }, options);
 
     const cueDirectInput = document.querySelector<HTMLTextAreaElement>("#cue-direct-input");
+    const directFeed = document.querySelector<HTMLElement>(`.group-messages[data-chat-scroll-key="direct:${CSS.escape(activeDraftKey)}"]`);
+    directFeed?.addEventListener("click", event => {
+      const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-follow-up]");
+      const query = button?.dataset.followUp;
+      if (!query || !cueDirectInput || cueDirectInput.disabled || cueDirectInput.readOnly) return;
+      cueDirectInput.value = appendFollowUp(cueDirectInput.value, query);
+      cueDirectInput.dispatchEvent(new Event("input", { bubbles: true }));
+      cueDirectInput.focus();
+    }, options);
     const submitCueDirect = async () => {
       if (cueDirectSending || switchingTopicKey === activeDraftKey || document.querySelector<HTMLButtonElement>("#cue-direct-send-btn")?.disabled) return;
+      if (activeDirectPid === "gemini" && geminiModeRequest?.uuid === activeCueUuid) {
+        const pending = geminiModeRequest.result;
+        try {
+          await pending;
+        } catch {
+          showInlineNotice(t("请先重新检测 Gemini 模式"));
+          return;
+        }
+        if (pending !== geminiModeRequest?.result || options.signal.aborted || cueDirectSending) return;
+      }
       const baseText = (cueDirectInput?.value ?? cueDirectDrafts[activeDraftKey] ?? "").trim();
       const files = directAttachedFiles[activeDraftKey] ?? [];
       if (!baseText && files.length === 0) return;
@@ -21773,40 +22070,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const topicId = btn.dataset.deleteTopicId;
         if (!topicId) return;
         void runCueStageAction(async () => {
-          if (switchingTopicKey) return;
-          const clearing = topicId === "__current__";
-          if (clearing && loadingDirectAttachments.has(activeDraftKey)) {
-            throw new Error(t("正在读取附件，请稍后再试。"));
-          }
-          if (clearing && (cueDirectDrafts[activeDraftKey]?.trim() || directAttachedFiles[activeDraftKey]?.length)) {
-            throw new Error(t("当前新对话有未发送的内容，请先发送或清空后再切换话题。"));
-          }
-          const generation = navSwitchGen;
-          const searchRevision = directSearchRevision;
-          switchingTopicKey = activeDraftKey;
-          try {
-            rerenderPreservingScroll();
-            const next = await invoke<ManagerSnapshot>("delete_direct_chat_topic", {
-              providerId: activeDirectPid,
-              uuid: activeCueUuid,
-              topicId,
-            });
-            if (clearing) {
-              delete cueDirectDrafts[activeDraftKey];
-              delete directAttachedFiles[activeDraftKey];
-            }
-            if (generation !== navSwitchGen) return;
-            snapshot = next;
-            if (clearing) {
-              if (searchRevision === directSearchRevision) {
-                directSearchOpen = false;
-                directSearchQuery = "";
-              }
-              directTopicsOpen = false;
-            }
-          } finally {
-            switchingTopicKey = null;
-          }
+          await deleteDirectTopic(activeDirectPid, activeCueUuid, topicId);
         });
       }, options);
     });
@@ -22023,18 +22287,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const targetPid = resolveElementProviderId(btn, provider.id);
       const acc = state.accounts.find((a) => a.providerId === targetPid && a.uuid === uuid);
       if (acc) {
-        await setModal({
-          kind: "rename",
-          account: acc,
-          draft: acc.autoAlias ? "" : acc.alias,
-          proxyDraft: acc.proxyUrl ?? "",
-          proxyViaRelayDraft: Boolean(acc.proxyViaRelay),
-          proxyPoolIdDraft: acc.proxyPoolId ?? "",
-          proxyPoolNodeIdDraft: acc.proxyPoolNodeId ?? "",
-          timezoneDraft: acc.timezone ?? "",
-          cookieDraft: "",
-          lightweightChat: Boolean(acc.lightweightChat),
-        });
+        await editChatAccount(acc);
       }
     }, options);
   });
@@ -24110,6 +24363,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } } };
     void copyTextWithFlash(JSON.stringify(config, null, 2), ev.currentTarget as HTMLButtonElement);
   }, options);
+  if (modal.kind === "brain") {
+    const current = modal;
+    bindGeminiEditor(current.geminiEditor, () => {
+      if (modal === current) rerenderPreservingScroll();
+    }, options);
+  }
   document.querySelector<HTMLInputElement>("#mcp-gemini-enabled")?.addEventListener("change", (ev) => {
     void saveLocalMcp(false, undefined, (ev.currentTarget as HTMLInputElement).checked);
   }, options);
@@ -25217,13 +25476,16 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     void openCustomProviderModal();
   }, options);
   document.querySelector("#open-prompt-templates-btn")?.addEventListener("click", () => {
-    void openPromptTemplatesModal();
+    if (isMobilePlatform(state.platform)) void openPromptTemplatesModal();
+    else selectWorkspaceTab("skills");
   }, options);
   document.querySelector("#direct-template-btn")?.addEventListener("click", () => {
-    void openPromptTemplatesModal();
+    if (isMobilePlatform(state.platform)) void openPromptTemplatesModal();
+    else selectWorkspaceTab("skills");
   }, options);
   document.querySelector("#group-template-btn")?.addEventListener("click", () => {
-    void openPromptTemplatesModal();
+    if (isMobilePlatform(state.platform)) void openPromptTemplatesModal();
+    else selectWorkspaceTab("skills");
   }, options);
   document.querySelector("#direct-note-btn")?.addEventListener("click", () => {
     if (modal.kind !== "none") return;
@@ -26096,7 +26358,7 @@ async function bootstrap(): Promise<void> {
       else rerenderPreservingScroll();
       return;
     }
-    patchHtml(body, renderMessageTextWithMentions(content, group ? computeGroupMemberAliasesForRender(snapshot, group) : []));
+    patchHtml(body, renderMessageTextWithMentions(content, group ? computeGroupMemberAliasesForRender(snapshot, group) : [], group ? undefined : "stream"));
     followStreamingText(container, key);
   }, { target: "manager" });
 

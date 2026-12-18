@@ -410,6 +410,8 @@ pub(crate) struct InnerState {
   prewarm_failed: HashSet<AccountKey>,
   #[cfg(desktop)]
   cookie_checked_at: HashMap<AccountKey, u64>,
+  #[cfg(windows)]
+  xiaodou_status_started: HashMap<AccountKey, std::time::Instant>,
   #[cfg(desktop)]
   in_flight_group_members: HashMap<AccountKey, usize>,
   in_flight_protocol_muse: HashMap<AccountKey, usize>,
@@ -1190,6 +1192,8 @@ impl SessionManager {
         prewarm_failed: HashSet::new(),
         #[cfg(desktop)]
         cookie_checked_at: HashMap::new(),
+        #[cfg(windows)]
+        xiaodou_status_started: HashMap::new(),
         #[cfg(desktop)]
         in_flight_group_members: HashMap::new(),
         in_flight_protocol_muse: HashMap::new(),

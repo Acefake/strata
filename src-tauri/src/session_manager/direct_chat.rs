@@ -527,6 +527,39 @@ impl SessionManager {
     }
   }
 
+  pub(super) async fn apply_xiaodou_status(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: AccountKey,
+    st: crate::protocol_xiaodou::XiaodouAccountStatus,
+    emit_notice: bool,
+  ) -> ManagerSnapshot {
+    let resolved_id = st.name.or(st.mobile);
+    let _ = self
+      .apply_detected_metadata(
+        app,
+        key.clone(),
+        0,
+        resolved_id,
+        None,
+        st.avatar_url,
+        st.quota_text,
+        st.quota_percent,
+        st.quota_detail,
+      )
+      .await;
+    #[cfg(target_os = "macos")]
+    self.refresh_account_cookie_expiry(app, key.clone(), emit_notice).await;
+    let mut locked = self.inner.lock().await;
+    if emit_notice {
+      locked.notice = Some("已同步小豆协议状态与额度".to_string());
+    }
+    let snap = Self::snapshot_from_locked(&locked);
+    drop(locked);
+    self.emit_snapshot(app, &snap);
+    snap
+  }
+
   pub async fn refresh_lightweight_account_status(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -543,7 +576,15 @@ impl SessionManager {
       return Ok(self.get_snapshot().await);
     }
     let (proxy_url, profile_dir, bound_thread_url) = {
-      let locked = self.inner.lock().await;
+      #[allow(unused_mut)]
+      let mut locked = self.inner.lock().await;
+      // Other refreshes (startup, manual, after send) also cover the next tab visit.
+      #[cfg(windows)]
+      if key.provider_id.is_xiaodou() {
+        let now = std::time::Instant::now();
+        locked.xiaodou_status_started.retain(|_, at| now.duration_since(*at) < super::webview_lifecycle::XIAODOU_REFRESH_INTERVAL);
+        locked.xiaodou_status_started.insert(key.clone(), now);
+      }
       let acc = locked
         .store
         .accounts
@@ -675,30 +716,7 @@ impl SessionManager {
     } else if key.provider_id.is_xiaodou() {
       match crate::protocol_xiaodou::fetch_account_status(proxy_url.as_ref(), &cookie_header).await {
         crate::protocol_client::ProtocolOutcome::Ok(st) => {
-          let resolved_id = st.name.or(st.mobile);
-          let _ = self
-            .apply_detected_metadata(
-              app,
-              key.clone(),
-              0,
-              resolved_id,
-              None,
-              st.avatar_url,
-              st.quota_text,
-              st.quota_percent,
-              st.quota_detail,
-            )
-            .await;
-          #[cfg(target_os = "macos")]
-          self.refresh_account_cookie_expiry(app, key.clone(), emit_notice).await;
-          let mut locked = self.inner.lock().await;
-          if emit_notice {
-            locked.notice = Some("已同步小豆协议状态与额度".to_string());
-          }
-          let snap = Self::snapshot_from_locked(&locked);
-          drop(locked);
-          self.emit_snapshot(app, &snap);
-          Ok(snap)
+          Ok(self.apply_xiaodou_status(app, key, st, emit_notice).await)
         }
         crate::protocol_client::ProtocolOutcome::NeedsAuth(msg) => {
           self.apply_logged_out_state(app, key, 0).await;
@@ -1879,6 +1897,22 @@ impl SessionManager {
     use_muse_side_chat: bool,
     prog_tx: tokio::sync::mpsc::UnboundedSender<String>,
   ) -> DirectOutcomeData {
+    // Gemini owns its isolated WebView session. Never pass that account's cookies to Cue.
+    if target_key.provider_id.is_gemini() {
+      #[cfg(desktop)]
+      let outcome = super::muse_mcp::gemini::direct(
+        mgr, app_handle, target_key, prompt_to_send, attachments, &prog_tx,
+      ).await;
+      #[cfg(not(desktop))]
+      let outcome = crate::protocol_client::ProtocolOutcome::FallbackWebView("Gemini 协议仅支持桌面端".into());
+      return DirectOutcomeData::Protocol {
+        target_key: target_key.clone(),
+        proxy_url,
+        timezone,
+        cookie_header: String::new(),
+        outcome,
+      };
+    }
     let dot_profile_dir = {
       let locked = mgr.inner.lock().await;
       locked.app_data_dir.join("profiles").join(&target_key.uuid)
@@ -2018,7 +2052,7 @@ impl SessionManager {
           approval,
         },
       }
-    } else {
+    } else if target_key.provider_id.is_cue() {
       match crate::protocol_cue::send_and_stream_reply_with_meta(
         proxy_url.as_ref(),
         &cookie_header,
@@ -2050,6 +2084,8 @@ impl SessionManager {
           approval,
         },
       }
+    } else {
+      crate::protocol_client::ProtocolOutcome::FallbackWebView("内置大脑不支持该账号的协议".into())
     };
     let outcome = auto_resolve_protocol_approvals(
       &target_key.provider_id,
@@ -2715,7 +2751,7 @@ impl SessionManager {
             #[cfg(desktop)]
             {
               super::muse_mcp::gemini::direct(
-                &mgr, &app_handle, &key, context_prompt.as_deref().unwrap_or(&content), &attachments,
+                &mgr, &app_handle, &key, context_prompt.as_deref().unwrap_or(&content), &attachments, &prog_tx,
               ).await
             }
             #[cfg(not(desktop))]
