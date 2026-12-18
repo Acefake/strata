@@ -51,10 +51,10 @@ jobs:
         include:
           - name: macOS
             runner: macos-15
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            build: --target universal-apple-darwin --bundles app
-            artifact: macos-universal-pkg
-            path: src-tauri/target/universal-apple-darwin/release/bundle/Strata-macOS-universal.pkg
+            targets: aarch64-apple-darwin
+            build: --target aarch64-apple-darwin --bundles app
+            artifact: macos-arm64-pkg
+            path: src-tauri/target/aarch64-apple-darwin/release/bundle/Strata-macOS-arm64.pkg
           - name: Windows
             runner: windows-2025
             targets: x86_64-pc-windows-msvc
@@ -133,13 +133,15 @@ jobs:
       - name: Build macOS installer
         if: matrix.name == 'macOS'
         run: |
-          bundle=src-tauri/target/universal-apple-darwin/release/bundle
+          bundle=src-tauri/target/aarch64-apple-darwin/release/bundle
           apps=("$bundle"/macos/*.app)
           test "${#apps[@]}" -eq 1 && test -d "${apps[0]}" || exit 1
           app="${apps[0]}"
           executable=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          lipo "$app/Contents/MacOS/$executable" -verify_arch arm64 x86_64
-          pkg="$bundle/Strata-macOS-universal.pkg"
+          for binary in "$app/Contents/MacOS/$executable" "$app/Contents/MacOS/sing-box"; do
+            test "$(lipo -archs "$binary")" = arm64
+          done
+          pkg="$bundle/Strata-macOS-arm64.pkg"
           productbuild --component "$app" /Applications "$pkg"
           pkgutil --expand "$pkg" "$RUNNER_TEMP/expanded"
           test -n "$(find "$RUNNER_TEMP/expanded" -name Payload -type f -print -quit)"
@@ -176,12 +178,12 @@ jobs:
           windows=(installers/*-setup.exe)
           test "${#windows[@]}" -eq 1
           exe="Strata-$version-Windows-x64-setup.exe"
-          pkg="Strata-$version-macOS-universal.pkg"
+          pkg="Strata-$version-macOS-arm64.pkg"
           cp "${windows[0]}" "$exe"
-          cp installers/Strata-macOS-universal.pkg "$pkg"
+          cp installers/Strata-macOS-arm64.pkg "$pkg"
           test "$(head -c 2 "$exe")" = MZ
           test "$(head -c 4 "$pkg")" = xar!
           sha256sum "$exe" "$pkg"
           gh release create "$tag" "$exe" "$pkg" --verify-tag --latest \
             --title "叠境 Strata $tag" \
-            --notes "Windows x64 安装程序（EXE）与 macOS 通用安装程序（PKG，适用于 Apple 芯片和 Intel）。两个安装程序均未使用开发者证书签名，macOS 安装程序未经公证。"
+            --notes "Windows x64 安装程序（EXE）与 macOS 安装程序（PKG，仅适用于 Apple 芯片）。两个安装程序均未使用开发者证书签名，macOS 安装程序未经公证。"
