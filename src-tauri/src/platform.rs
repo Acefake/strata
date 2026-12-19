@@ -1708,6 +1708,18 @@ pub fn summarize_cookie_expiry(cookies: &[CookieMeta], now_ms: u64) -> CookieExp
     .unwrap_or_default()
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_cookie_matches(host: &str, path: &str, domain: &str, cookie_path: &str) -> bool {
+  let domain_matches = match domain.strip_prefix('.') {
+    Some(domain) => host == domain
+      || host.strip_suffix(domain).is_some_and(|prefix| prefix.ends_with('.')),
+    None => host == domain,
+  };
+  domain_matches && (path == cookie_path || path.strip_prefix(cookie_path).is_some_and(|suffix| {
+    cookie_path.ends_with('/') || suffix.starts_with('/')
+  }))
+}
+
 #[cfg(target_os = "macos")]
 pub async fn read_macos_cookies_for_url(
   app: &tauri::AppHandle,
@@ -1745,22 +1757,16 @@ pub async fn read_macos_cookies_for_url(
         let mut metas = Vec::new();
         for cookie in unsafe { cookies.as_ref() }.to_vec() {
           let domain = cookie.domain().to_string().to_ascii_lowercase();
-          let domain_matches = match domain.strip_prefix('.') {
-            Some(domain) => host == domain
-              || host.strip_suffix(domain).is_some_and(|prefix| prefix.ends_with('.')),
-            None => host == domain,
-          };
           let cookie_path = cookie.path().to_string();
-          let path_matches = path == cookie_path
-            || path.strip_prefix(&cookie_path).is_some_and(|suffix| {
-              cookie_path.ends_with('/') || suffix.starts_with('/')
-            });
+          if !macos_cookie_matches(&host, &path, &domain, &cookie_path) {
+            continue;
+          }
           let expires_at_ms = cookie
             .expiresDate()
             .and_then(|date| unix_secs_f64_to_ms(date.timeIntervalSince1970()));
           let expired = expires_at_ms.is_some_and(|exp| exp <= now_ms)
             || cookie.expiresDate().is_some_and(|date| date.timeIntervalSinceNow() <= 0.0);
-          if domain_matches && path_matches && !expired {
+          if !expired {
             let name = cookie.name().to_string();
             let value = cookie.value().to_string();
             metas.push(CookieMeta {
@@ -4737,6 +4743,18 @@ pub use tauri_plugin_account_session as mobile;
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn gemini_redirects_respect_cookie_scope() {
+    let matches = |host, domain| macos_cookie_matches(host, "/rd-gg-dl/file", domain, "/");
+    assert!(matches("work.fife.usercontent.google.com", ".google.com"));
+    assert!(matches("lh3.googleusercontent.com", ".googleusercontent.com"));
+    assert!(matches("rr1.googlevideo.com", ".googlevideo.com"));
+    assert!(!matches("lh3.google.com", "google.com"));
+    assert!(!matches("lh3.googleusercontent.com", ".google.com"));
+    assert!(!matches("notgoogle.com", ".google.com"));
+    assert!(!macos_cookie_matches("lh3.google.com", "/gg-dl/file", ".google.com", "/gg"));
+  }
 
   #[test]
   fn parse_and_format_account_proxy_rules() {

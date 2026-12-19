@@ -586,9 +586,26 @@ fn is_gemini_media_target(url: &url::Url) -> bool {
 /// Retrieve Gemini output from the same isolated profile that requested it.
 #[cfg(desktop)]
 pub(crate) async fn fetch_gemini_media(
-  proxy: Option<&url::Url>, provider: &crate::providers::ProviderId, view: &tauri::Webview, raw: &str,
-) -> Option<reqwest::Response> {
-  fetch_media_response_inner(proxy, provider, "", raw, Some(view), Duration::from_secs(600), Some(Duration::from_secs(30))).await
+  proxy: Option<&url::Url>, provider: &crate::providers::ProviderId, view: &tauri::Webview,
+  profile: uuid::Uuid, raw: &str,
+) -> Result<reqwest::Response, &'static str> {
+  fetch_media_response_inner(proxy, provider, "", raw, Some((view, profile)), Duration::from_secs(600), Some(Duration::from_secs(30))).await
+}
+
+#[cfg(target_os = "macos")]
+async fn gemini_cookie_header(view: &tauri::Webview, profile: uuid::Uuid, target: url::Url) -> Option<String> {
+  use tauri::Manager;
+  // Wry 0.57 matches only exact domains on WebKit, losing parent-domain cookies.
+  crate::platform::read_macos_cookies_for_url(view.app_handle(), profile, target)
+    .await.ok().map(|(header, _)| header)
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn gemini_cookie_header(view: &tauri::Webview, _profile: uuid::Uuid, target: url::Url) -> Option<String> {
+  let view = view.clone();
+  let cookies = tauri::async_runtime::spawn_blocking(move || view.cookies_for_url(target))
+    .await.ok()?.ok()?;
+  Some(cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>().join("; "))
 }
 
 pub async fn fetch_media_response(
@@ -606,7 +623,7 @@ pub async fn fetch_media_response(
     Duration::from_secs(30),
     None,
   )
-  .await
+  .await.ok()
 }
 
 pub async fn fetch_large_media_response(
@@ -624,7 +641,7 @@ pub async fn fetch_large_media_response(
     Duration::from_secs(600),
     Some(Duration::from_secs(30)),
   )
-  .await
+  .await.ok()
 }
 
 pub(crate) fn system_proxy_url(proxy: hyper_util::client::proxy::matcher::Intercept) -> Option<url::Url> {
@@ -645,11 +662,11 @@ async fn fetch_media_response_inner(
   provider_id: &crate::providers::ProviderId,
   cookie_header: &str,
   media_url: &str,
-  gemini_view: Option<&tauri::Webview>,
+  gemini_view: Option<(&tauri::Webview, uuid::Uuid)>,
   total_timeout: Duration,
   read_timeout: Option<Duration>,
-) -> Option<reqwest::Response> {
-  let mut url = url::Url::parse(media_url.trim()).ok()?;
+) -> Result<reqwest::Response, &'static str> {
+  let mut url = url::Url::parse(media_url.trim()).map_err(|_| "download_invalid_url")?;
   let system_proxy = proxy_url.is_none().then(
     hyper_util::client::proxy::matcher::Matcher::from_system,
   );
@@ -660,7 +677,7 @@ async fn fetch_media_response_inner(
       || !url.username().is_empty()
       || url.password().is_some()
     {
-      return None;
+      return Err("download_target_denied");
     }
     let mut builder = crate::platform::new_reqwest_client_builder()
       .no_proxy()
@@ -668,7 +685,7 @@ async fn fetch_media_response_inner(
       .redirect(reqwest::redirect::Policy::none())
       .user_agent(CHROME_UA)
       .connect_timeout(Duration::from_secs(10))
-      .timeout(deadline.checked_duration_since(tokio::time::Instant::now())?);
+      .timeout(deadline.checked_duration_since(tokio::time::Instant::now()).ok_or("download_timeout")?);
     if gemini_view.is_some() {
       builder = builder.http1_only();
     }
@@ -679,56 +696,66 @@ async fn fetch_media_response_inner(
       matcher.intercept(&url.as_str().parse().ok()?)
     });
     let system_url = if let Some(proxy) = matched {
-      Some(system_proxy_url(proxy)?)
+      Some(system_proxy_url(proxy).ok_or("download_proxy_failed")?)
     } else {
       None
     };
     if let Some(upstream) = proxy_url.or(system_url.as_ref()) {
-      let proxy = crate::proxy_bridge::resolve_media_http_proxy(upstream).ok()?;
-      builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).ok()?);
+      let proxy = crate::proxy_bridge::resolve_media_http_proxy(upstream).map_err(|_| "download_proxy_failed")?;
+      builder = builder.proxy(reqwest::Proxy::all(proxy.as_str()).map_err(|_| "download_proxy_failed")?);
     }
-    let client = builder.build().ok()?;
+    let client = builder.build().map_err(|_| "download_client_failed")?;
     send_cookie &= is_provider_first_party_media_url(provider_id, url.as_str());
     let mut request = client.get(url.clone());
-    if let Some(view) = gemini_view {
+    if let Some((view, profile)) = gemini_view {
       if !is_gemini_media_target(&url) {
         #[cfg(debug_assertions)]
         eprintln!("Gemini media: rejected host {:?}", url.host_str());
-        return None;
+        return Err("download_target_denied");
       }
       request = request.header(reqwest::header::REFERER, "https://gemini.google.com/");
       // Query the browser for this hop only. A redirect never inherits the preceding header.
-      let view = view.clone();
-      let target = url.clone();
-      let cookies = tauri::async_runtime::spawn_blocking(move || view.cookies_for_url(target))
-        .await.ok()?.ok()?;
-      let pairs = cookies.iter().map(|c| format!("{}={}", c.name(), c.value())).collect::<Vec<_>>();
-      if !pairs.is_empty() {
-        request = request.header(reqwest::header::COOKIE, pairs.join("; "));
+      let header = gemini_cookie_header(view, profile, url.clone()).await.ok_or("download_cookie_failed")?;
+      if !header.is_empty() {
+        request = request.header(reqwest::header::COOKIE, header);
       }
     }
     if send_cookie {
       request = request.header(reqwest::header::COOKIE, cookie_header);
     }
-    let response = request.send().await.ok()?;
+    let response = request.send().await.map_err(|e| {
+      if e.is_timeout() { "download_timeout" }
+      else if e.is_connect() { "download_connect_failed" }
+      else { "download_request_failed" }
+    })?;
     #[cfg(debug_assertions)]
     if gemini_view.is_some() {
       eprintln!("Gemini media: {} HTTP {}", url.host_str().unwrap_or_default(), response.status());
     }
     if response.status().is_success() {
-      return Some(response);
+      return Ok(response);
     }
     if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-      return None;
+      return Err(match response.status().as_u16() {
+        401 => "download_http_401",
+        403 => "download_http_403",
+        404 => "download_http_404",
+        410 => "download_http_410",
+        429 => "download_http_429",
+        500..=599 => "download_http_5xx",
+        _ => "download_http_error",
+      });
     }
-    let next = url.join(response.headers().get(reqwest::header::LOCATION)?.to_str().ok()?).ok()?;
+    let location = response.headers().get(reqwest::header::LOCATION)
+      .and_then(|h| h.to_str().ok()).ok_or("download_invalid_redirect")?;
+    let next = url.join(location).map_err(|_| "download_invalid_redirect")?;
     if url.scheme() == "https" && next.scheme() != "https" {
-      return None;
+      return Err("download_target_denied");
     }
     send_cookie &= url.origin() == next.origin();
     url = next;
   }
-  None
+  Err("download_redirect_limit")
 }
 
 pub async fn read_media_bytes(response: &mut reqwest::Response, max_bytes: usize) -> Option<Vec<u8>> {

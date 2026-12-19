@@ -853,6 +853,7 @@ pub(crate) async fn account_modes(
 
 struct Page {
   view: Webview,
+  profile: Uuid,
   proxy: Option<Url>,
   nonce: String,
   cooldown: std::sync::atomic::AtomicU64,
@@ -919,6 +920,7 @@ impl Page {
     let view = { window.add_child(build(), pos, size).map_err(|_| "page_create_failed")? };
     let page = Self {
       view,
+      profile: uuid,
       proxy,
       nonce,
       cooldown: Default::default(),
@@ -1128,12 +1130,11 @@ impl Page {
   async fn download(&self, key: &AccountKey, index: u64) -> Result<Vec<u8>> {
     let info = self.step(json!({"op":"media","index":index})).await?;
     let raw = info["url"].as_str().ok_or("invalid_media")?;
-    let mut response = protocol_client::fetch_gemini_media(self.proxy.as_ref(), &key.provider_id, &self.view, raw)
-      .await
-      .ok_or("download_failed")?;
+    let mut response = protocol_client::fetch_gemini_media(self.proxy.as_ref(), &key.provider_id, &self.view, self.profile, raw)
+      .await?;
     protocol_client::read_media_bytes(&mut response, 512 * MIB)
       .await
-      .ok_or("download_failed")
+      .ok_or("download_body_failed")
   }
 }
 
