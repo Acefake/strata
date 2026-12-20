@@ -1,9 +1,9 @@
-import { type ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import {
   ContactRound, UsersRound, MessageCircle, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
-  Command, Laptop, SlidersVertical, Minus, Plus, Square, UserRound, X,
+  Bot, Command, Laptop, SlidersVertical, Minus, Plus, Square, UserRound, X,
 } from "lucide-react";
 import { t } from "../i18n";
 import { WorkspaceDialog } from "./WorkspaceDialog";
@@ -14,6 +14,8 @@ import { SkillCenter, type SkillsProps } from "./SkillCenter";
 import "./utilities.css";
 
 import { Button, ListColumn, type ColumnProps } from "./Controls";
+
+const AgentWorkspace = lazy(() => import("../agent-workspace/AgentWorkspace").then(m => ({ default: m.AgentWorkspace })));
 
 type Bar = {
   platform: string; logo: string; tab: string; tabs: { id: string; label: string }[];
@@ -49,7 +51,7 @@ function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
           {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
         </span>
       </Button>
-      {([["contacts", ContactRound, t("通讯录")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")]] as const).map(([id, icon, label]) =>
+      {([["agents", Bot, t("Agent 工作台")], ["contacts", ContactRound, t("通讯录")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")]] as const).map(([id, icon, label]) =>
         <Button key={id} icon={icon} label={label} data-desktop-tab={id} aria-pressed={tab === id}
           className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}/>)}
       <span className="rail-divider" aria-hidden="true"/>
@@ -146,6 +148,7 @@ function Workspace({ bar, column, notebook, skills, mobileChat, content, right, 
       </div>}
       {content && stage}
       {notebook && <Notebook key={"notes-" + revision} {...notebook}/>}
+      {bar.tab === "agents" && <Suspense fallback={<p>正在加载工作台…</p>}><AgentWorkspace/></Suspense>}
       {skills && <SkillCenter {...skills}/>}
       {empty && <AccountEmpty key={revision} provider={empty}/>}
       {right && fragment("right", right)}

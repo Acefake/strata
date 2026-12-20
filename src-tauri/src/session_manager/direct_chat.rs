@@ -33,6 +33,17 @@ fn local_brain_display_name() -> &'static str {
 }
 
 impl SessionManager {
+  #[cfg(desktop)]
+  pub(crate) async fn workspace_sources(&self) -> (Vec<ExternalAgentRecord>, Vec<crate::storage::McpServerConfig>) {
+    let locked = self.inner.lock().await;
+    let store = &locked.store;
+    let agents = store.external_agents.iter().filter(|a| a.kind == ExternalAgentKind::OpenaiApi
+      && Self::is_local_usable_external_agent(store, a)).cloned().collect();
+    let servers = store.settings.mcp_servers.iter().filter(|s| s.enabled
+      && s.transport == crate::storage::McpTransportKind::Stdio).cloned().collect();
+    (agents, servers)
+  }
+
   fn is_local_usable_external_agent(store: &AccountsStoreFile, ext: &ExternalAgentRecord) -> bool {
     if cfg!(not(desktop)) && ext.kind == ExternalAgentKind::LocalCli {
       return false;
@@ -3446,9 +3457,9 @@ impl SessionManager {
       let bound_thread = locked.store.cue_direct_chats[pos].thread_url.clone();
       let last_remote_event_id = locked.store.cue_direct_chats[pos].last_remote_event_id.clone();
       let target_msg = &mut locked.store.cue_direct_chats[pos].messages[msg_idx];
+      tool_activity::prepare_retry(&mut target_msg.tool_activity, now_ms());
       target_msg.status = GroupReplyStatus::Sending;
       target_msg.content.clear();
-      target_msg.tool_activity.clear();
       target_msg.error = None;
       target_msg.stage_label = Some("思考中…".to_string());
       target_msg.media.clear();

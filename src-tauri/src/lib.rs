@@ -1,5 +1,7 @@
 #[cfg(desktop)]
 mod browser_bridge;
+#[cfg(desktop)]
+mod agent_runtime;
 mod desktop_tools;
 mod doc_extract;
 mod extensions;
@@ -2660,6 +2662,53 @@ async fn load_chat_history(
 }
 
 #[tauri::command]
+async fn chat_list_summaries(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+) -> Result<session_manager::read_model::ConversationSummaryList, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以读取会话摘要".to_string());
+  }
+  Ok(mgr.chat_list_summaries().await)
+}
+
+#[tauri::command]
+async fn chat_read_page(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  conversation_id: String,
+  before_sequence: Option<usize>,
+  after_sequence: Option<usize>,
+  limit: Option<usize>,
+  max_bytes: Option<usize>,
+) -> Result<session_manager::read_model::ConversationPage, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以分页读取会话消息".to_string());
+  }
+  mgr
+    .chat_read_page(
+      conversation_id,
+      before_sequence,
+      after_sequence,
+      limit,
+      max_bytes,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn chat_subscribe_deltas(
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  after_version: u64,
+) -> Result<session_manager::read_model::ConversationDeltaBatch, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以订阅会话增量".to_string());
+  }
+  Ok(mgr.chat_subscribe_deltas(after_version).await)
+}
+
+#[tauri::command]
 async fn load_cached_media(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -3171,6 +3220,8 @@ pub fn run() {
   builder
     .setup(|app| {
       let app_data_dir = app.path().app_data_dir()?;
+      #[cfg(desktop)]
+      app.manage(agent_runtime::Runtime::new(app_data_dir.join("agent-runtime.sqlite3")));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
 
@@ -3350,6 +3401,8 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
+      #[cfg(desktop)]
+      agent_runtime::ipc::agent_workspace,
       get_manager_state,
       select_provider,
       add_account,
@@ -3446,6 +3499,9 @@ pub fn run() {
       resolve_group_approval,
       load_cached_media,
       load_chat_history,
+      chat_list_summaries,
+      chat_read_page,
+      chat_subscribe_deltas,
       save_cached_media_to_downloads,
       sync_group_message_reply,
       clear_group_messages,

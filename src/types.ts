@@ -676,6 +676,7 @@ export interface AiNoteActionRecord {
 }
 
 export interface ToolActivity {
+  runId?: string;
   kind?: "turn" | "thinking" | "summary";
   executing?: boolean;
   id: string;

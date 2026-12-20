@@ -347,4 +347,79 @@ export async function checkWorkspace(page) {
       }
     });
   }
+  await checkAgentWorkspace(page);
+}
+
+async function checkAgentWorkspace(page) {
+  await page.evaluate(() => {
+    const host = window.__TAURI_INTERNALS__;
+    const original = host.invoke;
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    const session = {id:"s",title:"Workspace test",root:"/demo",agent:"api",mcp:"",status:null,activeBranch:"main-s",branchName:"main",branchCount:1};
+    const branches = [{id:"main-s",name:"main",parentBranch:null,forkTurn:null,createdAtMs:1,active:true}];
+    const artifacts = [];
+    const checkpoints = [];
+    const skills = [];
+    const events = [];
+    host.invoke = async (cmd,args) => {
+      if (cmd !== "agent_workspace") return original(cmd,args);
+      const r = args.request;
+      switch (r.op) {
+        case "list": return {sessions:[{...session}],agents:[{id:"api",name:"API",model:"local"}],servers:[],legacyConversations:[]};
+        case "page": return events.length ? [{id:"r",cursor:1,input:"read",model:"local",status:session.status}] : [];
+        case "subscribe_run": return events.slice(r.after);
+        case "branches": return branches;
+        case "artifacts": return artifacts;
+        case "checkpoints": return checkpoints;
+        case "workspace_config": return {workspaceId:"w1",revoked:false,skills,mcpBindings:[],plugins:[],conflicts:[]};
+        case "upsert_workspace_skill":
+          skills.push({skillId:r.skill_id,version:r.version,title:r.title,instructions:r.instructions,enabled:r.enabled,updatedAtMs:1});
+          return null;
+        case "save_artifact":
+          artifacts.push({id:"a1",branchId:session.activeBranch,runId:r.run_id,kind:r.kind,name:r.name,mime:r.mime,sizeBytes:r.body.length,createdAtMs:1,body:r.body});
+          return "a1";
+        case "create_checkpoint":
+          checkpoints.push({id:"cp1",branchId:session.activeBranch,throughTurn:null,summary:r.summary,turnCount:1,createdAtMs:1});
+          return "cp1";
+        case "send":
+          session.latest="r";
+          session.status="waiting";
+          events.push({sequence:1,kind:"approval",status:"waiting",call:"c",body:"Read demo.txt"});
+          break;
+        case "decide":
+          if(r.call!=="c"||!r.allow||r.id!=="r") throw Error("Wrong approval");
+          session.status="done";
+          events.push({sequence:2,kind:"answer",status:"done",body:"Approved result"});
+          break;
+        default: throw Error("Unexpected request: " + r.op);
+      }
+      window.replay.emit("agent-run-changed","r");
+    };
+  });
+  await page.locator('[data-desktop-tab="agents"]').click({timeout:4000});
+  const input = page.locator(".aw-compose textarea");
+  await input.fill("read",{timeout:4000});
+  await page.locator(".aw-compose button").click();
+  await page.locator(".aw-tools .aw-primary").click({timeout:4000});
+  await page.getByText("Approved result").waitFor({timeout:4000});
+  await page.getByRole("button", { name: "存为产物" }).click({timeout:4000});
+  await page.getByText("产物预览 (1)").waitFor({timeout:4000});
+  await page.getByRole("button", { name: "检查点" }).click({timeout:4000});
+  await page.locator(".aw-checkpoint-form textarea").fill("阶段结论");
+  await page.locator(".aw-checkpoint-form button").click();
+  await page.getByText("上下文检查点 (1)").waitFor({timeout:4000});
+  await page.getByRole("button", { name: "扩展与权限" }).click({timeout:4000});
+  await page.getByPlaceholder("Skill ID（如 lint）").fill("lint");
+  await page.getByRole("button", { name: "锁定并启用 Skill" }).click();
+  await page.getByText("lint@1.0.0 · 已启用").waitFor({timeout:4000});
+  await input.fill("keep draft");
+  await page.evaluate(() => {
+    const input = document.querySelector(".aw-compose textarea");
+    window.replay.emit("manager-state-changed",structuredClone(window.replay.state));
+    if (!input.isConnected) throw Error("Workspace remounted on snapshot");
+  });
+  await page.locator('[data-desktop-tab="skills"]').click();
+  await page.locator('[data-desktop-tab="agents"]').click();
+  await input.waitFor({timeout:4000});
+  if (await input.inputValue() !== "keep draft") throw Error("Draft lost on reentry");
 }

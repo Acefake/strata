@@ -48,6 +48,7 @@ pub(crate) fn report(id: &str, name: &str, status: &str, args: &Value, result: &
   let _ = EVENTS.try_with(|events| {
     let now = now_ms();
     let _ = events.tx.try_send(ToolActivity {
+      run_id: None,
       kind: None,
       id: short(id),
       name: short(name),
@@ -181,6 +182,7 @@ pub(crate) fn native(event: &str, payload: &Value) {
 
 fn process_row(kind: ReplyActivityKind, start: u64, result: String) -> ToolActivity {
   ToolActivity {
+    run_id: None,
     kind: Some(kind),
     id: String::new(),
     name: String::new(),
@@ -349,19 +351,47 @@ pub(crate) fn xiaodou(event: &str, raw: &str) {
 
 // A stop invalidates the turn version, so no later tool result can close these rows.
 pub(super) fn stop_pending(rows: &mut [ToolActivity], stopped_at: u64) {
+  close_pending(rows, stopped_at, "rejected", "已手动停止接力");
+}
+
+pub(super) fn prepare_retry(rows: &mut Vec<ToolActivity>, now: u64) {
+  close_pending(rows, now, "failed", "上次执行未返回结果");
+  let Some(last) = rows.last() else { return };
+  // Interrupted turns can lack a terminal event. Mark the boundary without inventing a duration.
+  if !rows.iter().any(|row| row.run_id == last.run_id && row.kind == Some(ReplyActivityKind::Turn)) {
+    let mut boundary = process_row(ReplyActivityKind::Turn, last.started_at_ms, String::new());
+    boundary.run_id = last.run_id.clone();
+    boundary.ended_at_ms = None;
+    rows.push(boundary);
+  }
+}
+
+fn close_pending(rows: &mut [ToolActivity], stopped_at: u64, status: &str, reason: &str) {
   for row in rows {
     if row.kind.is_none() && row.ended_at_ms.is_none() && matches!(row.status.as_str(), "waiting" | "running") {
       row.executing = false;
-      row.status = "rejected".into();
-      row.result = "已手动停止接力".into();
+      row.status = status.into();
+      row.result = reason.into();
       row.ended_at_ms = Some(stopped_at);
     }
   }
 }
 
 fn merge(rows: &mut Vec<ToolActivity>, mut next: ToolActivity) -> Option<&ToolActivity> {
+  // This is a bounded preview on the legacy message, not an execution log.
+  const MAX_RUNS: usize = 3;
+  if !rows.iter().any(|row| row.run_id == next.run_id) {
+    let mut recent = Vec::new();
+    for row in rows.iter().rev() {
+      if !recent.contains(&row.run_id) {
+        recent.push(row.run_id.clone());
+        if recent.len() == MAX_RUNS - 1 { break; }
+      }
+    }
+    rows.retain(|row| recent.contains(&row.run_id));
+  }
   if next.kind.is_some() {
-    if let Some(i) = rows.iter().position(|r| r.kind == next.kind) {
+    if let Some(i) = rows.iter().position(|r| r.run_id == next.run_id && r.kind == next.kind) {
       let old = &mut rows[i];
       if old.result == next.result {
         return None;
@@ -374,7 +404,7 @@ fn merge(rows: &mut Vec<ToolActivity>, mut next: ToolActivity) -> Option<&ToolAc
   }
   let terminal = matches!(next.status.as_str(), "done" | "failed" | "rejected");
   let existing = rows.iter().rposition(|r| {
-    if r.kind.is_some() { return false; }
+    if r.kind.is_some() || r.run_id != next.run_id { return false; }
     if !next.id.is_empty() {
       r.id == next.id
     } else {
@@ -407,7 +437,7 @@ fn merge(rows: &mut Vec<ToolActivity>, mut next: ToolActivity) -> Option<&ToolAc
     row.result = next.result;
     Some(row)
   } else {
-    if rows.iter().filter(|r| r.kind.is_none()).count() >= 100 {
+    if rows.iter().filter(|r| r.kind.is_none() && r.run_id == next.run_id).count() >= 100 {
       return None;
     }
     if next.name.is_empty() {
@@ -435,18 +465,19 @@ impl SessionManager {
     let version = group.as_deref().map(|gid| self.group_stop_version(gid));
     async move {
       let start = now_ms();
+      let run_id = uuid::Uuid::new_v4().to_string();
       let (tx, mut rx) = mpsc::channel(128);
       // Drain independently: a tool can yield with a manager lock held.
       let consume = async {
-        while let Some(event) = rx.recv().await {
-          mgr
-            .record_activity(&app, group.as_deref(), version, &id, event)
-            .await;
+        // Drain ready events without delaying approvals or waiting for a timer.
+        let mut batch = Vec::new();
+        while rx.recv_many(&mut batch, 32).await > 0 {
+          mgr.record_activity(&app, group.as_deref(), version, &id, &run_id, batch.drain(..)).await;
         }
       };
       let (output, ()) = tokio::join!(async move { EVENTS.scope(tx.into(), turn).await }, consume);
       let timing = process_row(ReplyActivityKind::Turn, start, String::new());
-      mgr.record_activity(&app, group.as_deref(), version, &id, timing).await;
+      mgr.record_activity(&app, group.as_deref(), version, &id, &run_id, [timing]).await;
       output
     }
   }
@@ -457,7 +488,8 @@ impl SessionManager {
     group: Option<&str>,
     version: Option<u64>,
     id: &str,
-    event: ToolActivity,
+    run_id: &str,
+    events: impl IntoIterator<Item = ToolActivity>,
   ) {
     let snap = {
       let mut locked = self.inner.lock().await;
@@ -483,14 +515,20 @@ impl SessionManager {
       if msg.role != "assistant" {
         return;
       }
-      if event.kind == Some(ReplyActivityKind::Turn)
-        && !matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error) {
-        return;
+      let mut changed = false;
+      for mut event in events {
+        if event.kind == Some(ReplyActivityKind::Turn)
+          && !matches!(msg.status, GroupReplyStatus::Done | GroupReplyStatus::Error) {
+          continue;
+        }
+        event.run_id = Some(run_id.to_owned());
+        let Some(row) = merge(&mut msg.tool_activity, event) else { continue };
+        changed = true;
+        if row.kind.is_none() {
+          crate::runtime_status::tool(if group.is_some() { "group" } else { "direct" }, &row.name, &row.status);
+        }
       }
-      let Some(row) = merge(&mut msg.tool_activity, event) else { return };
-      if row.kind.is_none() {
-        crate::runtime_status::tool(if group.is_some() { "group" } else { "direct" }, &row.name, &row.status);
-      }
+      if !changed { return; }
       locked.persist_or_notify(MessageWrites::Only(id));
       Self::snapshot_from_locked(&locked)
     };
@@ -502,6 +540,69 @@ impl SessionManager {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn retries_get_their_own_budget_and_evict_whole_runs() {
+    let mut rows = Vec::new();
+    for run in ["a", "b", "c", "d"] {
+      let mut event = process_row(ReplyActivityKind::Turn, 1, String::new());
+      event.run_id = Some(run.into());
+      merge(&mut rows, event.clone()).unwrap();
+      event.kind = None;
+      for i in 0..101 {
+        event.id = i.to_string();
+        assert_eq!(merge(&mut rows, event.clone()).is_some(), i < 100);
+      }
+    }
+    assert_eq!(rows.len(), 303);
+    assert_eq!(rows[0].run_id.as_deref(), Some("b"));
+    assert_eq!(rows.last().unwrap().run_id.as_deref(), Some("d"));
+  }
+
+  #[test]
+  fn reused_call_ids_and_summaries_are_scoped_to_a_run() {
+    let mut rows = Vec::new();
+    for run in ["first", "second"] {
+      let mut summary = process_row(ReplyActivityKind::Summary, 1, run.into());
+      summary.run_id = Some(run.into());
+      merge(&mut rows, summary.clone()).unwrap();
+      for status in ["running", "done"] {
+        let event = ToolActivity {
+          kind: None, id: "call_0".into(), name: "search".into(), status: status.into(),
+          ended_at_ms: None, ..summary.clone()
+        };
+        merge(&mut rows, event).unwrap();
+      }
+    }
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].result, "first");
+    assert_eq!(rows[2].result, "second");
+    assert_eq!(rows[1].status, "done");
+    assert_eq!(rows[3].status, "done");
+    let mut legacy = serde_json::to_value(&rows[0]).unwrap();
+    legacy.as_object_mut().unwrap().remove("runId");
+    assert_eq!(serde_json::from_value::<ToolActivity>(legacy).unwrap().run_id, None);
+  }
+
+  #[test]
+  fn retry_closes_interrupted_activity_once_without_fabricating_turn_duration() {
+    let mut rows = Vec::new();
+    prepare_retry(&mut rows, 10);
+    assert!(rows.is_empty());
+    for status in ["running", "waiting"] {
+      rows.push(ToolActivity {
+        run_id: Some("old".into()), kind: None, status: status.into(), executing: true,
+        ended_at_ms: None, ..process_row(ReplyActivityKind::Thinking, 5, String::new())
+      });
+    }
+    prepare_retry(&mut rows, 10);
+    prepare_retry(&mut rows, 20);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[..2].iter().all(|r| !r.executing && r.status == "failed" && r.ended_at_ms == Some(10)));
+    assert_eq!(rows[2].kind, Some(ReplyActivityKind::Turn));
+    assert_eq!(rows[2].run_id.as_deref(), Some("old"));
+    assert_eq!(rows[2].ended_at_ms, None);
+  }
 
   #[test]
   fn stop_closes_active_tools_and_preserves_completed_rows() {

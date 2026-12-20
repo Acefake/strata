@@ -2318,10 +2318,11 @@ impl SessionManager {
         {
           m.sender = Some(next_key.clone());
           m.sender_name = next_alias;
+          tool_activity::prepare_retry(&mut m.tool_activity, now);
+          m.stage_label = None;
           m.status = GroupReplyStatus::Queued;
           m.error = None;
           m.content.clear();
-          m.tool_activity.clear();
         }
         if let Some(um) = locked.store.group_chats[g_idx]
           .messages
@@ -2878,20 +2879,23 @@ impl SessionManager {
         } else {
         let msg_mut = &mut locked.store.group_chats[g_idx].messages[msg_idx];
         let prev_status = msg_mut.status;
-        let prev_activity = std::mem::take(&mut msg_mut.tool_activity);
         let prev_content = std::mem::take(&mut msg_mut.content);
         let prev_error = msg_mut.error.take();
         let prev_approval = msg_mut.pending_approval.take();
+        let prev_activity = msg_mut.tool_activity.clone();
+        let prev_stage = msg_mut.stage_label.take();
+        tool_activity::prepare_retry(&mut msg_mut.tool_activity, now_ms());
         let prev_task = msg_mut.task.replace(Box::new(task.clone()));
         msg_mut.status = GroupReplyStatus::Queued;
         if let Err(err) = locked.persist() {
           let msg_revert = &mut locked.store.group_chats[g_idx].messages[msg_idx];
           msg_revert.status = prev_status;
-          msg_revert.tool_activity = prev_activity;
           msg_revert.content = prev_content;
           msg_revert.error = prev_error;
           msg_revert.pending_approval = prev_approval;
           msg_revert.task = prev_task;
+          msg_revert.tool_activity = prev_activity;
+          msg_revert.stage_label = prev_stage;
           return Err(err);
         }
         if let Ok(mut map) = self.group_webview_interactions.lock() {
