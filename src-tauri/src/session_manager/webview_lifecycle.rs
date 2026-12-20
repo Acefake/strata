@@ -2287,28 +2287,24 @@ impl SessionManager {
     platform::configure_desktop_proxy(webview, proxy_url).await?;
     #[cfg(target_os = "macos")]
     {
-      let on_failed = if uses_proxy {
-        let mgr = Arc::clone(self);
+      let fail_msg = if uses_proxy {
+        "页面加载失败，请检查该账号的代理地址和连接"
+      } else {
+        "页面加载失败，请检查网络连接或为该账号配置代理"
+      };
+      let mgr = Arc::clone(self);
+      let app = app.clone();
+      let key = key.clone();
+      let on_failed = Some(Box::new(move || {
+        let mgr = Arc::clone(&mgr);
         let app = app.clone();
         let key = key.clone();
-        Some(Box::new(move || {
-          let mgr = Arc::clone(&mgr);
-          let app = app.clone();
-          let key = key.clone();
-          tauri::async_runtime::spawn(async move {
-            mgr
-              .fail_initial_proxy_load(
-                &app,
-                key,
-                view_instance_id,
-                "页面加载失败，请检查该账号的代理地址和连接",
-              )
-              .await;
-          });
-        }) as Box<dyn Fn() + Send + 'static>)
-      } else {
-        None
-      };
+        tauri::async_runtime::spawn(async move {
+          mgr
+            .fail_initial_proxy_load(&app, key, view_instance_id, fail_msg)
+            .await;
+        });
+      }) as Box<dyn Fn() + Send + 'static>);
       platform::configure_macos_navigation_delegate(webview, on_failed).await?;
     }
     #[cfg(windows)]
@@ -2365,19 +2361,20 @@ impl SessionManager {
     }
     webview.navigate(entry_url).map_err(|err| format!("导航到服务入口失败: {err}"))?;
 
-    if uses_proxy {
+    {
+      let timeout_msg = if uses_proxy {
+        "页面加载超时，请检查该账号的代理地址和连接"
+      } else {
+        "页面加载超时，请检查网络连接或为该账号配置代理"
+      };
       let mgr = Arc::clone(self);
       let app = app.clone();
       let key = key.clone();
       tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        mgr.fail_initial_proxy_load(
-          &app,
-          key,
-          view_instance_id,
-          "页面加载超时，请检查该账号的代理地址和连接",
-        )
-        .await;
+        mgr
+          .fail_initial_proxy_load(&app, key, view_instance_id, timeout_msg)
+          .await;
       });
     }
     Ok(())

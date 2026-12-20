@@ -1,0 +1,98 @@
+.ops .sk-page {
+  max-width: 980px;
+}
+.ops section {
+  padding: 18px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  margin: 14px 0;
+}
+.ops .ops-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 12px 0;
+}
+.ops .ops-line > :first-child {
+  margin-right: auto;
+}
+.ops .ops-line b {
+  font-size: 18px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.ops p,
+.ops .ops-line span {
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 6px 0;
+}
+.ops p[role="alert"] {
+  color: #ca5348;
+}
+.ops article {
+  padding: 16px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  overflow-wrap: anywhere;
+}
+.ops :is(textarea, select, input:not([hidden])) {
+  box-sizing: border-box;
+  background: var(--hover);
+  color: inherit;
+  font: inherit;
+  padding: 8px;
+  border: none;
+  border-radius: 8px;
+  max-width: 100%;
+}
+.ops textarea {
+  width: 100%;
+  margin: 14px 0;
+  min-height: 72px;
+  resize: vertical;
+}
+.ops-frames {
+  display: flex;
+  gap: 6px;
+  margin-top: 16px;
+}
+.ops-frames img {
+  min-width: 0;
+  flex: 1;
+  height: 110px;
+  object-fit: contain;
+  background: #111;
+  border-radius: 6px;
+}
+.ops-chart {
+  height: 88px;
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 18px 0 8px;
+}
+.ops-chart i {
+  background: #36ac88;
+  flex: 1;
+  max-width: 36px;
+  border-radius: 4px 4px 0 0;
+}
+#app .ops button.ops-primary {
+  background: #147659;
+  color: white;
+  padding: 9px 16px;
+}
+.operations-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+#app #brain-asr-btn {
+  flex: none;
+  white-space: nowrap;
+  padding: 4px 7px;
+  font-size: 12px;
+}

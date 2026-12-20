@@ -5,6 +5,7 @@ mod doc_extract;
 mod extensions;
 mod group_orchestrator;
 mod group_transport;
+mod operations;
 #[cfg(desktop)]
 mod im_channel;
 #[cfg(desktop)]
@@ -3146,6 +3147,14 @@ pub fn run() {
   }
 
   let builder = tauri::Builder::default();
+  #[cfg(target_os = "macos")]
+  let builder = builder.register_asynchronous_uri_scheme_protocol("stratavideo", |ctx, req, responder| {
+    let root = (ctx.webview_label() == "manager").then(||ctx.app_handle().path().home_dir().ok()).flatten();
+    tauri::async_runtime::spawn_blocking(move || {
+      let response = root.and_then(|home| operations::video(home.join("Downloads/video-parser"), req));
+      responder.respond(response.unwrap_or_else(|| tauri::http::Response::builder().status(404).body(vec![]).unwrap()));
+    });
+  });
 
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -3471,6 +3480,9 @@ pub fn run() {
       delete_mcp_server,
       test_mcp_server,
       pick_local_attachment_files,
+      operations::read_yybox_workspace,
+      operations::analyze_operations_media,
+      operations::operations_call,
       update_group_workflow,
       stop_group_relay,
       reset_group_thread_binding,
@@ -3523,6 +3535,8 @@ pub fn run() {
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
           mgr.shutdown_local_services();
         }
+        #[cfg(target_os = "macos")]
+        operations::studio::stop();
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();
       }

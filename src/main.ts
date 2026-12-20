@@ -1,3 +1,5 @@
+import { analyzeMedia, mediaDraft } from "./modules/operations/media";
+import { frameContext, isVideo, sampleVideo, videoPrompt } from "./modules/operations/video";
 import type { ChatAction } from "./ui/Controls";
 /// <reference types="vite/client" />
 import { isUpgrade, settingsKeywords } from "./ui/settingsHelpers";
@@ -1122,6 +1124,7 @@ type DirectDraftAttachment = {
   dataBase64?: string;
   previewDataUrl?: string;
   localPath?: string;
+  videoTime?: string;
   extractedText?: string;
 };
 
@@ -2969,7 +2972,7 @@ function findSplitExtensionTab() {
 }
 
 function isDesktopSplitWorkspaceActive(): boolean {
-  if (desktopTab === "skills") return false;
+  if (desktopTab === "skills" || desktopTab === "operations") return false;
   if (!snapshot || isMobilePlatform(snapshot.platform)) return false;
   const splitTab = findSplitExtensionTab();
   if (!splitTab || desktopTab === splitTab.id || findDesktopExtensionTab(desktopTab)?.fullWidthStage) {
@@ -3255,7 +3258,7 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
 }
 
 function isLibraryTab(): boolean {
-  return desktopTab === "notes" || desktopTab === "skills";
+  return desktopTab === "notes" || desktopTab === "skills" || desktopTab === "operations";
 }
 
 function emptyFilterProvider(state: ManagerSnapshot): ProviderInfo | undefined {
@@ -13192,11 +13195,17 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
       ${cueStageError ? `<div class="update-error-box cue-direct-err" role="alert">${escapeHtml(tBackend(cueStageError))}</div>` : ""}
       <div class="group-messages${!isMobile ? " brain-feed" : ""}" data-chat-owner="${escapeHtml(owner)}" data-chat-scroll-key="direct:${escapeHtml(cfg.providerId)}:${escapeHtml(cfg.uuid)}">${renderHistory(page)}${msgsHtml}</div>
       <div class="group-composer cue-direct-composer${isMobile ? "" : " wx-group-composer"}" ${switchingTopicKey === draftKey ? "inert" : ""}>
+        ${isBrain && attached.some(f=>f.videoTime) ? '<small>视频抽帧 · 请使用支持图片的模型 · 如需语音内容，请使用「转写」</small>' : ""}
         <input id="direct-file-input" type="file" multiple hidden />
         <div id="direct-slash-menu" class="group-mention-menu slash-menu" hidden></div>
         <div class="group-input-row">
           <button id="direct-attach-btn" class="btn direct-attach-btn" type="button" title="${escapeHtml(attachTitle)}" ${cueDirectSending ? "disabled" : ""}>${isMobile ? "+" : uiIcons.ICON_ATTACH}</button>
           ${isMobile ? `<button id="direct-template-btn" class="btn direct-attach-btn" type="button" title="${tHtml("管理 / 插入 Prompt 模板（输入 / 也可呼出）")}">${ICON_TEMPLATE}</button>` : skillBar(state)}
+          ${isBrain ? `<input type="file" hidden accept="video/*" id="brain-video-input"/>
+          <button id="brain-video-btn" class="btn direct-attach-btn" type="button" title="视频分析 · 本机抽帧，无音频" aria-label="视频分析" ${cueDirectSending ? "disabled" : ""}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-4v12l-6-4z"/></svg>
+          </button>` : ""}
+          ${isBrain && !isMobile ? `<button id="brain-asr-btn" class="btn" type="button" title="选择音视频转写，或在输入框粘贴抖音、视频号链接后点击解析" ${cueDirectSending || loadingDirectAttachments.has(draftKey) ? "disabled" : ""}>${loadingDirectAttachments.has(draftKey) ? "处理中…" : "转写"}</button>` : ""}
           <button id="direct-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           <div class="composer-input-box">
             ${attachTrayHtml}
@@ -13718,6 +13727,9 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
     const targetName = switchingAcc
       ? localizeAccountAlias(switchingAcc.alias)
       : localizeProviderShortName(provider);
+    const reloadAction = switchingAcc
+      ? `<button class="btn" data-provider-id="${escapeHtml(switchingAcc.providerId)}" data-reload-uuid="${escapeHtml(switchingAcc.uuid)}" type="button">${ICON_REFRESH}${tHtml("重新加载")}</button>`
+      : "";
     return `
       <main class="right-placeholder">
         <div class="stage-card">
@@ -13728,6 +13740,7 @@ function renderRightStage(state: ManagerSnapshot, provider: ProviderInfo): strin
           <div class="placeholder-title">${tHtml("正在加载「{0}」", escapeHtml(targetName))}</div>
           <div class="placeholder-desc">${tHtml("正在准备 {0} 页面…", escapeHtml(localizeProviderShortName(provider)))}</div>
           <div class="progress-track"><div class="progress-bar"></div></div>
+          ${reloadAction}
         </div>
       </main>
     `;
@@ -15717,6 +15730,29 @@ function render(): void {
       } : undefined,
       empty: empty ? { id: empty.id, name: localizeProviderName(empty), shortName: localizeProviderShortName(empty),
         noAccounts: Boolean(filtered), logo: renderProviderLogo(empty) } : undefined,
+      operations: desktopTab === "operations" ? {
+        back: () => selectWorkspaceTab("chats"),
+        draft: async (prompt, frames) => {
+          if (!snapshot) throw Error("工作区尚未就绪");
+          const uuid = getLocalBrainChannelId(snapshot);
+          const key = "api:" + uuid;
+          if (!getConfiguredLocalBrainKeys(snapshot).length && !snapshot.externalAgents?.some(a => a.id === uuid)) {
+            await openBrainModal("model");
+            throw Error("请配置内置大脑后再试");
+          }
+          if (cueDirectSending || switchingTopicKey || loadingDirectAttachments.has(key)) throw Error("请等待当前对话处理完成");
+          if ((directAttachedFiles[key]?.length || 0) + frames.length > 6) throw Error("内置大脑已有附件，请先处理原草稿");
+          const generation = navSwitchGen + 1;
+          const ok = await callCommand("switch_account", {providerId: "api", uuid});
+          if (!ok || generation !== navSwitchGen || desktopTab !== "operations") throw Error("未能切换到内置大脑");
+          cueDirectDrafts[key] = [cueDirectDrafts[key], prompt].filter(Boolean).join("\n\n");
+          directAttachedFiles[key] = [...(directAttachedFiles[key] ?? []), ...frames];
+          cueStageError = "";
+          viewMode = "provider";
+          setChatPlatformFilter("all");
+          selectWorkspaceTab("chats");
+        },
+      } : undefined,
       skills: desktopTab === "skills" ? {
         templates: snapshot.promptTemplates ?? [],
         tools: snapshot.settings.mcpServers ?? [],
@@ -18443,6 +18479,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         onError(t("单次最多附加 6 个文件"));
         break;
       }
+      if (store === directAttachedFiles && key === "api:" + getLocalBrainChannelId(state) && isVideo(file.name, file.type)) {
+        try {
+          current.push(...await sampleVideo(file, 6 - current.length));
+        } catch (err) { onError(String(err)); }
+        continue;
+      }
       if (file.size > maxSize) {
         onError(
           isMobilePlatform(state.platform)
@@ -18521,7 +18563,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       });
       if (!picked || picked.length === 0) return;
       for (const item of picked) {
-        if (current.length >= 6) break;
+        if (current.length >= 6) { onError("最多 6 个附件，部分文件未添加"); break; }
+        if (store === directAttachedFiles && key === "api:" + getLocalBrainChannelId(state) && isVideo(item.name, item.mimeType)) {
+          if (!item.dataBase64) throw Error("大视频请使用输入框旁的「视频分析」选择");
+          const bytes = Uint8Array.from(atob(item.dataBase64), c => c.charCodeAt(0));
+          current.push(...await sampleVideo(new File([bytes], item.name, {type:item.mimeType}), 6-current.length));
+          continue;
+        }
         current.push({
           name: item.name,
           mimeType: item.mimeType,
@@ -21530,14 +21578,52 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       loadingDirectAttachments.add(activeDraftKey);
+      cueStageError = "";
       const onError = (msg: string) => { cueStageError = msg; };
       try {
         if (files) await appendComposerFiles(files, directAttachedFiles, activeDraftKey, onError);
         else await pickDesktopComposerFiles(directAttachedFiles, activeDraftKey, "#direct-file-input", onError);
       } finally {
         loadingDirectAttachments.delete(activeDraftKey);
+        if (activeDirectPid === "api" && activeCueUuid === getLocalBrainChannelId(state)) rerenderPreservingScroll();
       }
     };
+    document.querySelector("#brain-asr-btn")?.addEventListener("click", async () => {
+      if (loadingDirectAttachments.has(activeDraftKey) || switchingTopicKey || cueDirectSending) return;
+      const original = cueDirectDrafts[activeDraftKey] ?? "";
+      const link = original.match(/https?:\/\/[^\s，。！？]+/i)?.[0];
+      loadingDirectAttachments.add(activeDraftKey);
+      cueStageError = "";
+      rerenderPreservingScroll();
+      try {
+        const result = await analyzeMedia(link);
+        if (!result) return;
+        const current = directAttachedFiles[activeDraftKey] ?? [];
+        const frames = result.frames.slice(0,6-current.length);
+        if (result.frames.length && !frames.length && !result.subtitle) throw Error("请先移除部分附件");
+        const question = cueDirectDrafts[activeDraftKey] ?? "";
+        const prompt = question.trim() === link ? "" : question;
+        const next = mediaDraft(prompt, result.subtitle, frames.length > 0);
+        directAttachedFiles[activeDraftKey] = [...current,...frames];
+        cueDirectDrafts[activeDraftKey] = next;
+        cueStageError = [result.warning, frames.length < result.frames.length ? "附件位置不足，仅保留部分画面" : ""].filter(Boolean).join(" · ");
+      } catch(err) {
+        cueStageError = String(err);
+      } finally {
+        loadingDirectAttachments.delete(activeDraftKey);
+        rerenderPreservingScroll();
+      }
+    },options);
+    const videoInput = document.querySelector<HTMLInputElement>("#brain-video-input");
+    document.querySelector("#brain-video-btn")?.addEventListener("click", () => videoInput?.click(), options);
+    videoInput?.addEventListener("change", () => {
+      const file = videoInput.files?.[0];
+      videoInput.value = "";
+      if (file && isVideo(file.name, file.type)) {
+        showInlineNotice("正在本机抽取视频画面…");
+        void loadDirectFiles([file]);
+      }
+    }, options);
     document.querySelector("#direct-attach-btn")?.addEventListener("click", () => {
       void loadDirectFiles();
     }, options);
@@ -21551,6 +21637,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }, options);
     document.querySelectorAll<HTMLButtonElement>("[data-remove-attach-idx]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        if (loadingDirectAttachments.has(activeDraftKey)) return;
         const idx = Number(btn.dataset.removeAttachIdx ?? "-1");
         const arr = directAttachedFiles[activeDraftKey] ?? [];
         if (idx >= 0 && idx < arr.length) {
@@ -21951,7 +22038,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       cueDirectInput.focus();
     }, options);
     const submitCueDirect = async () => {
-      if (cueDirectSending || switchingTopicKey === activeDraftKey || document.querySelector<HTMLButtonElement>("#cue-direct-send-btn")?.disabled) return;
+      if (loadingDirectAttachments.has(activeDraftKey) || cueDirectSending || switchingTopicKey === activeDraftKey || document.querySelector<HTMLButtonElement>("#cue-direct-send-btn")?.disabled) return;
       if (activeDirectPid === "gemini" && geminiModeRequest?.uuid === activeCueUuid) {
         const pending = geminiModeRequest.result;
         try {
@@ -21976,7 +22063,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           return `${t("[附件: {0}]", f.name)}\n\`\`\`${ext}\n${(f.textContent ?? "").trimEnd()}\n\`\`\``;
         })
         .join("\n\n");
-      const text = [baseText, attachBlock].filter(Boolean).join("\n\n");
+      const context = frameContext(binFiles);
+      if (activeDirectPid === "api" && activeCueUuid === getLocalBrainChannelId(state) && baseText.length + attachBlock.length + context.length > 59500) {
+        cueStageError = "当前内容过长，请分段发送字幕";
+        rerenderPreservingScroll();
+        return;
+      }
+      const text = [baseText || (context && videoPrompt), attachBlock, context].filter(Boolean).join("\n\n");
       const directScrollKey = `direct:${activeDirectPid}:${activeCueUuid}`;
       cueDirectSending = true;
       cueStageError = "";
