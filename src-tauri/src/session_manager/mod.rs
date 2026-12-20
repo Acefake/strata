@@ -76,6 +76,7 @@ mod group_chat;
 mod group_execution;
 mod media_cache;
 mod notes_desktop_tools;
+pub(crate) mod read_model;
 mod webview_lifecycle;
 
 #[cfg(test)]
@@ -372,21 +373,40 @@ fn evaluate_account_quota(acc: &AccountRecord) -> AccountQuotaEval {
 }
 
 impl InnerState {
+  fn sync_read_model(&mut self) {
+    let starts = self.storage.history_starts();
+    self.read_model.sync_from_store(&self.store, &starts);
+  }
+
   pub(crate) fn persist(&mut self) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::All)
+    let res = self.storage.save(&mut self.store, MessageWrites::All);
+    if res.is_ok() {
+      self.sync_read_model();
+    }
+    res
   }
 
   pub(crate) fn persist_metadata(&mut self) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::Unchanged)
+    let res = self.storage.save(&mut self.store, MessageWrites::Unchanged);
+    if res.is_ok() {
+      self.sync_read_model();
+    }
+    res
   }
 
   fn persist_message(&mut self, id: &str) -> Result<(), String> {
-    self.storage.save(&mut self.store, MessageWrites::Only(id))
+    let res = self.storage.save(&mut self.store, MessageWrites::Only(id));
+    if res.is_ok() {
+      self.sync_read_model();
+    }
+    res
   }
 
   fn persist_or_notify(&mut self, changes: MessageWrites<'_>) {
     if let Err(error) = self.storage.save(&mut self.store, changes) {
       self.notice = Some(error);
+    } else {
+      self.sync_read_model();
     }
   }
 
@@ -471,6 +491,7 @@ pub(crate) struct InnerState {
   self_hosted_sync_status: crate::self_hosted_sync::SelfHostedSyncStatus,
   pub(crate) remote_hosts: HashMap<String, crate::storage::RemoteHostPresence>,
   last_direct_stream_push_ms: HashMap<String, u64>,
+  read_model: read_model::ReadModelIndex,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1241,6 +1262,7 @@ impl SessionManager {
         self_hosted_sync_status: Default::default(),
         remote_hosts: HashMap::new(),
         last_direct_stream_push_ms: HashMap::new(),
+        read_model: read_model::ReadModelIndex::default(),
       }),
     }
   }
@@ -2626,6 +2648,7 @@ impl SessionManager {
     #[cfg(feature = "perf-marks")]
     let started = std::time::Instant::now();
     let _ = app.emit("manager-state-changed", snap);
+    let _ = app.emit_to("manager", "chat-read-model-changed", ());
     #[cfg(feature = "perf-marks")]
     {
       eprintln!("perf emit_snapshot us={}", started.elapsed().as_micros());

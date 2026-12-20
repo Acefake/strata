@@ -334,131 +334,7 @@ fn stdio_jsonrpc_exchange(
   session.request(method, params, timeout)
 }
 
-async fn http_initialize_session(
-  client: &reqwest::Client,
-  cfg: &McpServerConfig,
-  url: &str,
-) -> Result<Option<String>, String> {
-  let build_req = |rpc_body: Value, session_id: Option<&str>| {
-    let mut req = client
-      .post(url)
-      .header(reqwest::header::CONTENT_TYPE, "application/json")
-      .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
-    if !cfg.bearer_token.trim().is_empty() {
-      req = req.bearer_auth(cfg.bearer_token.trim());
-    }
-    if let Some(sid) = session_id {
-      if !sid.is_empty() {
-        req = req.header("Mcp-Session-Id", sid);
-      }
-    }
-    req.json(&rpc_body)
-  };
-
-  let init_resp = build_req(
-    json!({
-      "jsonrpc": "2.0",
-      "id": 1,
-      "method": "initialize",
-      "params": {
-        "protocolVersion": "2024-11-05",
-        "capabilities": {},
-        "clientInfo": { "name": "diehao", "version": env!("CARGO_PKG_VERSION") }
-      }
-    }),
-    None,
-  )
-  .send()
-  .await
-  .map_err(|e| format!("初始化 MCP HTTP 会话失败: {e}"))?;
-  let init_status = init_resp.status();
-  let session_id = init_resp
-    .headers()
-    .get("mcp-session-id")
-    .and_then(|v| v.to_str().ok())
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty());
-  if !init_status.is_success() {
-    let err_body = init_resp.text().await.unwrap_or_default();
-    return Err(format!("MCP HTTP initialize {init_status}: {err_body}"));
-  }
-  let _ = build_req(
-    json!({
-      "jsonrpc": "2.0",
-      "method": "notifications/initialized",
-      "params": {}
-    }),
-    session_id.as_deref(),
-  )
-  .send()
-  .await;
-  Ok(session_id)
-}
-
-async fn http_send_rpc(
-  client: &reqwest::Client,
-  cfg: &McpServerConfig,
-  url: &str,
-  session_id: Option<&str>,
-  method: &str,
-  params: Value,
-) -> Result<Value, (u16, String)> {
-  let mut req = client
-    .post(url)
-    .header(reqwest::header::CONTENT_TYPE, "application/json")
-    .header(reqwest::header::ACCEPT, "application/json, text/event-stream");
-  if !cfg.bearer_token.trim().is_empty() {
-    req = req.bearer_auth(cfg.bearer_token.trim());
-  }
-  if let Some(sid) = session_id {
-    if !sid.is_empty() {
-      req = req.header("Mcp-Session-Id", sid);
-    }
-  }
-  let resp = req
-    .json(&json!({
-      "jsonrpc": "2.0",
-      "id": 2,
-      "method": method,
-      "params": params
-    }))
-    .send()
-    .await
-    .map_err(|e| (0u16, format!("请求 MCP HTTP 服务失败: {e}")))?;
-
-  let status = resp.status();
-  let text = resp
-    .text()
-    .await
-    .map_err(|e| (0u16, format!("读取 MCP HTTP 响应失败: {e}")))?;
-  if !status.is_success() {
-    return Err((status.as_u16(), format!("MCP HTTP {status}: {text}")));
-  }
-  let parsed = parse_sse_or_json_rpc(&text, 2).map_err(|e| (0u16, e))?;
-  extract_jsonrpc_result(parsed).map_err(|e| (0u16, e))
-}
-
-async fn http_jsonrpc_exchange(
-  cfg: &McpServerConfig,
-  method: &str,
-  params: Value,
-  timeout: Duration,
-) -> Result<Value, String> {
-  let url = cfg.url.trim();
-  if url.is_empty() {
-    return Err("HTTP MCP URL 不能为空".to_string());
-  }
-  let client = crate::platform::new_reqwest_client_builder()
-    .connect_timeout(Duration::from_secs(8))
-    .timeout(timeout)
-    .build()
-    .map_err(|e| format!("初始化 HTTP MCP 客户端失败: {e}"))?;
-
-  let session_id = http_initialize_session(&client, cfg, url).await?;
-  http_send_rpc(&client, cfg, url, session_id.as_deref(), method, params)
-    .await
-    .map_err(|(_, msg)| msg)
-}
+mod http;
 
 async fn mcp_jsonrpc_call(
   cfg: &McpServerConfig,
@@ -476,7 +352,7 @@ async fn mcp_jsonrpc_call(
       .await
       .map_err(|e| format!("Stdio MCP 执行异常: {e}"))?
     }
-    McpTransportKind::Http => http_jsonrpc_exchange(cfg, method, params, timeout).await,
+    McpTransportKind::Http => http::Sessions::default().rpc(cfg, method, params, timeout).await,
   }
 }
 
@@ -521,7 +397,7 @@ pub async fn list_server_tools(cfg: &McpServerConfig) -> Result<Vec<McpDiscovere
 pub struct McpClientPool {
   stdio_sessions: tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<StdioMcpSession>>>>,
   stdio_cancel_flags: StdMutex<Vec<Arc<AtomicBool>>>,
-  http_sessions: tokio::sync::Mutex<HashMap<String, String>>,
+  http_sessions: http::Sessions,
 }
 
 #[cfg(desktop)]
@@ -541,7 +417,7 @@ impl McpClientPool {
     Self {
       stdio_sessions: tokio::sync::Mutex::new(HashMap::new()),
       stdio_cancel_flags: StdMutex::new(Vec::new()),
-      http_sessions: tokio::sync::Mutex::new(HashMap::new()),
+      http_sessions: http::Sessions::default(),
     }
   }
 
@@ -594,29 +470,7 @@ impl McpClientPool {
         }
       }
       McpTransportKind::Http => {
-        let url = srv.url.trim();
-        if url.is_empty() {
-          return Err("HTTP MCP URL 不能为空".to_string());
-        }
-        let client = crate::platform::new_reqwest_client_builder()
-          .connect_timeout(Duration::from_secs(8))
-          .timeout(MCP_HTTP_DISCOVER_TIMEOUT)
-          .build()
-          .map_err(|e| format!("初始化 HTTP MCP 客户端失败: {e}"))?;
-        let session_id = http_initialize_session(&client, srv, url).await?;
-        if let Some(ref sid) = session_id {
-          self.http_sessions.lock().await.insert(srv.id.clone(), sid.clone());
-        }
-        let val = http_send_rpc(
-          &client,
-          srv,
-          url,
-          session_id.as_deref(),
-          "tools/list",
-          json!({}),
-        )
-        .await
-        .map_err(|(_, msg)| msg)?;
+        let val = self.http_sessions.rpc(srv, "tools/list", json!({}), MCP_HTTP_DISCOVER_TIMEOUT).await?;
         Ok(extract_raw_tools(&val))
       }
     }
@@ -705,61 +559,7 @@ impl McpClientPool {
         res?
       }
       McpTransportKind::Http => {
-        let url = binding.server.url.trim();
-        if url.is_empty() {
-          return Err("HTTP MCP URL 不能为空".to_string());
-        }
-        let client = crate::platform::new_reqwest_client_builder()
-          .connect_timeout(Duration::from_secs(8))
-          .timeout(MCP_CALL_TIMEOUT)
-          .build()
-          .map_err(|e| format!("初始化 HTTP MCP 客户端失败: {e}"))?;
-        let mut sid = self.http_sessions.lock().await.get(&binding.server.id).cloned();
-        if sid.is_none() {
-          sid = http_initialize_session(&client, &binding.server, url).await?;
-          if let Some(ref s) = sid {
-            self
-              .http_sessions
-              .lock()
-              .await
-              .insert(binding.server.id.clone(), s.clone());
-          }
-        }
-        match http_send_rpc(
-          &client,
-          &binding.server,
-          url,
-          sid.as_deref(),
-          "tools/call",
-          params.clone(),
-        )
-        .await
-        {
-          Ok(val) => val,
-          Err((code, msg)) if code == 400 || code == 404 => {
-            let new_sid = http_initialize_session(&client, &binding.server, url).await?;
-            if let Some(ref s) = new_sid {
-              self
-                .http_sessions
-                .lock()
-                .await
-                .insert(binding.server.id.clone(), s.clone());
-            } else {
-              self.http_sessions.lock().await.remove(&binding.server.id);
-            }
-            http_send_rpc(
-              &client,
-              &binding.server,
-              url,
-              new_sid.as_deref(),
-              "tools/call",
-              params,
-            )
-            .await
-            .map_err(|(_, e)| if e.is_empty() { msg } else { e })?
-          }
-          Err((_, msg)) => return Err(msg),
-        }
+        self.http_sessions.rpc(&binding.server, "tools/call", params, MCP_CALL_TIMEOUT).await?
       }
     };
     Ok(format_mcp_call_result_text(&result))

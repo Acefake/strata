@@ -1,5 +1,8 @@
 import { analyzeMedia, mediaDraft } from "./modules/operations/media";
 import { frameContext, isVideo, sampleVideo, videoPrompt } from "./modules/operations/video";
+import { rememberToolDisclosure, renderToolActivity } from "./modules/chat/toolActivity";
+import { ReadModelSync } from "./modules/chat/readModel";
+import { searchRecentMessages, type GlobalSearchHit } from "./modules/chat/search";
 import type { ChatAction } from "./ui/Controls";
 /// <reference types="vite/client" />
 import { isUpgrade, settingsKeywords } from "./ui/settingsHelpers";
@@ -1946,96 +1949,8 @@ function findBestAvailableAccount(
   return candidates[0];
 }
 
-interface GlobalSearchHit {
-  kind: "group" | "direct";
-  groupId?: string;
-  providerId?: string;
-  accountUuid?: string;
-  topicId?: string | null;
-  msgId: string;
-  title: string;
-  badge: string;
-  snippet: string;
-  createdAtMs: number;
-}
-
-function makeSearchSnippet(content: string, queryLower: string): string {
-  const flat = content.replace(/\s+/g, " ").trim();
-  const idx = flat.toLowerCase().indexOf(queryLower);
-  if (idx < 0) return flat.slice(0, 72);
-  const start = Math.max(0, idx - 18);
-  const end = Math.min(flat.length, idx + queryLower.length + 46);
-  return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
-}
-
-function searchAllMessages(state: ManagerSnapshot, rawQuery: string, limit = 24): GlobalSearchHit[] {
-  const q = rawQuery.trim().toLowerCase();
-  if (!q) return [];
-  const hits: GlobalSearchHit[] = [];
-  const provMap = new Map(state.providers.map((p) => [p.id, p]));
-  const accMap = new Map(state.accounts.map((a) => [`${a.providerId}:${a.uuid}`, a]));
-  const extMap = new Map((state.externalAgents ?? []).map((e) => [e.id, e]));
-
-  for (const g of state.groupChats) {
-    for (let i = g.messages.length - 1; i >= 0; i -= 1) {
-      const m = g.messages[i];
-      if (!m.content || !m.content.toLowerCase().includes(q)) continue;
-      hits.push({
-        kind: "group",
-        groupId: g.id,
-        msgId: m.id,
-        title: g.name,
-        badge: m.senderName || (m.role === "user" ? t("我") : t("群聊")),
-        snippet: makeSearchSnippet(m.content, q),
-        createdAtMs: m.createdAtMs,
-      });
-    }
-  }
-
-  for (const dc of state.cueDirectChats ?? []) {
-    const pid = dc.providerId ?? "cue";
-    const acc = accMap.get(`${pid}:${dc.accountUuid}`);
-    const ext = extMap.get(dc.accountUuid);
-    const prov = provMap.get(pid);
-    const title = acc?.alias || ext?.name || dc.accountUuid;
-    const badge = prov?.shortName || pid;
-
-    for (let i = dc.messages.length - 1; i >= 0; i -= 1) {
-      const m = dc.messages[i];
-      if (!m.content || !m.content.toLowerCase().includes(q)) continue;
-      hits.push({
-        kind: "direct",
-        providerId: pid,
-        accountUuid: dc.accountUuid,
-        topicId: null,
-        msgId: m.id,
-        title,
-        badge,
-        snippet: makeSearchSnippet(m.content, q),
-        createdAtMs: m.createdAtMs,
-      });
-    }
-    for (const topic of dc.archivedTopics ?? []) {
-      for (let i = topic.messages.length - 1; i >= 0; i -= 1) {
-        const m = topic.messages[i];
-        if (!m.content || !m.content.toLowerCase().includes(q)) continue;
-        hits.push({
-          kind: "direct",
-          providerId: pid,
-          accountUuid: dc.accountUuid,
-          topicId: topic.id,
-          msgId: m.id,
-          title: `${title} · ${topic.title}`,
-          badge,
-          snippet: makeSearchSnippet(m.content, q),
-          createdAtMs: m.createdAtMs,
-        });
-      }
-    }
-  }
-
-  hits.sort((a, b) => b.createdAtMs - a.createdAtMs);
-  return hits.slice(0, limit);
+function searchAllMessages(state: ManagerSnapshot, query: string, filter: string): GlobalSearchHit[] {
+  return searchRecentMessages(state, query, { me: t("我"), group: t("群聊") }, 24, filter);
 }
 
 function collectDashboardAlertItems(state: ManagerSnapshot): Array<{
@@ -2972,7 +2887,7 @@ function findSplitExtensionTab() {
 }
 
 function isDesktopSplitWorkspaceActive(): boolean {
-  if (desktopTab === "skills" || desktopTab === "operations") return false;
+  if (desktopTab === "skills" || desktopTab === "operations" || desktopTab === "agents") return false;
   if (!snapshot || isMobilePlatform(snapshot.platform)) return false;
   const splitTab = findSplitExtensionTab();
   if (!splitTab || desktopTab === splitTab.id || findDesktopExtensionTab(desktopTab)?.fullWidthStage) {
@@ -3258,7 +3173,7 @@ function buildDesktopExtensionContext(state: ManagerSnapshot): DesktopExtensionC
 }
 
 function isLibraryTab(): boolean {
-  return desktopTab === "notes" || desktopTab === "skills" || desktopTab === "operations";
+  return desktopTab === "notes" || desktopTab === "skills" || desktopTab === "operations" || desktopTab === "agents";
 }
 
 function emptyFilterProvider(state: ManagerSnapshot): ProviderInfo | undefined {
@@ -4257,7 +4172,7 @@ function workspaceBar(state: ManagerSnapshot) {
   const extTabs = getDesktopExtensionTabs();
   const splitExtTab = findSplitExtensionTab();
   const activeExtTab = findDesktopExtensionTab(desktopTab);
-  const splitModeControlHtml = !splitExtTab || activeExtTab?.fullWidthStage
+  const splitModeControlHtml = desktopTab === "agents" || !splitExtTab || activeExtTab?.fullWidthStage
     ? ""
     : desktopTab === splitExtTab.id
       ? `<button class="lg-topbar-chip" data-split-view-mode="both" title="${tHtml("回到左右分屏")}" type="button">${tHtml("分屏")}</button>`
@@ -4478,15 +4393,6 @@ function buildChatPlatformFilterPills(state: ManagerSnapshot): ChatFilterPill[] 
 function resolveEffectiveChatFilter(pills: ChatFilterPill[]): string {
   if (isUnsupportedProviderId(chatPlatformFilter, snapshot)) return "all";
   return pills.some((p) => p.id === chatPlatformFilter) ? chatPlatformFilter : "all";
-}
-
-function matchesChatFilterForHit(hit: GlobalSearchHit, filter: string): boolean {
-  if (filter === "all") return true;
-  if (filter === "group") return hit.kind === "group";
-  if (filter === "external") {
-    return hit.kind !== "group" && (hit.providerId === "api" || hit.providerId === "cli");
-  }
-  return hit.kind !== "group" && hit.providerId === filter;
 }
 
 function renderChatPlatformFilterBar(state: ManagerSnapshot, variant: "desktop" | "mobile"): string {
@@ -4793,7 +4699,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
   sortChatEntries(entries);
 
   const searchHits = q
-    ? searchAllMessages(state, query).filter((h) => matchesChatFilterForHit(h, effectiveFilter))
+    ? searchAllMessages(state, query, effectiveFilter)
     : [];
   const hitsHtml =
     searchHits.length > 0
@@ -11882,9 +11788,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
   sortChatEntries(entries);
 
   const mobSearchHits = q
-    ? searchAllMessages(state, mobileMessagesQuery).filter((h) =>
-        matchesChatFilterForHit(h, effectiveFilter)
-      )
+    ? searchAllMessages(state, mobileMessagesQuery, effectiveFilter)
     : [];
   const mobHitsHtml =
     mobSearchHits.length > 0
@@ -12711,6 +12615,10 @@ function chatPage(state: ManagerSnapshot, owner: string, recent: GroupChatMessag
 
 const loadingHistory = new Set<string>();
 
+function agentActivity(msg: GroupChatMessage): string {
+  return msg.toolActivity?.length ? renderToolActivity(msg, getLanguage() === "en") : "";
+}
+
 function renderReplyPlaceholder(msg: GroupChatMessage, hasBody: boolean): string {
   if (hasBody || msg.error || msg.pendingApproval || (msg.status !== "sending" && msg.status !== "streaming")) return "";
   const label = msg.stageLabel || (msg.status === "sending" ? t("思考中…") : t("输入中…"));
@@ -12731,6 +12639,7 @@ function renderHistory({ owner, before, history }: ReturnType<typeof chatPage>):
         <div class="group-bubble ${role}">
           <div class="group-msg-text md-rendered">${renderMessageTextWithMentions(content || message.error || "", [], owner.startsWith("direct:") && role === "assistant" ? "reply" : undefined)}</div>
           ${renderMessageMediaHtml(message.media ?? [])}
+          ${agentActivity(message)}
           ${reactionBadge(owner, message.id)}
         </div>
         ${transcriptTools(message)}
@@ -13067,6 +12976,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
                       ${placeholder}
                       ${bodyContent}
                       ${approvalHtml}
+                      ${agentActivity(msg)}
                       ${noteActionsHtml}
                       ${errHtml}
                       ${reactionBadge(owner, msg.id)}
@@ -14946,6 +14856,7 @@ function renderGroupMessagesHtml(
                     ${bodyContent}
                     ${noteActionsHtml}
                     ${groupApprovalCard}
+                    ${agentActivity(msg)}
                     ${authCard}
                     ${canContinueCommander || canSummarizeAgain ? `<div class="group-error-ops">
                       ${canContinueCommander ? `<button class="mini-btn primary-text" data-retry-msg-id="${escapeHtml(msg.id)}" data-continue-commander type="button">${tHtml("继续指挥")}</button>` : ""}
@@ -26455,6 +26366,11 @@ async function bootstrap(): Promise<void> {
     followStreamingText(container, key);
   }, { target: "manager" });
 
+  const chatReadModel = new ReadModelSync();
+  void listen("chat-read-model-changed", () => {
+    void chatReadModel.sync(snapshot).catch(() => {});
+  }, { target: "manager" });
+
   await listen<ManagerSnapshot>("manager-state-changed", (event) => {
     snapshotEventSeq += 1;
     const prevSnapshot = snapshot;
@@ -26733,6 +26649,7 @@ async function bootstrap(): Promise<void> {
     rerenderPreservingScroll();
   });
 
+  document.addEventListener("click", rememberToolDisclosure, true);
   document.addEventListener("click", (ev) => {
     const target = ev.target as HTMLElement | null;
     const copyCode = target?.closest<HTMLButtonElement>(".md-copy-code-btn");
@@ -26902,6 +26819,7 @@ async function bootstrap(): Promise<void> {
 
   try {
     snapshot = await invoke<ManagerSnapshot>("get_manager_state");
+    void chatReadModel.sync(snapshot).catch(() => {});
   } catch (error) {
     const root = document.getElementById("app");
     const errText = String(error);

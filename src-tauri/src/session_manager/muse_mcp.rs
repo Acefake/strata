@@ -391,6 +391,10 @@ fn validate_config(config: &Config, home: &Path, desktop_token: &str) -> Option<
 }
 
 fn scoped_path(home: &Path, root: &Path, raw: &str, dir: bool) -> Result<PathBuf> {
+  // Reject Windows rooted paths consistently even on Unix hosts.
+  if raw.starts_with('\\') {
+    return Err("path_denied");
+  }
   let input = Path::new(raw);
   let path = if let Some(suffix) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
     home.join(suffix)

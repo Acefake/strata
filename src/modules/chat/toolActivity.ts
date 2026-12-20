@@ -8,22 +8,44 @@ export function rememberToolDisclosure(event: MouseEvent): void {
   const summary = event.target instanceof Element ? event.target.closest(".tool-activity > summary") : null;
   const panel = summary?.parentElement;
   if (!(panel instanceof HTMLDetailsElement) || !panel.dataset.activityKey) return;
-  if (disclosure.size >= 200) disclosure.clear();
+  disclosure.delete(panel.dataset.activityKey);
+  if (disclosure.size >= 200) disclosure.delete(disclosure.keys().next().value!);
   disclosure.set(panel.dataset.activityKey, !panel.open);
+}
+
+function inProgress(msg: ActivityMessage): boolean {
+  return ["queued", "sending", "streaming", "waiting_approval"].includes(msg.status);
 }
 
 export function renderToolActivity(msg: ActivityMessage, english = false): string {
   if (msg.role && msg.role !== "assistant") return "";
-  const events = msg.toolActivity ?? [];
+  const runs = new Map<string | undefined, ToolActivity[]>();
+  for (const event of msg.toolActivity ?? []) {
+    const events = runs.get(event.runId);
+    if (events) events.push(event);
+    else runs.set(event.runId, [event]);
+  }
+  const groups = Array.from(runs.values());
+  // A retry can be queued before its first event supplies a run ID.
+  if (!groups.length || (inProgress(msg) && groups.at(-1)?.some(row => row.kind === "turn"))) {
+    groups.push([]);
+  }
+  return groups.map((events, index) => {
+    const label = groups.length === 1 ? "" : english ? `Run ${index + 1}` : `执行 ${index + 1}`;
+    return renderRun(msg, events, english, label, index === groups.length - 1);
+  }).join("");
+}
+
+function renderRun(msg: ActivityMessage, events: ToolActivity[], english: boolean, label: string, latest: boolean): string {
   const rows = events.filter(row => !row.kind);
   const turn = events.find(row => row.kind === "turn");
   const summary = events.find(row => row.kind === "summary")?.result;
   const thinking = events.some(row => row.kind === "thinking");
-  const executing = rows.find(row => row.executing && row.status === "running");
-  const active = ["queued", "sending", "streaming", "waiting_approval"].includes(msg.status)
-    || (msg.status === "done" && !!executing);
-  const phase = executing ? "execution-" + executing.startedAtMs : "reply";
-  const key = `${msg.id}-${msg.createdAtMs ?? 0}-${phase}`;
+  const executing = latest && rows.find(row => row.executing && row.status === "running");
+  const active = latest && (inProgress(msg)
+    || (msg.status === "done" && !!executing));
+  const runKey = events.length ? events[0].runId ?? "legacy" : "pending";
+  const key = `${msg.id}-${msg.createdAtMs ?? 0}-${runKey}`;
   const open = disclosure.get(key) ?? (active && (rows.length > 0 || !!summary));
   const labels = english
     ? { waiting: "Awaiting approval", running: "Running", failed: "Failed", rejected: "Declined", done: "Completed", unknown: "No result reported" }
@@ -42,13 +64,14 @@ export function renderToolActivity(msg: ActivityMessage, english = false): strin
     done: tr("回复完成", "Reply complete"), needs_auth: tr("需要登录", "Sign-in required"),
     error: tr("回复中断", "Reply interrupted"),
   }[msg.status];
-  const current = active && msg.stageLabel ? safe(msg.stageLabel) : stage;
+  const current = !latest ? tr("历史执行", "Past run") : active && msg.stageLabel ? safe(msg.stageLabel) : stage;
   const failures = rows.filter(row => row.status === "failed").length;
   const count = english ? `${rows.length} tool ${rows.length === 1 ? "call" : "calls"}` : `${rows.length} 项工具操作`;
   const warning = failures ? `<span class="tool-activity-error">${failures}${english ? " failed" : " 项失败"}</span>` : "";
   const last = rows.at(-1);
   const headline = [
-    executing ? labels.running : active ? current : tr("回复过程", "Reply activity"),
+    label,
+    active && executing ? labels.running : active ? current : tr("回复过程", "Reply activity"),
     timing,
     summary ? tr("思考摘要", "Reasoning summary") : thinking ? tr("思考阶段", "Thinking reported") : "",
     last ? count + " · " + safe(last.name) : active ? "" : tr("未记录工具调用", "No tool calls recorded"),

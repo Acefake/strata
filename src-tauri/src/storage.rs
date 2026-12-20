@@ -1476,6 +1476,8 @@ pub enum ReplyActivityKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolActivity {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub run_id: Option<String>,
   // Missing on existing records and real tool calls.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub kind: Option<ReplyActivityKind>,
