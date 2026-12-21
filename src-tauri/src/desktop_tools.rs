@@ -1261,6 +1261,21 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
+/// Only the current conversation's grants apply. Workspace calls always
+/// require an explicit decision, independent of the global automation mode.
+pub(crate) fn requires_approval(
+  mode: crate::storage::ComputerUseApprovalMode,
+  risk: DesktopToolRisk,
+  (allow_gui, allow_high_risk): (bool, bool),
+) -> bool {
+  use crate::storage::ComputerUseApprovalMode::*;
+  match (mode, risk) {
+    (_, DesktopToolRisk::ReadOnly) | (AutoAll, _) | (AutoGuiAskShell, DesktopToolRisk::Gui) => false,
+    (AlwaysAsk, DesktopToolRisk::Gui) => !allow_gui,
+    (_, DesktopToolRisk::HighRisk) => !allow_high_risk,
+  }
+}
+
 pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
   match name {
     "desktop_ui_tree"

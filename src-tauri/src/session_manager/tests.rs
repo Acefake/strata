@@ -2583,3 +2583,22 @@
     assert_eq!(preview.chars().count(), 1500);
     let _ = std::fs::remove_dir_all(&tmp);
   }
+
+  #[cfg(desktop)]
+  #[test]
+  fn desktop_webview_reserves_toolbar_across_zoom_and_switches() {
+    assert_eq!(desktop_webview_top(26.0, 1.0, 2.0, 1200), 108);
+    assert_eq!(desktop_webview_top(54.0, 0.9, 2.0, 1200), 98);
+    assert_eq!(desktop_webview_top(76.0, 1.25, 2.0, 1200), 190);
+    assert_eq!(desktop_webview_top(54.0, 1.0, 1.0, 40), 40);
+  }
+
+  #[cfg(target_os = "macos")]
+  #[test]
+  fn macos_webview_title_is_an_inset_not_zoom() {
+    use super::webview_lifecycle::macos_title_inset;
+    assert_eq!(macos_title_inset(800.0, 772.0, 1.0), Some(28.0));
+    assert_eq!(macos_title_inset(628.0, 750.0, 0.8), Some(28.0));
+    assert_eq!(macos_title_inset(800.0, 640.0, 1.25), Some(0.0));
+    assert_eq!(macos_title_inset(800.0, 520.0, 1.0), None);
+  }

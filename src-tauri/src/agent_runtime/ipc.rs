@@ -3,6 +3,13 @@ use super::*;
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Request {
   List,
+  Discover {
+    server: String,
+  },
+  #[cfg(desktop)]
+  Export {
+    body: String,
+  },
   Create {
     root: String,
     agent: String,
@@ -31,6 +38,9 @@ pub enum Request {
     session: String,
     input: String,
     retry: Option<String>,
+    edit: Option<bool>,
+    #[serde(default)]
+    options: actions::Options,
   },
   SpawnSubagent {
     session: String,
@@ -141,17 +151,34 @@ async fn handle(
 ) -> Result<Value> {
   use Request::*;
   match request {
+    #[cfg(desktop)]
+    Export { body } => {
+      use tauri_plugin_dialog::DialogExt;
+      if body.len() > 128000 {
+        return Err("报告过长".into());
+      }
+      let file = app
+        .dialog()
+        .file()
+        .add_filter("Markdown", &["md"])
+        .set_file_name("Report.md")
+        .blocking_save_file();
+      if let Some(path) = file.and_then(|p| p.into_path().ok()) {
+        if path.extension().and_then(|e| e.to_str()) != Some("md") {
+          return Err("请选择 .md 文件".into());
+        }
+        std::fs::write(&path, body)?;
+        return Ok(json!(path));
+      }
+      return Ok(Value::Null);
+    }
     Page { session, before } => {
-      return Ok(json!(
-        rt.with(|db| db.page(&session, before.unwrap_or(i64::MAX)))?
-      ))
+      return Ok(json!(rt.with(|db| db.page(&session, before.unwrap_or(i64::MAX)))?))
     }
     SubscribeRun { id, after } => return Ok(json!(rt.with(|db| db.events(&id, after))?)),
     Decide { id, call, allow } => rt.signal(&app, &id, Some((&call, allow)))?,
     Cancel { id } => rt.signal(&app, &id, None)?,
-    ChildRuns { parent_run_id } => {
-      return Ok(json!(rt.with(|db| db.child_runs(&parent_run_id))?))
-    }
+    ChildRuns { parent_run_id } => return Ok(json!(rt.with(|db| db.child_runs(&parent_run_id))?)),
     Branches { session } => return Ok(json!(rt.with(|db| db.branches(&session))?)),
     CreateBranch {
       session,
@@ -175,9 +202,7 @@ async fn handle(
       mime,
       body,
     } => {
-      let id = rt.with(|db| {
-        db.save_artifact(&session, run_id.as_deref(), &kind, &name, &mime, &body)
-      })?;
+      let id = rt.with(|db| db.save_artifact(&session, run_id.as_deref(), &kind, &name, &mime, &body))?;
       return Ok(json!(id));
     }
     Checkpoints { session } => return Ok(json!(rt.with(|db| db.list_checkpoints(&session))?)),
@@ -196,9 +221,7 @@ async fn handle(
       instructions,
       enabled,
     } => {
-      rt.with(|db| {
-        db.upsert_workspace_skill(&session, &skill_id, &version, &title, &instructions, enabled)
-      })?;
+      rt.with(|db| db.upsert_workspace_skill(&session, &skill_id, &version, &title, &instructions, enabled))?;
     }
     UpsertWorkspaceMcp {
       session,
@@ -207,13 +230,10 @@ async fn handle(
       allowed_tools,
       enabled,
     } => {
-      rt.with(|db| {
-        db.upsert_workspace_mcp(&session, &server_id, &credential_ref, &allowed_tools, enabled)
-      })?;
+      rt.with(|db| db.upsert_workspace_mcp(&session, &server_id, &credential_ref, &allowed_tools, enabled))?;
     }
     RevokeWorkspacePermissions { session, server_id } => {
-      let active_ids =
-        rt.with(|db| db.revoke_workspace_permissions(&session, server_id.as_deref()))?;
+      let active_ids = rt.with(|db| db.revoke_workspace_permissions(&session, server_id.as_deref()))?;
       rt.cancel_runs(&app, &active_ids);
       let _ = app.emit_to("manager", "agent-run-changed", &session);
     }
@@ -255,10 +275,11 @@ async fn handle(
       title,
     } => {
       let (agents, servers) = mgr.workspace_sources().await;
-      if !agents.iter().any(|a| a.id == agent)
-        || (!mcp.is_empty() && !servers.iter().any(|s| s.id == mcp))
-      {
+      if !agents.iter().any(|a| a.id == agent) || (!mcp.is_empty() && !servers.iter().any(|s| s.id == mcp)) {
         return Err("执行器或工具不可用".into());
+      }
+      if root.is_empty() && !title.trim().is_empty() && title.len() <= 300 {
+        return Ok(json!(rt.with(|db| db.create("", &agent, &mcp, title.trim()))?));
       }
       let path = PathBuf::from(&root);
       if !path.is_absolute() || !path.is_dir() || title.trim().is_empty() || title.len() > 300 {
@@ -279,9 +300,7 @@ async fn handle(
       mcp,
     } => {
       let (agents, servers) = mgr.workspace_sources().await;
-      if !agents.iter().any(|a| a.id == agent)
-        || (!mcp.is_empty() && !servers.iter().any(|s| s.id == mcp))
-      {
+      if !agents.iter().any(|a| a.id == agent) || (!mcp.is_empty() && !servers.iter().any(|s| s.id == mcp)) {
         return Err("执行器或工具不可用".into());
       }
       let path = PathBuf::from(&root);
@@ -289,9 +308,7 @@ async fn handle(
         return Err("请选择项目目录".into());
       }
       let path = path.canonicalize()?;
-      let (title, _kind, rows) = mgr
-        .legacy_conversation_for_migration(&conversation_id)
-        .await?;
+      let (title, _kind, rows) = mgr.legacy_conversation_for_migration(&conversation_id).await?;
       let id = rt.with(|db| {
         db.import_legacy(
           path.to_str().ok_or("无效路径")?,
@@ -305,19 +322,47 @@ async fn handle(
       let _ = app.emit_to("manager", "agent-run-changed", &id);
       return Ok(json!(id));
     }
+    Discover { server } => {
+      let (_, servers) = mgr.workspace_sources().await;
+      let config = servers.iter().find(|s| s.id == server).ok_or("MCP 服务已停用")?;
+      return Ok(json!(crate::mcp_bridge::list_server_tools(config).await?));
+    }
     Send {
       session,
       input,
       retry,
+      edit,
+      options,
     } => {
       let (root, agent, mcp) = rt.with(|db| db.binding(&session))?;
       let (agents, servers) = mgr.workspace_sources().await;
       let agent = agents
         .into_iter()
         .find(|a| a.id == agent)
-        .ok_or("API 账号不可用")?;
-      let (id, messages, effective) =
-        rt.with(|db| db.enqueue_with_policy(&session, &input, retry, &agent.model, None, None, None))?;
+        .ok_or("会话绑定的账号不可用，请重新登录或检查「模型与调度」设置")?;
+      if !mcp.is_empty() && !servers.iter().any(|s| s.id == mcp) {
+        return Err("MCP 服务已停用".into());
+      }
+      let tools = options.tools(&root, &mcp, edit == Some(true))?;
+      if options.reviewers.len() > 3 {
+        return Err("一次最多选择三个协作账号".into());
+      }
+      let (available, _) = mgr.workspace_sources().await;
+      let mut seen = std::collections::HashSet::new();
+      for id in &options.reviewers {
+        if id == &agent.id || !seen.insert(id) || !available.iter().any(|a| &a.id == id) {
+          return Err("协作账号不可用或重复".into());
+        }
+      }
+      let (id, messages, effective) = rt.with(|db| {
+        let policy = db.resolve_run_policy(&session, Some(&tools), None, None)?;
+        for tool in &tools {
+          if !project::READ.contains(&tool.as_str()) && !policy.allowed_tools.contains(tool) {
+            return Err(format!("当前工作区未授权 {tool}，请调整本次任务选项或工作区权限").into());
+          }
+        }
+        db.enqueue_with_policy(&session, &input, retry, &agent.model, None, Some(&tools), None)
+      })?;
       let server = if let Some(ref sid) = effective.mcp_server_id {
         Some(
           servers
@@ -325,8 +370,6 @@ async fn handle(
             .find(|s| &s.id == sid)
             .ok_or("MCP 服务已停用")?,
         )
-      } else if mcp.is_empty() {
-        None
       } else {
         None
       };
@@ -339,6 +382,7 @@ async fn handle(
           root: root.into(),
           agent,
           server,
+          options,
           messages,
           allowed_tools: effective.allowed_tools,
           max_tool_calls: effective.max_tool_calls,
@@ -354,12 +398,15 @@ async fn handle(
       allowed_tools,
       max_tool_calls,
     } => {
-      let (root, agent, _mcp) = rt.with(|db| db.binding(&session))?;
+      let (root, agent, mcp) = rt.with(|db| db.binding(&session))?;
       let (agents, servers) = mgr.workspace_sources().await;
       let agent = agents
         .into_iter()
         .find(|a| a.id == agent)
-        .ok_or("API 账号不可用")?;
+        .ok_or("会话绑定的账号不可用，请重新登录或检查「模型与调度」设置")?;
+      if !mcp.is_empty() && !servers.iter().any(|s| s.id == mcp) {
+        return Err("MCP 服务已停用".into());
+      }
       let (id, messages, effective) = rt.with(|db| {
         db.enqueue_with_policy(
           &session,
@@ -390,6 +437,7 @@ async fn handle(
           root: root.into(),
           agent,
           server,
+          options: Default::default(),
           messages,
           allowed_tools: effective.allowed_tools,
           max_tool_calls: effective.max_tool_calls,

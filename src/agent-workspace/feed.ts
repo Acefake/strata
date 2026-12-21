@@ -4,7 +4,7 @@ import type { ConversationSummary } from "../modules/chat/readModel";
 export const labels = {
   queued: "排队中",
   running: "执行中",
-  dispatching: "读取中",
+  dispatching: "操作中",
   waiting: "待审批",
   done: "已完成",
   cancelled: "已取消",

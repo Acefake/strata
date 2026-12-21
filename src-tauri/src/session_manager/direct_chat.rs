@@ -33,18 +33,7 @@ fn local_brain_display_name() -> &'static str {
 }
 
 impl SessionManager {
-  #[cfg(desktop)]
-  pub(crate) async fn workspace_sources(&self) -> (Vec<ExternalAgentRecord>, Vec<crate::storage::McpServerConfig>) {
-    let locked = self.inner.lock().await;
-    let store = &locked.store;
-    let agents = store.external_agents.iter().filter(|a| a.kind == ExternalAgentKind::OpenaiApi
-      && Self::is_local_usable_external_agent(store, a)).cloned().collect();
-    let servers = store.settings.mcp_servers.iter().filter(|s| s.enabled
-      && s.transport == crate::storage::McpTransportKind::Stdio).cloned().collect();
-    (agents, servers)
-  }
-
-  fn is_local_usable_external_agent(store: &AccountsStoreFile, ext: &ExternalAgentRecord) -> bool {
+  pub(super) fn is_local_usable_external_agent(store: &AccountsStoreFile, ext: &ExternalAgentRecord) -> bool {
     if cfg!(not(desktop))
       && (ext.kind == ExternalAgentKind::LocalCli || ExternalAgentRecord::is_local_only_endpoint(&ext.base_url))
     {
@@ -59,7 +48,7 @@ impl SessionManager {
     true
   }
 
-  fn resolve_protocol_brain_target(
+  pub(super) fn resolve_protocol_brain_target(
     store: &AccountsStoreFile,
     raw_pid: &str,
     raw_uuid: &str,
@@ -233,6 +222,7 @@ impl SessionManager {
         .send_muse_side_chat_with_tracking(
           target_key,
           "叠境网关旁聊",
+          true,
           proxy_url.as_ref(),
           &cookie_header,
           prompt,
@@ -1917,7 +1907,7 @@ impl SessionManager {
     attachments: &[crate::protocol_client::DirectUploadAttachment],
     bound_thread_url: Option<&str>,
     last_remote_event_id: Option<&str>,
-    use_muse_side_chat: bool,
+    workspace: bool,
     prog_tx: tokio::sync::mpsc::UnboundedSender<String>,
   ) -> DirectOutcomeData {
     // Gemini owns its isolated WebView session. Never pass that account's cookies to Cue.
@@ -2003,34 +1993,19 @@ impl SessionManager {
       )
       .await
     } else if target_key.provider_id.is_muse() {
-      if use_muse_side_chat {
-        mgr
-          .send_muse_side_chat_with_tracking(
-            target_key,
-            crate::protocol_muse::BRAIN_SIDE_CHAT_TITLE,
-            proxy_url.as_ref(),
-            &cookie_header,
-            prompt_for_proto,
-            attachments,
-            Some(prog_tx.clone()),
-            None,
-          )
-          .await
-      } else {
-        mgr
-          .send_muse_protocol_with_tracking(
-            target_key,
-            proxy_url.as_ref(),
-            &cookie_header,
-            prompt_for_proto,
-            attachments,
-            Some(prog_tx.clone()),
-            None,
-          )
-          .await
-      }
+      mgr.send_muse_side_chat_with_tracking(
+        target_key,
+        if workspace { "Agent 工作台" } else { crate::protocol_muse::BRAIN_SIDE_CHAT_TITLE },
+        !workspace,
+        proxy_url.as_ref(),
+        &cookie_header,
+        prompt_for_proto,
+        attachments,
+        Some(prog_tx.clone()),
+        None,
+      ).await
     } else if target_key.provider_id.is_xiaodou() {
-      let clear_ctx = {
+      let clear_ctx = if workspace { true } else {
         let mut locked = mgr.inner.lock().await;
         locked.xiaodou_pending_clear.remove(target_key)
       };
@@ -2116,7 +2091,7 @@ impl SessionManager {
       &cookie_header,
       bound_thread_url,
       mgr.protocol_approval_flag(&target_key),
-      true,
+      !workspace,
       initial_outcome,
       Some(prog_tx),
     )
@@ -2127,6 +2102,24 @@ impl SessionManager {
       timezone,
       cookie_header,
       outcome,
+    }
+  }
+
+  #[cfg(desktop)]
+  pub(crate) async fn workspace_protocol_turn(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    key: &AccountKey,
+    proxy: Option<Url>,
+    timezone: Option<String>,
+    prompt: &str,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+  ) -> crate::protocol_client::ProtocolOutcome<crate::protocol_client::ProtocolReply> {
+    match Self::execute_protocol_target_once(
+      self, app, key, proxy, timezone, prompt, &[], None, None, true, tx,
+    ).await {
+      DirectOutcomeData::Protocol { outcome, .. } => outcome,
+      DirectOutcomeData::External { .. } => unreachable!(),
     }
   }
 
@@ -2291,7 +2284,7 @@ impl SessionManager {
                     &attachments,
                     None,
                     None,
-                    true,
+                    false,
                     prog_tx.clone(),
                   )
                   .await

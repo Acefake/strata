@@ -50,7 +50,15 @@ const AUTO_ROUTE_STICKY_MAX_USED_PCT: u8 = 85;
 const AUTO_ROUTE_COOLDOWN_MS: u64 = 120_000;
 const LEFT_PANE_WIDTH: f64 = 340.0;
 #[cfg_attr(not(desktop), allow(dead_code))]
-const DESKTOP_WEBVIEW_TOP_OFFSET: f64 = 52.0;
+// Minimum height of .wx-stage-header in ui/controls.css, before UI zoom.
+const DESKTOP_WEBVIEW_TOP_OFFSET: f64 = 54.0;
+
+#[cfg(desktop)]
+fn desktop_webview_top(inset: f64, zoom: f64, scale: f64, height: u32) -> u32 {
+  // Never round the native view into the toolbar at fractional zoom.
+  let top = (inset.max(DESKTOP_WEBVIEW_TOP_OFFSET) * zoom * scale).ceil();
+  (top as u32).min(height)
+}
 #[cfg(desktop)]
 const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
 #[cfg(desktop)]
@@ -67,6 +75,8 @@ mod auth_providers;
 mod bridges_im;
 mod cloud_sync;
 mod direct_chat;
+#[cfg(desktop)]
+pub(crate) mod workspace;
 pub(crate) mod tool_activity;
 #[cfg(desktop)]
 pub(crate) mod muse_mcp;
@@ -464,6 +474,8 @@ pub(crate) struct InnerState {
   desktop_left_pane_width: f64,
   #[cfg_attr(not(desktop), allow(dead_code))]
   desktop_top_offset: f64,
+  #[cfg(target_os = "macos")]
+  desktop_title_inset: f64,
   #[cfg_attr(not(desktop), allow(dead_code))]
   desktop_right_inset: f64,
   #[cfg_attr(not(desktop), allow(dead_code))]
@@ -1243,6 +1255,8 @@ impl SessionManager {
         desktop_drawer_open: false,
         desktop_left_pane_width: LEFT_PANE_WIDTH,
         desktop_top_offset: DESKTOP_WEBVIEW_TOP_OFFSET,
+        #[cfg(target_os = "macos")]
+        desktop_title_inset: 0.0,
         desktop_right_inset: 0.0,
         desktop_bottom_inset: 0.0,
         desktop_css_zoom_x: 1.0,
@@ -1391,6 +1405,7 @@ impl SessionManager {
     &self,
     key: &AccountKey,
     title: &str,
+    allow_auto_approve: bool,
     proxy_url: Option<&Url>,
     cookie_header: &str,
     prompt: &str,
@@ -1420,7 +1435,7 @@ impl SessionManager {
       prompt,
       attachments,
       progress_tx,
-      Some(&muse_auto),
+      allow_auto_approve.then_some(&muse_auto),
       checkpoint,
       None,
     )
@@ -3512,17 +3527,18 @@ impl SessionManager {
     let Ok(scale) = main_win.scale_factor() else {
       return false;
     };
-    let (win_w, win_h) = (
-      (phys_size.width as f64) / scale,
-      (phys_size.height as f64) / scale,
-    );
+    let win_w = (phys_size.width as f64) / scale;
 
     let zoom_x = locked.desktop_css_zoom_x.clamp(0.5, 3.0);
     let zoom_y = locked.desktop_css_zoom_y.clamp(0.5, 3.0);
     let left_pane_w = (locked.desktop_left_pane_width * zoom_x).clamp(0.0, (win_w - 240.0).max(0.0));
-    let top_offset_w = (locked.desktop_top_offset * zoom_y).clamp(0.0, (win_h - 120.0).max(0.0));
     let left_phys = ((left_pane_w * scale).round().max(0.0) as u32).min(phys_size.width);
-    let top_phys = ((top_offset_w * scale).round().max(0.0) as u32).min(phys_size.height);
+    #[cfg(target_os = "macos")]
+    let title_phys = (locked.desktop_title_inset * scale).round() as u32;
+    #[cfg(not(target_os = "macos"))]
+    let title_phys = 0u32;
+    let top_phys = desktop_webview_top(locked.desktop_top_offset, zoom_y, scale, phys_size.height)
+      .saturating_add(title_phys).min(phys_size.height);
     let right_inset_phys = ((locked.desktop_right_inset * zoom_x * scale).round().max(0.0) as u32)
       .min(phys_size.width.saturating_sub(left_phys));
     let bottom_inset_phys = ((locked.desktop_bottom_inset * zoom_y * scale).round().max(0.0) as u32)
@@ -3601,7 +3617,7 @@ impl SessionManager {
           continue;
         }
         let px = ((*lx * zoom_x) * scale).round().max(0.0) as u32;
-        let py = ((*ly * zoom_y) * scale).round().max(0.0) as u32;
+        let py = (((*ly * zoom_y) * scale).round().max(0.0) as u32).saturating_add(title_phys);
         if px >= phys_size.width || py >= phys_size.height {
           continue;
         }

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const RUNTIME_PROTOCOL_VERSION: u32 = 1;
-pub const DEFAULT_MAX_TOOL_CALLS: u32 = 4;
+pub const DEFAULT_MAX_TOOL_CALLS: u32 = 12;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -453,7 +453,7 @@ pub(super) fn resolve_effective_policy(
   requested_max_tool_calls: Option<u32>,
   parent_max_tool_calls: Option<u32>,
 ) -> Result<EffectivePolicy> {
-  // 1. Workspace baseline policy (default allows read_text_file, up to 4 calls, not revoked).
+  // 1. Workspace baseline policy (local writes require an explicit request and per-call approval).
   let ws_policy: Option<(String, i64, i64)> = conn
     .query_row(
       "SELECT allowed_tools, max_tool_calls, revoked FROM workspace_policies WHERE workspace=?1",
@@ -467,7 +467,17 @@ pub(super) fn resolve_effective_policy(
       max_c.max(0) as u32,
       rev != 0,
     ),
-    None => (vec!["read_text_file".to_string()], DEFAULT_MAX_TOOL_CALLS, false),
+    None => {
+      let mut tools: Vec<String> = super::project::READ.iter().map(|s| s.to_string()).collect();
+      if let Some(request) = requested_tools {
+        tools.extend(["desktop_browser".into(),"run_command".into()]);
+        if !session_mcp.is_empty() {
+          tools.extend(request.iter().filter(|t|t.starts_with("mcp:")).cloned());
+        }
+        tools.extend(["create_file".into(), "edit_file".into()]);
+      }
+      (tools, DEFAULT_MAX_TOOL_CALLS, false)
+    }
   };
   if ws_revoked {
     return Err("当前工作区权限已被撤销，无法继续执行工具或请求".into());
@@ -499,7 +509,12 @@ pub(super) fn resolve_effective_policy(
         .unwrap_or_default()
         .into_iter()
         .collect();
-      allowed = allowed.intersection(&mcp_tools).cloned().collect();
+      allowed.retain(|name| {
+        mcp_tools.contains(name) || name.strip_prefix("mcp:").is_some_and(|remote| {
+          !matches!(remote, "read_text_file" | "desktop_browser" | "run_command" | "edit_file" | "create_file" | "list_directory" | "search_files")
+            && mcp_tools.contains(remote)
+        })
+      });
       credential_ref = if cred.is_empty() { None } else { Some(cred) };
     }
   }

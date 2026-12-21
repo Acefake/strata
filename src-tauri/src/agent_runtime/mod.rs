@@ -1,7 +1,11 @@
+pub(crate) mod engine;
+mod actions;
 mod executor;
 pub(crate) mod ipc;
 pub(crate) mod policy;
+mod project;
 mod store;
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +26,10 @@ fn uuid() -> String {
 
 enum Step<'a> {
   Start,
+  Plan(&'a str),
+  Review(&'a str),
+  Progress(&'a str),
+  Preview(&'a str),
   Ask(&'a str, &'a str, &'a str),
   Decide(&'a str, bool),
   Output(&'a str, &'a str, &'a str),
@@ -58,6 +66,10 @@ impl Runtime {
     f(db.as_mut().map_err(|e| e.clone())?)
   }
   fn step(&self, app: &tauri::AppHandle, id: &str, action: Step) -> Result<()> {
+    if let Step::Preview(text) = action {
+      let _ = app.emit_to("manager", "agent-preview", json!({"id":id,"text":text}));
+      return Ok(());
+    }
     self.with(|db| db.step(id, action))?;
     let _ = app.emit_to("manager", "agent-run-changed", id);
     Ok(())
@@ -85,11 +97,7 @@ impl Runtime {
   }
   fn signal(&self, app: &tauri::AppHandle, id: &str, decision: Option<(&str, bool)>) -> Result<()> {
     if decision.is_none() {
-      let exists = self
-        .tasks
-        .lock()
-        .map_err(|_| "调度器不可用")?
-        .contains_key(id);
+      let exists = self.tasks.lock().map_err(|_| "调度器不可用")?.contains_key(id);
       if !exists {
         return Err("执行已结束".into());
       }
@@ -128,14 +136,17 @@ impl Runtime {
     let _ = app.emit_to("manager", "agent-run-changed", &id);
     let rt_for_policy = Arc::clone(&self);
     let session_id = job.session.clone();
+    let capabilities = job.allowed_tools.clone();
     let job_parent = parent_run_id.clone();
     tauri::async_runtime::spawn(async move {
       let approved = cancel.clone();
       tokio::select! {
          biased;
          _=cancel.wait_for(|s| *s==Signal::Cancel)=>{},
-         result=job.execute(manager,approved,|action|self.step(&app,&id,action),|| {
-           rt_for_policy.with(|db| db.resolve_run_policy(&session_id, None, None, job_parent.as_deref())).map(|_| ())
+         result=job.execute(Some(&app),manager,approved,|action|self.step(&app,&id,action),|| {
+           rt_for_policy.with(|db| db.resolve_run_policy(&session_id, Some(&capabilities), None, job_parent.as_deref())).and_then(|policy|{
+             if capabilities.iter().all(|t|policy.allowed_tools.contains(t)){Ok(())}else{Err("工具授权已变化，请重新执行".into())}
+           })
          })=>{
            if let Err(error)=result{
              let _=self.step(&app,&id,Step::Fail(&error.to_string()));

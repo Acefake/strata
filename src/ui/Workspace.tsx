@@ -27,7 +27,7 @@ type Bar = {
   listVisible: boolean; listToggle: boolean; expandLeft: boolean;
   rail: {
     filter: string; groupStatus: string; unreadTotal: number; navAriaLabel: string; domainSwitchHtml: string; navItemsHtml: string;
-    pagerHtml: string; brainActive: boolean; computerUse: boolean; configurable: boolean; settingsTitle: string; warn: boolean;
+    pagerHtml: string; computerUse: boolean; configurable: boolean; settingsTitle: string; warn: boolean;
   };
 };
 
@@ -64,15 +64,12 @@ function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
         label={t("打开快速命令与搜索") + " · " + shortcut}/>
       {(!bar.listToggle || (tab !== "chats" && tab !== "contacts")) &&
         <Button data-chat-filter="all" icon={ArrowLeft} className="wx-rail-btn" label={t("返回消息列表")}/>}
-      {([["agents", Bot, t("Agent 工作台")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
+      {([["agents", Bot, rail.computerUse ? t("Agent 工作台 · 电脑控制已开启") : t("Agent 工作台")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
         <Button key={id} icon={icon} label={label} data-desktop-tab={id} aria-pressed={tab === id}
-          className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}/>)}
+          className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}>
+          {id === "agents" && rail.computerUse && <span className="brain-rail-dot" aria-hidden="true"/>}
+        </Button>)}
       <span className="rail-divider" aria-hidden="true"/>
-      <Button id="rail-brain-btn" label={t("内置大脑 · 接入第三方模型与控制电脑")}
-        className={"wx-rail-btn" + (rail.brainActive ? " active" : "")}>
-        <img src="/logos/brain.svg" width="26" height="26" alt="" draggable={false}/>
-        {rail.computerUse && <span className="brain-rail-dot" aria-hidden="true"/>}
-      </Button>
     </nav>
     {rail.domainSwitchHtml && <div key={"domain-" + revision} className="contents" dangerouslySetInnerHTML={{__html: rail.domainSwitchHtml}}/>}
     <nav key={revision} className="wx-rail-nav" aria-label={rail.navAriaLabel} dangerouslySetInnerHTML={{__html: rail.navItemsHtml}}/>
@@ -134,13 +131,15 @@ function AccountEmpty({ provider }: { provider: Empty }) {
 
 type WorkspaceProps = {
   operations?: OperationsProps;
+  agentSettings?:()=>void;
+  agentMarkdown?:(text:string)=>string;
   skills?: SkillsProps;
   dialogOwner: object;
   bar?: Bar; column?: ColumnProps; notebook?: NotebookProps; mobileChat?: boolean; content: string; right?: string; empty?: Empty;
   overlays: string; dialog: string; onClose: () => void; blocked: boolean;
 };
 
-function Workspace({ bar, column, notebook, operations, skills, mobileChat, content, right, empty, overlays, dialog, onClose, blocked, revision, dialogKey }: WorkspaceProps & { revision: number; dialogKey: number }) {
+function Workspace({ agentSettings, agentMarkdown,bar, column, notebook, operations, skills, mobileChat, content, right, empty, overlays, dialog, onClose, blocked, revision, dialogKey }: WorkspaceProps & { revision: number; dialogKey: number }) {
   const shell = bar ? "desktop-shell wx-desktop is-" + bar.platform
     : "mobile-shell wx-mobile" + (mobileChat ? "" : " mobile-im-shell");
   // Legacy view fragments still own their event bindings and streaming DOM patches.
@@ -174,7 +173,7 @@ function Workspace({ bar, column, notebook, operations, skills, mobileChat, cont
       {content && stage}
       {notebook && <Notebook key={"notes-" + revision} {...notebook}/>}
       {operations && <Operations {...operations}/>}
-      {bar.tab === "agents" && <Suspense fallback={<p>正在加载工作台…</p>}><AgentWorkspace/></Suspense>}
+      {bar.tab === "agents" && <Suspense fallback={<p>正在加载工作台…</p>}><AgentWorkspace onSettings={agentSettings} markdown={agentMarkdown??(()=> "")}/></Suspense>}
       {skills && <SkillCenter {...skills}/>}
       {empty && <AccountEmpty key={revision} provider={empty}/>}
       {right && fragment("right", right)}

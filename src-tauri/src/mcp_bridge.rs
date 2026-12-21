@@ -1,6 +1,6 @@
 use crate::session_manager::muse_mcp;
 use crate::browser_bridge::{constant_time_eq, generate_bridge_token};
-use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, execute_desktop_tool, DesktopToolRisk};
+use crate::desktop_tools::{classify_tool_risk, desktop_tool_schemas, execute_desktop_tool};
 use crate::session_manager::SessionManager;
 use crate::storage::{
   default_local_mcp_port, ComputerUseApprovalMode, LocalMcpServerConfig, LocalMcpStatus,
@@ -566,16 +566,6 @@ impl McpClientPool {
   }
 }
 
-pub fn build_openai_tool_schemas_with_mcp(
-  base_schemas: &[Value],
-  mcp_schemas: &[Value],
-) -> Vec<Value> {
-  let mut combined = Vec::with_capacity(base_schemas.len() + mcp_schemas.len());
-  combined.extend_from_slice(base_schemas);
-  combined.extend_from_slice(mcp_schemas);
-  combined
-}
-
 pub fn desktop_tools_to_mcp_list() -> Vec<Value> {
   desktop_tool_schemas()
     .into_iter()
@@ -1084,12 +1074,14 @@ async fn handle_local_mcp_http(
             "isError": true
           }
         })
-      } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
-        (DesktopToolRisk::ReadOnly, _) => None,
-        (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠境设置中调整权限策略后再调用。"),
-        (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
-        _ => None,
-      } {
+      } else if crate::desktop_tools::requires_approval(
+        cu_settings.approval_mode, classify_tool_risk(tool_name, &tool_args), (false, false),
+      ) {
+        let policy_err = if cu_settings.approval_mode == ComputerUseApprovalMode::AlwaysAsk {
+          "本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠境设置中调整权限策略后再调用。"
+        } else {
+          "本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"
+        };
         json!({
           "jsonrpc": "2.0",
           "id": id,

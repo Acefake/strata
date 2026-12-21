@@ -1159,7 +1159,7 @@ impl SessionManager {
       register_approval_waiter, set_chat_desktop_session_allow, summarize_tool_call,
       DesktopControlProgress, DesktopToolRisk,
     };
-    use crate::storage::{ComputerUseApprovalMode, DirectApprovalOption};
+    use crate::storage::DirectApprovalOption;
 
     let actions = parse_desktop_action_blocks(raw_reply);
     if actions.is_empty() {
@@ -1245,18 +1245,9 @@ impl SessionManager {
       let (allow_gui, allow_high_risk) = get_chat_desktop_session_allows(chat_key);
       let global_auto = self.auto_approve.load(Ordering::SeqCst)
         && !Self::is_catastrophic_desktop_command(&act.tool, &act.args);
-      let need_approval = if global_auto {
-        false
-      } else {
-        match (cu_settings.approval_mode, risk) {
-          (_, DesktopToolRisk::ReadOnly) => false,
-          (ComputerUseApprovalMode::AutoAll, _) => false,
-          (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
-          (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => !allow_high_risk,
-          (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::Gui) => !allow_gui,
-          (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::HighRisk) => !allow_high_risk,
-        }
-      };
+      let need_approval = !global_auto && crate::desktop_tools::requires_approval(
+        cu_settings.approval_mode, risk, (allow_gui, allow_high_risk),
+      );
 
       let _ = app.emit(
         "desktop-control-progress",
@@ -1865,9 +1856,9 @@ impl SessionManager {
   ) {
     use crate::desktop_tools::{
       classify_tool_risk, execute_desktop_tool, is_emergency_stopped,
-      parse_desktop_action_json, summarize_tool_call, DesktopControlProgress, DesktopToolRisk,
+      parse_desktop_action_json, summarize_tool_call, DesktopControlProgress,
     };
-    use crate::storage::ComputerUseApprovalMode;
+
 
     let actions = parse_desktop_action_json(&raw_json);
     let mut needs_approval = false;
@@ -1904,14 +1895,7 @@ impl SessionManager {
             && !Self::is_catastrophic_desktop_command(&act.tool, &act.args);
           let must_ask = !approved_by_user
             && !auto_pass
-            && match (cu_settings.approval_mode, risk) {
-              (_, DesktopToolRisk::ReadOnly) => false,
-              (ComputerUseApprovalMode::AutoAll, _) => false,
-              (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
-              (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => true,
-              (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::Gui) => true,
-              (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::HighRisk) => true,
-            };
+            && crate::desktop_tools::requires_approval(cu_settings.approval_mode, risk, (false, false));
           if must_ask {
             need_confirm_labels.push(summarize_tool_call(&act.tool, &act.args));
           }

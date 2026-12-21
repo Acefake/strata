@@ -28,7 +28,7 @@ try {
   });
   await page.goto("https://bench.invalid/");
   await page.waitForSelector(".wx-webview-mount-hole");
-  for (const width of [1280, 900]) {
+  for (const width of [1280, 980, 900]) {
     await page.setViewportSize({width, height: 800});
     await page.waitForFunction(() => window.layout?.viewportWidth === innerWidth);
     for (const height of [54, 76]) {
@@ -38,6 +38,22 @@ try {
       console.log(width, height, await page.evaluate(() => window.layout.topOffset));
     }
   }
+  // A switch can report a transient visual offset. Moving the stage back
+  // does not resize it, so ResizeObserver alone cannot repair a stale inset.
+  await page.setViewportSize({width: 981, height: 620});
+  await page.waitForFunction(() => window.layout?.viewportWidth === 981);
+  await page.locator(".wx-stage-webview").evaluate(el => {
+    el.style.transform = "translateY(-28px)";
+    el.querySelector(".wx-stage-header").style.minHeight = "69px";
+    window.layout = null;
+  });
+  await page.waitForFunction(() => window.layout !== null);
+  await page.locator(".wx-stage-webview").evaluate(el => el.style.transform = "");
+  const geometry = await page.evaluate(() => ({
+    top: window.layout.topOffset,
+    bottom: document.querySelector(".wx-stage-header").getBoundingClientRect().bottom,
+  }));
+  assert(geometry.top >= geometry.bottom, JSON.stringify(geometry));
 } finally {
   await browser.close();
 }

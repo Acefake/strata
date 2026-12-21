@@ -26,8 +26,11 @@ try {
       { id, kind: "openai_api", name: "Shared", baseUrl: "https://shared.invalid", apiKey: "old", model: "test" },
       { id: "other", kind: "openai_api", name: "Other", baseUrl: "https://other.invalid", hostDeviceId: "remote" },
     ];
+    state.activeGroupId = null;
+    state.groupChats = [];
+    if (!mobile) state.activeAccount = { providerId: "api", uuid: id };
     state.localDeviceId = "local";
-    state.settings.computerUse = { localBrainAgentId: id };
+    state.settings.computerUse = { localBrainAgentId: id, enabled: !mobile };
     await page.addInitScript(installReplay, state);
     await page.goto("https://bench.invalid/");
     await page.evaluate(() => {
@@ -36,6 +39,10 @@ try {
       window.calls = [];
       host.invoke = async (cmd, args) => {
         window.calls.push(cmd);
+        if (cmd === "agent_workspace") {
+          (window.workspaceOps ??= []).push(args.request.op);
+          return { sessions: [{ id: "old", title: "已有会话", root: "", status: "completed" }], agents: [{ id: "brain", name: "自动调度", model: "test" }], servers: [], legacyConversations: [] };
+        }
         if (cmd === "set_modal_active") return structuredClone(window.replay.state);
         if (cmd === "update_computer_use_settings") {
           window.saved = args;
@@ -49,7 +56,13 @@ try {
       };
     });
     if (mobile) await page.click('[data-mobile-tab="me"]');
-    await page.click(mobile ? "#open-brain-mobile-btn" : "#rail-brain-btn");
+    else {
+      assert.equal(await page.locator("#rail-brain-btn").count(), 0);
+      await page.waitForSelector('[data-desktop-tab="agents"] .brain-rail-dot');
+      await page.click("#settings-btn");
+    }
+    if (!mobile) await page.fill("#settings-search", "MCP");
+    await page.click(mobile ? "#open-brain-mobile-btn" : "#settings-agent-btn");
     await page.waitForSelector("#brain-key-input");
     assert.equal(await page.locator("[data-brain-account-key]").count(), 5);
     assert.equal(await page.inputValue("#brain-key-input"), mobile ? "" : "old");
@@ -77,9 +90,25 @@ try {
     if (mobile) assert.equal(saved.brainModel, null);
     else assert.equal(saved.brainModel.baseUrl, "");
     assert.equal(await page.evaluate(() => window.calls.includes("upsert_external_agent")), false);
+    if (!mobile) {
+      await page.waitForSelector("#settings-agent-btn");
+      assert.equal(await page.inputValue("#settings-search"), "MCP");
+      await page.keyboard.press("Escape");
+      await page.fill("#cue-direct-input", "草稿测试");
+      await page.click("#direct-agent-btn");
+      assert.equal(await page.inputValue(".aw-task"), "草稿测试");
+      assert.equal(await page.inputValue('.aw select[name="agent"]'), "brain");
+      await page.click('.aw button[aria-label="模型与调度"]');
+      await page.waitForSelector("#brain-key-input");
+      await page.keyboard.press("Escape");
+      assert.equal(await page.inputValue(".aw-task"), "草稿测试");
+      assert.deepEqual(await page.evaluate(() => [...new Set(window.workspaceOps)]), ["list"]);
+      await page.click('.workspace-nav [data-chat-filter="all"]');
+      assert.equal(await page.inputValue("#cue-direct-input"), "草稿测试");
+    }
     await page.close();
   }
-  console.log("Desktop and mobile brain settings passed");
+  console.log("Desktop and mobile settings, Agent draft handoff and return passed");
 } finally {
   await browser.close();
 }

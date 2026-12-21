@@ -1,3 +1,5 @@
+import { takeChatDraft, type ChatDraft } from "./handoff";
+import { TaskOptions, RunNotes, defaults } from "./TaskOptions";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -11,6 +13,7 @@ import {
   Layers,
   Plus,
   RefreshCw,
+  Settings,
   ShieldAlert,
   Square,
 } from "lucide-react";
@@ -38,14 +41,23 @@ let selected = "";
 
 type RightDrawerMode = "" | "tools" | "artifacts" | "checkpoints" | "policy";
 
-export const AgentWorkspace = memo(function AgentWorkspace() {
+export const AgentWorkspace = memo(function AgentWorkspace({ markdown, onSettings }: { onSettings?: () => void; markdown: (text: string) => string }) {
   const [catalog, setCatalog] = useState<Catalog>({
     sessions: [],
     agents: [],
     servers: [],
     legacyConversations: [],
   });
+  const [draft, setDraft] = useState<ChatDraft>();
   const [id, select] = useState(selected);
+  useLayoutEffect(() => {
+    const incoming = takeChatDraft();
+    if (incoming) {
+      selected = "";
+      select("");
+      setDraft(incoming);
+    }
+  }, []);
   const [error, fail] = useState("");
   const [revision, refresh] = useState(0);
   const [catalogTick, refreshList] = useState(0);
@@ -54,6 +66,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
   const [listError, setListError] = useState("");
   const session = catalog.sessions.find((s) => s.id === id);
   function choose(next: string) {
+    setDraft(undefined);
     selected = next;
     select(next);
     fail("");
@@ -75,9 +88,11 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
         return undefined;
       });
     window.addEventListener("focus", wake);
+    window.addEventListener("agent-settings-changed", wake);
     return () => {
       closed = true;
       window.removeEventListener("focus", wake);
+      window.removeEventListener("agent-settings-changed", wake);
       void unlisten.then((stop) => stop?.());
     };
   }, []);
@@ -89,7 +104,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
         setListError("");
         setCatalog(data);
         if (selected && !data.sessions.some((s) => s.id === selected)) choose("");
-        if (!ready && !selected && data.sessions.length) choose(data.sessions[0].id);
+        if (!draft && !ready && !selected && data.sessions.length) choose(data.sessions[0].id);
         setReady(true);
       })
       .catch((e) => {
@@ -98,7 +113,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
     return () => {
       closed = true;
     };
-  }, [revision, catalogTick]);
+  }, [revision, catalogTick, draft]);
   const groups = new Map<string, Session[]>();
   for (const s of catalog.sessions) {
     if (
@@ -115,6 +130,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
       <aside className="aw-list">
         <header>
           <strong>Agent 工作台</strong>
+          <button title="模型与调度" aria-label="模型与调度" onClick={onSettings}><Settings size={15} /></button>
           <button
             title="刷新"
             aria-label="刷新"
@@ -128,7 +144,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
           </button>
         </header>
         <button className="aw-new" disabled={!ready} onClick={() => choose("")}>
-          <Plus size={16} /> 新建会话
+          <Plus size={16} /> 新建任务
         </button>
         <select aria-label="按状态筛选" value={filter} onChange={(e) => setFilter(e.target.value)}>
           <option value="">全部会话</option>
@@ -142,7 +158,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
           <div key={root}>
             <h4 title={root}>
               <FolderOpen size={15} />
-              {root.split(/[\\/]/).pop() || root}
+              {root.split(/[\\/]/).pop() || root || "无项目目录"}
             </h4>
             {items.map((s) => (
               <button key={s.id} aria-current={id === s.id} onClick={() => choose(s.id)}>
@@ -155,25 +171,36 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
         {filter && !groups.size && <p>没有匹配的会话</p>}
       </aside>
       <div className="aw-body">
-        {listError && <div role="alert">
-          读取会话失败，{listError}
-          <button onClick={() => {
-            setListError("");
-            refresh((n) => n + 1);
-          }}>重试</button>
-        </div>}
+        {listError && (
+          <div role="alert">
+            读取会话失败，{listError}
+            <button
+              onClick={() => {
+                setListError("");
+                refresh((n) => n + 1);
+              }}
+            >
+              重试
+            </button>
+          </div>
+        )}
         {error && <div role="alert">{error}</div>}
         {session ? (
           <Conversation
             key={session.id}
+            catalog={catalog}
+            markdown={markdown}
             session={session}
             revision={revision}
+            tick={catalogTick}
             fail={fail}
             agent={catalog.agents.find((a) => a.id === session.agent)?.name ?? "账号不可用"}
             onSessionMetaChange={() => refresh((n) => n + 1)}
           />
         ) : ready && !id ? (
           <Create
+            key={draft ? "chat" : "new"}
+            draft={draft}
             catalog={catalog}
             fail={fail}
             created={(next) => {
@@ -182,8 +209,8 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
               refresh((n) => n + 1);
             }}
           />
-        ) : !listError && (
-          <p>正在读取会话…</p>
+        ) : (
+          !listError && <p>正在读取会话…</p>
         )}
       </div>
     </section>
@@ -191,31 +218,60 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
 });
 
 type Fail = (message: string) => void;
-function Create({ catalog, created, fail }: { catalog: Catalog; created: (id: string) => void; fail: Fail }) {
+function Create({ draft, catalog, created, fail }: { draft?: ChatDraft; catalog: Catalog; created: (id: string) => void; fail: Fail }) {
   const [root, setRoot] = useState("");
+  const [input, setInput] = useState(draft?.input ?? "");
+  const [projectPrompt, setProjectPrompt] = useState("");
+  const [choices, setChoices] = useState(defaults);
+  const [edit, setEdit] = useState(false);
+  const [mcp, setMcp] = useState("");
+  const [agent, setAgent] = useState(
+    () => draft?.agent ?? catalog.agents.find((a) => a.id === localStorage.getItem("aw.agent"))?.id
+      ?? catalog.agents.find((a) => a.id === "brain")?.id ?? catalog.agents[0]?.id ?? "",
+  );
   const [busy, setBusy] = useState(false);
   const [sourceConv, setSourceConv] = useState("");
+  const selectedSource = catalog.agents.find((a) => a.id === agent);
   const legacyList = catalog.legacyConversations ?? [];
+
   return (
     <form
       className="aw-create"
       onSubmit={async (e) => {
         e.preventDefault();
-        const values = Object.fromEntries(new FormData(e.currentTarget));
+        if (busy || !selectedSource || (sourceConv ? !root : !input.trim())) return;
+        if (!root && projectPrompt && input === projectPrompt) {
+          fail("请先选择要分析的项目目录。");
+          return;
+        }
+        fail("");
         setBusy(true);
         try {
-          if (sourceConv) {
-            created(
-              await request<string>("import_legacy", {
-                conversation_id: sourceConv,
-                root,
-                agent: values.agent,
-                mcp: values.mcp ?? "",
-              }),
-            );
-          } else {
-            created(await request<string>("create", { ...values, root }));
+          const options = { root, agent, mcp };
+          const task = input.trim();
+          localStorage.setItem("aw.agent", agent);
+          const next = sourceConv
+            ? await request<string>("import_legacy", { ...options, conversation_id: sourceConv })
+            : await request<string>("create", {
+                ...options,
+                title: Array.from(task.replace(/\s+/g, " ")).slice(0, 42).join(""),
+              });
+          if (task) {
+            try {
+              await request("send", {
+                session: next,
+                input: task,
+                options: choices,
+                edit: Boolean(root && !mcp && edit),
+              });
+            } catch (error) {
+              drafts.set(next, input);
+              created(next);
+              fail(String(error));
+              return;
+            }
           }
+          created(next);
         } catch (err) {
           fail(String(err));
         } finally {
@@ -223,53 +279,58 @@ function Create({ catalog, created, fail }: { catalog: Catalog; created: (id: st
         }
       }}
     >
-      <FolderOpen size={32} />
-      <h2>新建项目会话</h2>
-      <p>选择工作目录，或从已有单聊/群聊无损迁移历史继续执行。每次读取文件前都可审批。</p>
+      <h2>今天想完成什么？</h2>
+      {draft && <p>仅带入单聊文字草稿，未包含附件和聊天记录。{!selectedSource && "原账号不可用，请选择执行账号。"}</p>}
+      <textarea
+        className="aw-task"
+        aria-label="任务描述"
+        autoFocus
+        rows={4}
+        placeholder="描述任务，或选择项目目录来分析代码和文档…"
+        value={input}
+        onChange={(e) => setInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            e.currentTarget.form?.requestSubmit();
+          }
+        }}
+      />
+      <div className="aw-examples">
+        {Object.entries({
+          分析项目: "浏览项目目录，阅读关键文件，梳理模块职责与启动流程，附文件路径。",
+          审查代码: "搜索项目中的潜在问题，按优先级列出证据、影响和修复建议。",
+          生成报告: "分析项目结构和关键代码，生成一份带文件引用的 Markdown 优化报告。",
+        }).map(([label, prompt]) => (
+          <button
+            key={label}
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setInput(prompt);
+              setProjectPrompt(prompt);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <label>
-        项目目录
-        <button
-          type="button"
-          onClick={async () => {
-            try {
-              const dir = await invoke<string | null>("pick_download_directory", {
-                currentDirectory: root || null,
-              });
-              if (dir) setRoot(dir);
-            } catch (e) {
-              fail(String(e));
-            }
+        执行账号
+        <select
+          required
+          name="agent"
+          value={selectedSource?.id ?? ""}
+          onChange={(e) => {
+            setAgent(e.target.value);
+            setChoices({ ...choices, reviewers: [] });
           }}
         >
-          {root || "选择文件夹…"}
-        </button>
-      </label>
-      {legacyList.length > 0 && (
-        <label>
-          从旧对话迁移（可选）
-          <select
-            name="sourceConversation"
-            value={sourceConv}
-            onChange={(e) => setSourceConv(e.target.value)}
-          >
-            <option value="">空白新会话</option>
-            {legacyList.map((c) => (
-              <option key={c.conversationId} value={c.conversationId}>
-                [{c.kind === "group" ? "群聊" : "单聊"}] {c.title} · {c.totalMessages} 条消息
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {!sourceConv && (
-        <label>
-          会话名称
-          <input required maxLength={80} name="title" placeholder="例如，梳理启动流程" />
-        </label>
-      )}
-      <label>
-        OpenAI 兼容账号
-        <select required name="agent">
+          {!selectedSource && (
+            <option value="" disabled>
+              请选择可用账号
+            </option>
+          )}
           {catalog.agents.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name} · {a.model}
@@ -277,35 +338,135 @@ function Create({ catalog, created, fail }: { catalog: Catalog; created: (id: st
           ))}
         </select>
       </label>
-      {!catalog.agents.length && <p>请先在左侧「内置大脑」添加 OpenAI 兼容 API 账号，再刷新工作台。</p>}
+      {!catalog.agents.length ? (
+        <p>请先登录 Muse、Hark、Cue、小豆、Dot 或 Gemini，再刷新工作台。也可以点击左上方齿轮配置 API。</p>
+      ) : (
+        selectedSource && (
+          <small>
+            {agent === "brain"
+              ? "按「模型与调度」中的策略选择账号。首轮失败时可能将会话内容交给备用账号。"
+              : agent.startsWith("cli:")
+                ? "本地 CLI 使用自身的系统权限，请仅选择可信命令。"
+                : agent.includes(":")
+                  ? "使用此账号的登录状态，无需 API Key。"
+                  : "使用此 API 账号的现有配置。"}
+          </small>
+        )
+      )}
       <label>
-        文本读取方式
-        <select name="mcp">
-          <option value="">本机只读 · UTF-8</option>
-          {catalog.servers.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name} · MCP read_text_file
-            </option>
-          ))}
-        </select>
+        项目目录（可选）
+        <button
+          type="button"
+          onClick={async () => {
+            try {
+              const dir = await invoke<string | null>("pick_download_directory", {
+                currentDirectory: root || null,
+              });
+              if (dir) {
+                setRoot(dir);
+                fail("");
+              }
+            } catch (e) {
+              fail(String(e));
+            }
+          }}
+        >
+          <FolderOpen size={15} />
+          {root || "选择文件夹…"}
+        </button>
       </label>
-      <small>仅选择可信且支持 read_text_file 的本机 MCP 服务。外部进程拥有自身的系统权限。</small>
-      <button className="aw-primary" disabled={busy || !root || !catalog.agents.length}>
-        {sourceConv ? "迁移并打开会话" : "创建会话"}
+      {root ? (
+        <div className="aw-examples">
+          <button
+            type="button"
+            onClick={() => {
+              setRoot("");
+              setEdit(false);
+              setChoices({ ...choices, terminal: false });
+            }}
+          >
+            移除目录
+          </button>
+          {!mcp && (
+            <label>
+              <input type="checkbox" checked={edit} onChange={(e) => setEdit(e.target.checked)} />
+              本次允许提议修改 · 逐项审批
+            </label>
+          )}
+        </div>
+      ) : (
+        <small>未选择目录时，工作台不提供本机文件工具和终端。</small>
+      )}
+      <details className="aw-options">
+        <summary>
+          历史迁移与 MCP 设置{sourceConv ? " · 已选旧对话" : ""}
+          {mcp ? " · MCP" : ""}
+        </summary>
+        {legacyList.length > 0 && (
+          <label>
+            从旧对话迁移（可选）
+            <select name="sourceConversation" value={sourceConv} onChange={(e) => setSourceConv(e.target.value)}>
+              <option value="">空白新会话</option>
+              {legacyList.map((c) => (
+                <option key={c.conversationId} value={c.conversationId}>
+                  [{c.kind === "group" ? "群聊" : "单聊"}] {c.title} · {c.totalMessages} 条消息
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        {sourceConv && <small>迁移需选择目录。初始上下文包含最近 8 条旧消息。</small>}
+        <label>
+          项目工具来源
+          <select
+            value={mcp}
+            onChange={(e) => {
+              setMcp(e.target.value);
+              setChoices({ ...choices, remote: [] });
+              setEdit(false);
+            }}
+          >
+            <option value="">本机 · 浏览、搜索与读取</option>
+            {catalog.servers.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name} · MCP
+              </option>
+            ))}
+          </select>
+        </label>
+        <small>在下方勾选本次允许的 MCP 工具。未勾选且已选目录时，沿用该服务的 read_text_file。</small>
+      </details>
+      <TaskOptions
+        busy={busy}
+        root={root}
+        catalog={catalog}
+        mcp={mcp}
+        agent={agent}
+        value={choices}
+        onChange={setChoices}
+      />
+      <button className="aw-primary" disabled={busy || !selectedSource || (sourceConv ? !root : !input.trim())}>
+        {busy ? "正在启动…" : sourceConv && !input.trim() ? "迁移并打开会话" : "开始任务"} <ArrowUp size={16} />
       </button>
     </form>
   );
 }
 
 function Conversation({
+  catalog,
+  tick,
+  markdown,
   session,
   agent,
   revision,
   fail,
   onSessionMetaChange,
 }: {
+  markdown: (text: string) => string;
+  catalog: Catalog;
   session: Session;
   agent: string;
+  tick: number;
   revision: number;
   fail: Fail;
   onSessionMetaChange: () => void;
@@ -329,27 +490,39 @@ function Conversation({
   const [inspect, show] = useState("");
   const list = useRef<HTMLDivElement>(null);
   const cache = useRef<Run[]>([]);
-  const forcePage = useRef(false);
+
   const mounted = useRef(false);
   const follow = useRef(true);
   const latest = runs.at(-1);
-  const live = latest && active(latest.status);
-  const detail = latest?.status === "waiting" ? latest : runs.find((r) => r.id === inspect);
-
+  const live = runs.find((r) => !r.parentRunId && active(r.status));
+  const waiting = runs.filter((r) => r.status === "waiting");
+  const detail = waiting[0] ?? runs.find((r) => r.id === inspect);
+  const [choices, setChoices] = useState(defaults);
+  const [edit, setEdit] = useState(false);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const stop = listen<{ id: string; text: string }>("agent-preview", ({ payload }) => {
+      if (cache.current.some((r) => r.id === payload.id && active(r.status)))
+        setPreviews((prev) => ({ ...prev, [payload.id]: payload.text }));
+    });
+    return () => {
+      void stop.then((fn) => fn());
+    };
+  }, [id]);
   useEffect(() => {
     let closed = false;
-    const last = cache.current.at(-1);
-    const read =
-      last && last.id === session.latest && !forcePage.current
-        ? updateRun(last, last.events).then((row) => [row])
-        : page(id, cache.current);
+    const read = page(id, cache.current);
     read
-      .then((rows) => {
+      .then(async (rows) => {
         if (closed) return;
-        forcePage.current = false;
         const first = rows[0]?.cursor ?? 0;
-        const older = cache.current.filter((r) => r.cursor < first);
-        if (!older.length && rows.length !== 1) setMore(rows.length === 12);
+        const older = await Promise.all(
+          cache.current
+            .filter((r) => r.cursor < first)
+            .map((r) => (active(r.status) ? updateRun(r, r.events) : r)),
+        );
+        if (closed) return;
+        if (!older.length) setMore(rows.length >= 12);
         setRuns((cache.current = [...older, ...rows]));
       })
       .catch((e) => {
@@ -358,7 +531,7 @@ function Conversation({
     return () => {
       closed = true;
     };
-  }, [id, session.latest, session.status, session.sequence, session.activeBranch, revision, refresh, fail]);
+  }, [tick, id, session.latest, session.status, session.sequence, session.activeBranch, revision, refresh, fail]);
 
   useEffect(() => {
     let closed = false;
@@ -420,7 +593,7 @@ function Conversation({
       el.scrollTop = scroll.get(id) ?? el.scrollHeight;
       mounted.current = true;
     } else if (follow.current) el.scrollTop = el.scrollHeight;
-  }, [runs, id]);
+  }, [runs, id, previews]);
 
   async function act(op: string, args: object) {
     setBusy(true);
@@ -428,17 +601,19 @@ function Conversation({
     try {
       await request(op, args);
       if (op === "send") {
+        if (!("retry" in args)) setChoices(defaults);
+        setEdit(false);
         if (!("retry" in args)) {
           drafts.delete(id);
           setText("");
         }
-        forcePage.current = true;
+
         follow.current = true;
         show("");
       }
       if (op === "create_branch" || op === "switch_branch") {
         cache.current = [];
-        forcePage.current = true;
+
         show("");
         onSessionMetaChange();
       }
@@ -471,7 +646,10 @@ function Conversation({
   }
 
   async function forkFrom(runId: string) {
-    const name = window.prompt("新建分支名称（从当前已提交步骤分叉，不继承待审批与文件撤销）", `branch-${branches.length + 1}`);
+    const name = window.prompt(
+      "新建分支名称（从当前已提交步骤分叉，不继承待审批与文件撤销）",
+      `branch-${branches.length + 1}`,
+    );
     if (!name || !name.trim()) return;
     await act("create_branch", { session: id, from_run: runId, name: name.trim() });
   }
@@ -513,7 +691,7 @@ function Conversation({
           <div>
             <strong>{session.title}</strong>
             <small>
-              {agent} · {session.root}
+              {agent} · {session.root || "无项目目录"}
             </small>
           </div>
           <div className="aw-toolbar">
@@ -523,7 +701,7 @@ function Conversation({
                 <select
                   aria-label="切换分支"
                   value={session.activeBranch ?? branches.find((b) => b.active)?.id ?? ""}
-                  disabled={busy}
+                  disabled={busy || runs.some((r) => active(r.status))}
                   onChange={(e) => void act("switch_branch", { session: id, branch_id: e.target.value })}
                 >
                   {branches.map((b) => (
@@ -556,7 +734,7 @@ function Conversation({
               <ShieldAlert size={13} /> 扩展与权限
             </button>
             {live && (
-              <button disabled={busy} onClick={() => act("cancel", { id: latest.id })}>
+              <button disabled={busy} onClick={() => act("cancel", { id: live.id })}>
                 <Square size={12} /> 停止本次执行
               </button>
             )}
@@ -574,7 +752,8 @@ function Conversation({
           {legacyHistory.length > 0 && (
             <details className="aw-legacy">
               <summary>
-                <History size={13} /> 已迁移原对话历史 · {legacyHistory.length} 条（保留原身份与时间，无虚构执行记录）
+                <History size={13} /> 已迁移原对话历史 · {legacyHistory.length}{" "}
+                条（保留原身份与时间，无虚构执行记录）
               </summary>
               {legacyHistory.map((item) => (
                 <div key={item.position} className="aw-legacy-row">
@@ -606,6 +785,31 @@ function Conversation({
                   {run.skillVersions ? ` · ${run.skillVersions}` : ""}
                 </small>
               </header>
+              <RunNotes run={run} />
+              {active(run.status) && (
+                <div className="aw-progress" role="status">
+                  {run.status === "waiting"
+                    ? "请确认工具请求"
+                    : run.status === "dispatching"
+                      ? "正在执行已批准的操作"
+                      : run.status === "queued"
+                        ? "等待执行"
+                        : run.events.at(-1)?.kind === "stage"
+                          ? run.events.at(-1)?.body
+                          : "正在生成回复"}
+                  {run.events.some((e) => e.kind === "tool") &&
+                    " · 已完成 " + run.events.filter((e) => e.kind === "tool").length + " 次操作"}
+                  {run.parentRunId && (
+                    <button disabled={busy} onClick={() => act("cancel", { id: run.id })}>
+                      停止子任务
+                    </button>
+                  )}
+                </div>
+              )}
+              {run.status === "dispatching" && previews[run.id] && (
+                <pre className="aw-terminal">{previews[run.id]}</pre>
+              )}
+              {run.status === "running" && previews[run.id] && <p>{previews[run.id]}</p>}
               <details
                 open={expanded.has(run.id)}
                 onToggle={(e) => {
@@ -615,18 +819,28 @@ function Conversation({
               >
                 <summary>执行记录 · {run.events.length}</summary>
                 {run.events
-                  .filter((e) => e.kind !== "answer")
+                  .filter((e) => !["answer", "review", "plan"].includes(e.kind))
                   .map((e) => (
                     <div key={e.sequence}>
-                      {e.sequence} · {e.kind === "tool" ? "已读取文本" : e.body}
+                      {e.sequence} · {e.kind === "tool" ? "工具执行完成" : e.body}
                     </div>
                   ))}
               </details>
               {run.events
                 .filter((e) => e.kind === "answer" || e.kind === "error")
-                .map((e) => (
-                  <p key={e.sequence}>{e.body}</p>
-                ))}
+                .map((e) =>
+                  e.kind === "answer" ? (
+                    <div
+                      key={e.sequence}
+                      className="aw-result"
+                      dangerouslySetInnerHTML={{ __html: markdown(e.body) }}
+                    />
+                  ) : (
+                    <p role="alert" key={e.sequence}>
+                      {e.body}
+                    </p>
+                  ),
+                )}
               {run.events.some((e) => e.kind === "tool" || e.kind === "approval") && (
                 <button
                   onClick={() => {
@@ -647,27 +861,50 @@ function Conversation({
                   <FileCode2 size={12} /> 存为产物
                 </button>
               )}
+              {run.events
+                .filter((e) => e.kind === "answer")
+                .map((e) => (
+                  <button key={e.sequence} disabled={busy} onClick={() => act("export", { body: e.body })}>
+                    导出 Markdown
+                  </button>
+                ))}
               {!run.parentRunId && (
                 <button disabled={busy} onClick={() => void spawnSubagent(run)}>
                   <Layers size={12} /> 派发子 Agent
                 </button>
               )}
-              {!live && !active(run.status) && run.status !== "unknown" && (
-                <button
-                  disabled={busy}
-                  onClick={() => act("send", { session: id, input: "", retry: run.id })}
-                >
-                  重试
+              {!run.parentRunId && !live && !active(run.status) && run.status !== "unknown" && (
+                <button disabled={busy} onClick={() => act("send", { session: id, input: "", retry: run.id })}>
+                  基础模式重试
                 </button>
               )}
             </article>
           ))}
         </div>
+        <details className="aw-next-options">
+          <summary>
+            本次工具与协作{choices.plan ? " · 计划" : ""}
+            {choices.browser ? " · 网页" : ""}
+            {choices.terminal ? " · 终端" : ""}
+            {choices.reviewers.length ? " · " + choices.reviewers.length + " 个协作账号" : ""}
+            {choices.remote.length ? " · " + choices.remote.length + " 个 MCP 工具" : ""}
+          </summary>
+          <TaskOptions
+            busy={busy}
+            catalog={catalog}
+            root={session.root}
+            mcp={session.mcp}
+            agent={session.agent}
+            value={choices}
+            onChange={setChoices}
+          />
+        </details>
         <form
           className="aw-compose"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!live && !busy && text.trim()) void act("send", { session: id, input: text });
+            if (!live && !busy && text.trim())
+              void act("send", { session: id, input: text, options: choices, edit });
           }}
         >
           <textarea
@@ -686,7 +923,17 @@ function Conversation({
               drafts.set(id, e.target.value);
             }}
           />
-          <button className="aw-primary" disabled={busy || live || !text.trim()} aria-label="发送">
+          {session.root && !session.mcp && (
+            <button
+              type="button"
+              aria-pressed={edit}
+              title="仅本次任务可提议修改，每项修改需单独审批"
+              onClick={() => setEdit(!edit)}
+            >
+              {edit ? "逐项审批修改" : "文件只读"}
+            </button>
+          )}
+          <button className="aw-primary" disabled={busy || !!live || !text.trim()} aria-label="发送">
             <ArrowUp size={18} />
           </button>
         </form>
@@ -696,7 +943,7 @@ function Conversation({
           {detail && (detail.status === "waiting" || drawer === "tools" || !drawer) ? (
             <>
               <header>
-                <strong>{detail.status === "waiting" ? "等待读取审批" : "工具记录"}</strong>
+                <strong>{detail.status === "waiting" ? "待审批 · " + waiting.length + " 项" : "工具记录"}</strong>
                 {detail.status !== "waiting" && (
                   <button
                     onClick={() => {
@@ -708,11 +955,17 @@ function Conversation({
                   </button>
                 )}
               </header>
-              {detail.events
+              {detail.status === "waiting" && (
+                <p>
+                  {detail.parentRunId ? "子任务" : "任务"} · {detail.input.slice(0, 100)}
+                </p>
+              )}
+              {[...detail.events]
+                .reverse()
                 .filter((e) => e.kind === "approval" || e.kind === "tool")
                 .map((e) => (
                   <div key={e.sequence}>
-                    <h4>{e.kind === "tool" ? "读取结果" : "读取请求"}</h4>
+                    <h4>{e.kind === "tool" ? "执行结果" : "操作请求"}</h4>
                     <pre>{e.body || "（空文件）"}</pre>
                     {detail.status === "waiting" &&
                       e === detail.events.at(-1) &&
@@ -742,6 +995,7 @@ function Conversation({
                     {item.name} · {item.sizeBytes} B
                   </h4>
                   <pre>{item.body}</pre>
+                  <button onClick={() => act("export", { body: item.body })}>导出 Markdown</button>
                 </div>
               ))}
             </>
@@ -797,8 +1051,8 @@ function Conversation({
                     onClick={() =>
                       void act("restore_workspace_policy", {
                         session: id,
-                        allowed_tools: ["read_text_file"],
-                        max_tool_calls: 4,
+                        allowed_tools: ["read_text_file", "list_directory", "search_files"],
+                        max_tool_calls: 12,
                       })
                     }
                   >
@@ -807,9 +1061,7 @@ function Conversation({
                 ) : (
                   <button
                     disabled={busy}
-                    onClick={() =>
-                      void act("revoke_workspace_permissions", { session: id, server_id: null })
-                    }
+                    onClick={() => void act("revoke_workspace_permissions", { session: id, server_id: null })}
                   >
                     撤销本工作区权限
                   </button>

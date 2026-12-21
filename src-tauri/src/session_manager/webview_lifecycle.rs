@@ -1,5 +1,20 @@
 use super::*;
 
+// WKWebView uses a uniform page zoom. On macOS its CSS viewport can exclude
+// the title bar while Tauri reports the entire backing view as the inner size.
+#[cfg(target_os = "macos")]
+pub(super) fn macos_title_inset(window_height: f64, viewport_height: f64, zoom: f64) -> Option<f64> {
+  let difference = (window_height - viewport_height * zoom).round();
+  // Ignore rounding noise and mismatched samples during live resizing.
+  if difference.abs() <= 2.0 {
+    Some(0.0)
+  } else if (3.0..=100.0).contains(&difference) {
+    Some(difference)
+  } else {
+    None
+  }
+}
+
 #[cfg(windows)]
 pub(super) const XIAODOU_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -311,9 +326,20 @@ impl SessionManager {
       (None, None)
     };
 
+    #[cfg(target_os = "macos")]
+    let next_title = next_zoom_x.zip(next_zoom_y).zip(viewport_height)
+      .and_then(|((zx, zy), vh)| macos_title_inset(zy * vh, vh, zx));
+    #[cfg(target_os = "macos")]
+    let next_zoom_y = next_zoom_x;
+
     let mut locked = self.inner.lock().await;
     let mut changed = (locked.desktop_left_pane_width - clamped_width).abs() >= 0.25;
     locked.desktop_left_pane_width = clamped_width;
+    #[cfg(target_os = "macos")]
+    if let Some(title) = next_title {
+      changed |= locked.desktop_title_inset != title;
+      locked.desktop_title_inset = title;
+    }
 
     if let Some(t) = clamped_top {
       if (locked.desktop_top_offset - t).abs() >= 0.25 {

@@ -1,3 +1,4 @@
+import { queueChatDraft } from "./agent-workspace/handoff";
 import { analyzeMedia, mediaDraft } from "./modules/operations/media";
 import { frameContext, isVideo, sampleVideo, videoPrompt } from "./modules/operations/video";
 import { rememberToolDisclosure, renderToolActivity } from "./modules/chat/toolActivity";
@@ -2679,14 +2680,17 @@ function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
     // A native or switching stage has no webview header. Keep the last safe
     // inset until the actual webview mount has been laid out.
     const mount = stageEl?.querySelector(".wx-webview-mount-hole");
-    const header = stageEl?.querySelector(".wx-stage-header");
+    const header = stageEl?.querySelector<HTMLElement>(":scope > .wx-stage-header");
     const mountRect = mount?.getBoundingClientRect();
     const headerRect = header?.getBoundingClientRect();
     const stageRect = stageEl ? stageEl.getBoundingClientRect() : null;
     const vw = Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
     const vh = Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
     const rawWidth = stageRect ? stageRect.left + 1 : getDesktopLeftPaneWidth();
-    const rawTop = Math.ceil(Math.max(mountRect?.top ?? 0, headerRect?.bottom ?? 0));
+    // Visual rects may move during a mode switch without another resize.
+    // Keep the full layout height reserved even if the stage slides above y=0.
+    const headerFloor = header ? Math.max(0, stageRect?.top ?? 0) + header.offsetHeight : 0;
+    const rawTop = Math.ceil(Math.max(headerFloor, mountRect?.top ?? 0, headerRect?.bottom ?? 0));
     const rawRightInset = stageRect && vw > 0 ? vw - stageRect.right + 1 : 15;
     const rawBottomInset = stageRect && vh > 0 ? vh - stageRect.bottom + 1 : 15;
     const width = Number.isFinite(rawWidth) ? Math.max(0, rawWidth) : getDesktopLeftPaneWidth();
@@ -4033,7 +4037,6 @@ function workspaceRail(state: ManagerSnapshot) {
     settingsTitle: state.globalShortcutError || t("设置与外观"),
     warn: Boolean(state.globalShortcutError || updateState.result?.hasUpdate),
     configurable: allAiPills.length > 2,
-    brainActive: modal.kind === "brain",
     computerUse: Boolean(state.settings.computerUse?.enabled),
   };
 }
@@ -4891,7 +4894,7 @@ function renderDesktopContactsTab(
       <div class="wx-group-head" data-toggle-desktop-group="ext:all">
         <span class="wx-chevron">${extCollapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN}</span>
         <span class="wx-group-icon-pill ext"><img src="/logos/brain.svg" width="18" height="18" alt="" draggable="false" /></span>
-        <span class="wx-group-title">${tHtml("内置大脑 · API / CLI")}</span>
+        <span class="wx-group-title">${tHtml("自动调度 · API / CLI")}</span>
         <span class="wx-group-count">${extAgents.length}</span>
         <button class="wx-group-add-btn" data-desktop-quick-action="external" title="${tHtml("管理 API / CLI")}" type="button">${ICON_EDIT}</button>
       </div>
@@ -6032,7 +6035,7 @@ function buildVirtualLocalBrainAgent(state: ManagerSnapshot): ExternalAgentRecor
   return {
     id: channelId,
     kind: "openai_api",
-    name: isMobile ? t("本机内置大脑") : t("内置大脑"),
+    name: isMobile ? t("本机内置大脑") : t("自动调度"),
     baseUrl: "",
     apiKey: "",
     model: modelText,
@@ -7203,7 +7206,7 @@ async function setModal(
       next.kind === "media-preview" ||
       next.kind === "note-picker" ||
       next.kind === "note-editor";
-    if (isParentModal && isChildModal) {
+    if ((isParentModal && isChildModal) || (modal.kind === "settings" && next.kind === "brain")) {
       modalReturnStack.push(modal);
     } else if (next.kind === "none") {
       modalReturnStack = [];
@@ -8627,6 +8630,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     `
                   )
                   .join("")}
+                <button type="button" class="settings-nav-item" id="settings-agent-btn" ${saving ? "disabled" : ""}>
+                  <span class="settings-nav-icon" aria-hidden="true">${ICON_SETTINGS}</span>${tHtml("模型与调度")}
+                  <span hidden>内置大脑 Agent MCP API 电脑控制 网关</span>
+                </button>
                 </div>
                 <div class="settings-empty" role="status" hidden>${tHtml("暂无匹配设置")}</div>
               </aside>
@@ -9880,8 +9887,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card brain-modal-card">
-          <div class="modal-title">${tHtml("内置大脑")}</div>
-          <div class="modal-desc">${tHtml("为叠境配置唯一的主大模型（支持视觉识图与控制电脑），可用于单聊与群聊协作。")}</div>
+          <div class="modal-title">${tHtml(isDesktop ? "模型与调度" : "本机内置大脑")}</div>
+          <div class="modal-desc">${tHtml(isDesktop ? "聊天、Agent 工作台和远程控制共用这里的账号与调度策略。工作台可为每个任务单独指定账号。" : "为叠境配置唯一的主大模型（支持视觉识图与控制电脑），可用于单聊与群聊协作。")}</div>
           ${
             isDesktop
               ? `
@@ -13079,6 +13086,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-4v12l-6-4z"/></svg>
           </button>` : ""}
           ${isBrain && !isMobile ? `<button id="brain-asr-btn" class="btn" type="button" title="选择音视频转写，或在输入框粘贴抖音、视频号链接后点击解析" ${cueDirectSending || loadingDirectAttachments.has(draftKey) ? "disabled" : ""}>${loadingDirectAttachments.has(draftKey) ? "处理中…" : "转写"}</button>` : ""}
+          ${!isMobile && !cfg.isModal ? `<button id="direct-agent-btn" class="btn" type="button" title="${tHtml("将文字草稿复制到 Agent 工作台")}">Agent</button>` : ""}
           <button id="direct-note-btn" class="btn direct-attach-btn" type="button" title="${tHtml("从笔记本引用内容")}">${ICON_NOTEBOOK_SM}</button>
           <div class="composer-input-box">
             ${attachTrayHtml}
@@ -13122,7 +13130,7 @@ function renderExternalDirectStageCard(
     : hasBrainKeys && primaryBrainTarget
       ? primaryBrainTarget.kind === "account" && primaryBrainTarget.providerId === "muse"
         ? `<span class="cue-proto-pill ok">${tHtml("Muse 旁聊 · 独立会话")}</span>`
-        : `<span class="cue-proto-pill ok">${escapeHtml(t("内置大脑"))} · ${escapeHtml(primaryBrainTarget.tag)}</span>`
+        : `<span class="cue-proto-pill ok">${escapeHtml(t(isMobilePlatform(state.platform) ? "本机内置大脑" : "自动调度"))} · ${escapeHtml(primaryBrainTarget.tag)}</span>`
       : isLocalBrainChannel ? `<span class="cue-proto-pill offline">${tHtml("暂无可用账号")}</span>`
       : `<span class="cue-proto-pill ok">${ext.kind === "openai_api" ? t("OpenAI API 直连") : t("本地 CLI 直连")}</span>`;
   const subLabel = remoteSt.isRemote
@@ -13130,7 +13138,7 @@ function renderExternalDirectStageCard(
       ? t("通过官方 Pro 端到端加密通道远程控制 {0}", remoteSt.hostName)
       : t("跨设备远程控制电脑仅限官方 Pro 同步服务")
     : isLocalBrainChannel
-      ? getConfiguredLocalBrainSummary(state) || t("请在内置大脑中选择账号")
+      ? getConfiguredLocalBrainSummary(state) || t(isMobilePlatform(state.platform) ? "请在内置大脑中选择账号" : "请在模型与调度中选择账号")
       : ext.kind === "openai_api"
         ? `${ext.model} · ${ext.baseUrl}`
         : `${ext.command} ${ext.args.join(" ")}`.trim();
@@ -13140,7 +13148,7 @@ function renderExternalDirectStageCard(
       : !remoteSt.online
         ? `<div class="wx-limit-banner warn">${tHtml("目标电脑「{0}」当前离线，请保持电脑端叠境运行并连接官方实时同步。", escapeHtml(remoteSt.hostName))}</div>`
         : !remoteSt.remoteControlEnabled
-          ? `<div class="wx-limit-banner warn">${tHtml("目标电脑「{0}」未开启「允许远程控制」，请在电脑端 内置大脑 → 电脑控制 中勾选。", escapeHtml(remoteSt.hostName))}</div>`
+          ? `<div class="wx-limit-banner warn">${tHtml("目标电脑「{0}」未开启「允许远程控制」，请在电脑端 设置 → 模型与调度 → 电脑控制 中勾选。", escapeHtml(remoteSt.hostName))}</div>`
           : ""
     : "";
   const avatarHtml = renderMemberAvatarNode(state, undefined, ext.name, "mini", ext.kind);
@@ -15627,7 +15635,7 @@ function render(): void {
           const key = "api:" + uuid;
           if (!getConfiguredLocalBrainKeys(snapshot).length) {
             await openBrainModal("model");
-            throw Error("请配置内置大脑后再试");
+            throw Error("请先在模型与调度中选择账号");
           }
           if (cueDirectSending || switchingTopicKey || loadingDirectAttachments.has(key)) throw Error("请等待当前对话处理完成");
           if ((directAttachedFiles[key]?.length || 0) + frames.length > 6) throw Error("内置大脑已有附件，请先处理原草稿");
@@ -15642,6 +15650,8 @@ function render(): void {
           selectWorkspaceTab("chats");
         },
       } : undefined,
+      agentSettings: () => void openBrainModal("model"),
+      agentMarkdown: text => renderMessageTextWithMentions(text, []),
       skills: desktopTab === "skills" ? {
         templates: snapshot.promptTemplates ?? [],
         tools: snapshot.settings.mcpServers ?? [],
@@ -17691,7 +17701,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document
     .querySelector("#manage-external-agents-btn")
     ?.addEventListener("click", handleOpenExternalAgents, options);
-  document.querySelector("#rail-brain-btn")?.addEventListener("click", (ev) => {
+  document.querySelector("#settings-agent-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
     void openBrainModal("model");
   }, options);
@@ -19169,7 +19179,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   const settingsSearch = document.querySelector<HTMLInputElement>("#settings-search");
   const settingsShell = settingsSearch?.closest<HTMLElement>(".settings-shell");
   if (settingsSearch && settingsShell) {
-    const tabs = Array.from(settingsShell.querySelectorAll<HTMLButtonElement>("[data-settings-tab]"));
+    const tabs = Array.from(settingsShell.querySelectorAll<HTMLButtonElement>("[data-settings-tab], #settings-agent-btn"));
     const empty = settingsShell.querySelector<HTMLElement>(".settings-empty");
     const filterSettings = () => {
       const draft = currentSettingsDraft(modal);
@@ -21918,6 +21928,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }, options);
 
     const cueDirectInput = document.querySelector<HTMLTextAreaElement>("#cue-direct-input");
+    document.querySelector("#direct-agent-btn")?.addEventListener("click", () => {
+      const agent = activeDirectPid === "api"
+        ? (activeCueUuid === getLocalBrainChannelId(state) ? "brain" : activeCueUuid)
+        : activeDraftKey;
+      queueChatDraft({ input: cueDirectInput?.value ?? "", agent });
+      selectWorkspaceTab("agents");
+    }, options);
     const directFeed = document.querySelector<HTMLElement>(`.group-messages[data-chat-scroll-key="direct:${CSS.escape(activeDraftKey)}"]`);
     directFeed?.addEventListener("click", event => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-follow-up]");
@@ -24124,8 +24141,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         brainModel,
       });
       if (modal === cur) {
-        await setModal({ kind: "none" });
-        showInlineNotice(t("内置大脑配置已保存"));
+        await closeCurrentModal();
+        window.dispatchEvent(new Event("agent-settings-changed"));
+        showInlineNotice(t("模型与调度配置已保存"));
       }
     } catch (err) {
       if (modal === cur) cur.error = String(err);

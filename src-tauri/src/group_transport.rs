@@ -3,7 +3,7 @@ use crate::storage::{
 };
 #[cfg(desktop)]
 use crate::storage::{
-  ComputerUseApprovalMode, ComputerUseSettings, DirectApprovalOption, DirectApprovalRequest,
+  ComputerUseSettings, DirectApprovalOption, DirectApprovalRequest,
 };
 #[cfg(desktop)]
 use std::future::Future;
@@ -602,19 +602,11 @@ where
   FP: FnMut(u8, u8, String, String),
   FA: FnMut(DirectApprovalRequest) -> Pin<Box<dyn Future<Output = Result<String, String>> + Send>>,
 {
-  use crate::desktop_tools::{
-    classify_tool_risk, desktop_tool_schemas, execute_desktop_tool, is_emergency_stopped,
-    reset_emergency_stop, summarize_tool_call, DesktopToolRisk,
-  };
+  use crate::agent_runtime::engine::{self, Registry, ToolLoop, Turn};
+  use crate::desktop_tools::{is_emergency_stopped, reset_emergency_stop, DesktopToolRisk};
 
   reset_emergency_stop();
-  let endpoint = build_openai_endpoint(&agent.base_url);
-  let client = crate::platform::new_reqwest_client_builder()
-    .connect_timeout(Duration::from_secs(15))
-    .timeout(Duration::from_secs(120))
-    .build()
-    .map_err(|e| format!("初始化 API HTTP 客户端失败: {e}"))?;
-
+  let client = engine::model_client()?;
   let os_label = if cfg!(target_os = "macos") {
     "macOS"
   } else if cfg!(target_os = "windows") {
@@ -622,7 +614,7 @@ where
   } else {
     "Linux"
   };
-  let mcp_pool = crate::mcp_bridge::McpClientPool::new();
+  let mut turns = ToolLoop::default();
   let mut current_limit: u32 = u32::from(settings.max_steps.min(100));
   let has_enabled_mcp = mcp_servers.iter().any(|s| s.enabled);
   if has_enabled_mcp {
@@ -633,16 +625,13 @@ where
       "正在连接外部 MCP 工具…".to_string(),
     );
   }
-  let (mcp_schemas, mcp_bindings, mcp_warnings) = mcp_pool.discover_enabled_tools(mcp_servers).await;
-  let tools = if include_desktop_tools {
-    crate::mcp_bridge::build_openai_tool_schemas_with_mcp(&desktop_tool_schemas(), &mcp_schemas)
-  } else {
-    mcp_schemas.clone()
-  };
+  let registry = Registry::load(mcp_servers, |_| include_desktop_tools, |_| true).await;
+  let mcp_warnings = &registry.warnings;
+  let tools = registry.schemas.as_slice();
 
   let mut mcp_server_summary_map: std::collections::BTreeMap<String, usize> =
     std::collections::BTreeMap::new();
-  for binding in mcp_bindings.values() {
+  for binding in registry.bindings.values() {
     *mcp_server_summary_map
       .entry(binding.server.name.clone())
       .or_insert(0) += 1;
@@ -750,9 +739,6 @@ where
     }
   };
   let mut consecutive_failures: u32 = 0;
-  let mut last_call_sig: Option<String> = None;
-  let mut repeat_count: u32 = 0;
-
   loop {
     step += 1;
     let step_u8 = step.min(255) as u8;
@@ -775,81 +761,26 @@ where
       );
     }
 
-    let mut body = serde_json::json!({
-      "model": agent.model,
-      "stream": false,
-      "messages": messages
-    });
-    if !tools.is_empty() {
-      if let Some(obj) = body.as_object_mut() {
-        obj.insert("tools".to_string(), Value::Array(tools.clone()));
-        obj.insert("tool_choice".to_string(), serde_json::json!("auto"));
-      }
-    }
-    let body_bytes = serde_json::to_vec(&body).map_err(|e| format!("序列化请求失败: {e}"))?;
-    let mut req = client
-      .post(&endpoint)
-      .header(reqwest::header::CONTENT_TYPE, "application/json")
-      .body(body_bytes);
-    if !agent.api_key.trim().is_empty() {
-      req = req.bearer_auth(agent.api_key.trim());
-    }
-    let resp = req
-      .send()
+    let message = engine::model_turn(&client, agent, &messages, tools, false, |_| Ok(()))
       .await
-      .map_err(|e| format!("请求模型 API 失败: {e}"))?;
-    let status = resp.status();
-    let raw_json = resp
-      .text()
-      .await
-      .map_err(|e| format!("读取模型响应失败: {e}"))?;
-    if !status.is_success() {
-      let msg = serde_json::from_str::<Value>(&raw_json)
-        .ok()
-        .and_then(|v| {
-          v.get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-            .map(|s| s.to_string())
-        })
-        .unwrap_or_else(|| raw_json.chars().take(240).collect());
-      return Err(format!("HTTP {}: {}", status.as_u16(), msg.trim()));
-    }
-
-    let parsed: Value =
-      serde_json::from_str(&raw_json).map_err(|e| format!("解析模型响应 JSON 失败: {e}"))?;
-    let msg_obj = parsed
-      .get("choices")
-      .and_then(|c| c.get(0))
-      .and_then(|c0| c0.get("message"))
-      .cloned()
-      .ok_or_else(|| "API 响应缺少 choices[0].message".to_string())?;
-    let text_content = msg_obj
-      .get("content")
-      .and_then(|v| v.as_str())
-      .unwrap_or("")
-      .trim()
-      .to_string();
-    let tool_calls = msg_obj
-      .get("tool_calls")
-      .and_then(|v| v.as_array())
-      .cloned()
-      .unwrap_or_default();
-
-    if tool_calls.is_empty() {
-      let base = if text_content.is_empty() {
-        if trace_log.is_empty() {
-          "操作已完成。".to_string()
+      .map_err(|err| err.to_string())?;
+    let tool_calls = match turns.advance(&mut messages, &message, tools)? {
+      Turn::Tools(calls) => calls,
+      Turn::Answer(text) => {
+        let text_content = text.trim().to_owned();
+        let base = if text_content.is_empty() {
+          if trace_log.is_empty() {
+            "操作已完成。".to_string()
+          } else {
+            trace_log.join("\n")
+          }
         } else {
-          trace_log.join("\n")
-        }
-      } else {
-        text_content
-      };
-      return Ok(append_sent_files_markdown(base, &sent_files));
-    }
+          text_content
+        };
+        return Ok(append_sent_files_markdown(base, &sent_files));
+      }
+    };
 
-    messages.push(msg_obj);
     let mut pending_screenshots: Vec<Value> = Vec::new();
     let mut has_new_image = false;
 
@@ -862,51 +793,16 @@ where
         .trim()
         .to_string());
       }
-      let call_id = tc
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("call_0")
-        .to_string();
-      let func = tc.get("function").unwrap_or(&Value::Null);
-      let tool_name = func
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-      let raw_args = func
-        .get("arguments")
-        .and_then(|v| v.as_str())
-        .unwrap_or("{}");
-      let args_val: Value = serde_json::from_str(raw_args).unwrap_or_else(|_| serde_json::json!({}));
-
-      let mcp_binding = mcp_bindings.get(&tool_name).cloned();
-      let risk = if mcp_binding.is_some() {
-        DesktopToolRisk::Gui
-      } else {
-        classify_tool_risk(&tool_name, &args_val)
-      };
-      let summary = if let Some(ref b) = mcp_binding {
-        format!("MCP 工具 [{}]：{}", b.server.name, b.remote_name)
-      } else {
-        summarize_tool_call(&tool_name, &args_val)
-      };
+      let engine::Call { id: call_id, name: tool_name, args: args_val } = tc;
+      let mcp_binding = registry.bindings.get(&tool_name);
+      let (risk, summary) = registry.describe(&tool_name, &args_val);
       use crate::session_manager::tool_activity;
       let activity_id = Uuid::new_v4().to_string();
       let label = if mcp_binding.is_some() { &summary } else { &tool_name };
       let record = |status, result: &str| tool_activity::report(&activity_id, label, status, &args_val, result);
-      let need_approval = match (settings.approval_mode, risk) {
-        (_, DesktopToolRisk::ReadOnly) => false,
-        (ComputerUseApprovalMode::AutoAll, _) => false,
-        (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
-        (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => {
-          !session_allow_high_risk
-        }
-        (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::Gui) => !session_allow_gui,
-        (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::HighRisk) => {
-          !session_allow_high_risk
-        }
-      };
+      let need_approval = crate::desktop_tools::requires_approval(
+        settings.approval_mode, risk, (session_allow_gui, session_allow_high_risk),
+      );
 
       let mut approved = true;
       if need_approval {
@@ -1000,14 +896,7 @@ where
         continue;
       }
 
-      let call_sig = format!("{tool_name}::{args_val}");
-      if last_call_sig.as_deref() == Some(call_sig.as_str()) {
-        repeat_count += 1;
-      } else {
-        last_call_sig = Some(call_sig);
-        repeat_count = 1;
-      }
-      if repeat_count >= 4 {
+      if turns.repeated(&tool_name, &args_val) {
         record("failed", "已熔断");
         return Ok(format!(
           "{}\n\n检测到连续 4 次重复调用同一动作（{}），已自动熔断防止死循环，请检查目标窗口状态或给出进一步指示。",
@@ -1026,20 +915,7 @@ where
         format!("{loop_action_prefix}（{step_lbl}）：{compact_summary}"),
       );
       record("running", "");
-      let exec_res = if let Some(ref b) = mcp_binding {
-        mcp_pool
-          .call_tool(b, args_val.clone())
-          .await
-          .map(|text| crate::desktop_tools::DesktopToolOutput {
-            text,
-            screenshot_jpeg_b64: None,
-            outbound_file: None,
-          })
-      } else if include_desktop_tools {
-        execute_desktop_tool(&tool_name, &args_val, settings).await
-      } else {
-        Err("当前未开启桌面控制，仅允许调用已接入的 MCP 扩展工具。".to_string())
-      };
+      let exec_res = registry.execute(&tool_name, &args_val, settings).await;
       match exec_res {
         Ok(out) => {
           let (status, detail) = tool_activity::output_status(&tool_name, &out.text);

@@ -12,13 +12,9 @@ fn approval_is_single_use_and_cancel_rejects_late_output() -> Result<()> {
   assert!(db.step(&run, Step::Decide("wrong", true)).is_err());
   db.step(&run, Step::Decide("call", true))?;
   assert!(db.step(&run, Step::Decide("call", true)).is_err());
-  assert!(db
-    .step(&run, Step::Output("call", "file", "changed"))
-    .is_err());
+  assert!(db.step(&run, Step::Output("call", "file", "changed")).is_err());
   db.step(&run, Step::Cancel)?;
-  assert!(db
-    .step(&run, Step::Output("call", "file", "digest"))
-    .is_err());
+  assert!(db.step(&run, Step::Output("call", "file", "digest")).is_err());
   assert!(db.step(&run, Step::Answer("late")).is_err());
   let events = db.events(&run, 2)?;
   assert_eq!(events.len(), 3);
@@ -58,9 +54,7 @@ fn restart_does_not_replay_dispatch_or_lose_prior_answer() -> Result<()> {
   assert_eq!(other.events(&second, 4)?[0]["status"], "unknown");
   assert_eq!(other.events(&third, 1)?[0]["status"], "failed");
   assert!(other.enqueue(&session, "", Some(second), "model").is_err());
-  assert!(!json!(other.sessions()?)
-    .to_string()
-    .contains("private answer"));
+  assert!(!json!(other.sessions()?).to_string().contains("private answer"));
   let page = other.page(&session, i64::MAX)?;
   assert_eq!(page.len(), 2);
   assert_eq!(
@@ -155,9 +149,8 @@ while IFS= read -r line; do
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
 done
 "#;
-  let server: crate::storage::McpServerConfig = serde_json::from_value(
-    json!({"id":"files","name":"Files","command":"sh","args":["-c",script]}),
-  )?;
+  let server: crate::storage::McpServerConfig =
+    serde_json::from_value(json!({"id":"files","name":"Files","command":"sh","args":["-c",script]}))?;
   let manager = Arc::new(SessionManager::new(root.clone()));
   {
     let mut state = manager.inner.lock().await;
@@ -170,10 +163,17 @@ done
   let db = Mutex::new(db);
   let (tx, rx) = watch::channel(Signal::Start);
   let job = executor::Job {
+    options: Default::default(),
     id: id.clone(),
     session: session.clone(),
     root: root.clone(),
-    agent,
+    agent: manager
+      .workspace_sources()
+      .await
+      .0
+      .into_iter()
+      .find(|a| a.id == "demo")
+      .unwrap(),
     server: use_mcp.then_some(server),
     messages,
     allowed_tools: vec!["read_text_file".to_string()],
@@ -182,6 +182,7 @@ done
   tokio::time::timeout(
     std::time::Duration::from_secs(12),
     job.execute(
+      None,
       manager,
       rx,
       |step| {
@@ -245,7 +246,14 @@ fn branches_isolate_future_history_and_reject_uncommitted_forks() -> Result<()> 
 
   // Switch back to experiment and verify artifacts + checkpoints are scoped to active branch.
   db.switch_branch(&session, &exp_branch)?;
-  let art_id = db.save_artifact(&session, Some(&r3), "report", "summary.md", "text/markdown", "# Alt")?;
+  let art_id = db.save_artifact(
+    &session,
+    Some(&r3),
+    "report",
+    "summary.md",
+    "text/markdown",
+    "# Alt",
+  )?;
   assert!(!art_id.is_empty());
   assert_eq!(db.list_artifacts(&session)?.len(), 1);
 
@@ -270,8 +278,18 @@ fn branches_isolate_future_history_and_reject_uncommitted_forks() -> Result<()> 
 fn import_legacy_preserves_original_identity_and_timestamps_without_fabricating_runs() -> Result<()> {
   let mut db = Store::open(":memory:".as_ref())?;
   let rows = vec![
-    ("user".to_string(), "我".to_string(), 1_700_000_001, "第一句".to_string()),
-    ("assistant".to_string(), "Claude".to_string(), 1_700_000_002, "旧回复".to_string()),
+    (
+      "user".to_string(),
+      "我".to_string(),
+      1_700_000_001,
+      "第一句".to_string(),
+    ),
+    (
+      "assistant".to_string(),
+      "Claude".to_string(),
+      1_700_000_002,
+      "旧回复".to_string(),
+    ),
   ];
   let sid = db.import_legacy("/repo", "agent", "", "旧群聊", "group:legacy-1", &rows)?;
   // Idempotent re-import returns the same session.
@@ -287,7 +305,10 @@ fn import_legacy_preserves_original_identity_and_timestamps_without_fabricating_
   // New follow-up includes legacy history as context.
   let (_run, messages) = db.enqueue(&sid, "接着分析", None, "m")?;
   assert_eq!(messages.len(), 3);
-  assert!(messages[1]["content"].as_str().unwrap().contains("[Claude] 旧回复"));
+  assert!(messages[1]["content"]
+    .as_str()
+    .unwrap()
+    .contains("[Claude] 旧回复"));
   Ok(())
 }
 
@@ -433,10 +454,340 @@ fn plugins_and_subagents_enforce_capability_intersection_and_preserve_history() 
 
   // Uninstalling the plugin disables its skills but preserves past runs and history intact.
   db.uninstall_plugin(&session, "reviewer")?;
-  assert!(db.workspace_config(&session)?["plugins"].as_array().unwrap().is_empty());
+  assert!(db.workspace_config(&session)?["plugins"]
+    .as_array()
+    .unwrap()
+    .is_empty());
   let events = db.events(&parent_id, 0)?;
   assert_eq!(events.last().unwrap()["body"], "audit complete");
   let next_pol = db.resolve_run_policy(&session, None, None, None)?;
   assert!(next_pol.active_skills.is_empty());
+  Ok(())
+}
+
+#[test]
+fn bounded_project_operations() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let root = dir.path().canonicalize()?;
+  let path = root.join("demo.txt");
+  std::fs::write(&path, "alpha\nbeta")?;
+  std::fs::write(root.join(".env"), "alpha SECRET")?;
+  assert!(project::resolve(&root, "../", "list_directory").is_err());
+  assert!(project::resolve(&root, ".env", "edit_file").is_err());
+  assert_eq!(project::scan(&root, &root, Some("alpha"))?, "demo.txt:1: alpha\n");
+  let args = json!({"old":"beta","new":"gamma"});
+  let edit = project::Change::plan(&path, &args, false)?;
+  assert!(edit.preview.contains("- beta"));
+  std::fs::write(&path, "concurrent beta")?;
+  assert!(edit.apply(&path).is_err());
+  project::Change::plan(&path, &args, false)?.apply(&path)?;
+  assert_eq!(std::fs::read_to_string(&path)?, "concurrent gamma");
+  assert!(project::Change::plan(&path, &json!({"content":"replace"}), true)?
+    .apply(&path)
+    .is_err());
+  Ok(())
+}
+
+#[tokio::test]
+async fn workspace_login_sources_follow_auth_and_brain_order() -> Result<()> {
+  use crate::storage::{AuthState, BrainStrategy};
+  let root = std::env::temp_dir().join(uuid());
+  std::fs::create_dir(&root)?;
+  let manager = SessionManager::new(root.clone());
+  let mut keys = vec![];
+  {
+    let mut state = manager.inner.lock().await;
+    for pid in ["muse", "hark", "cue", "xiaodou", "dot", "gemini"] {
+      let id = uuid();
+      state.store.accounts.push(serde_json::from_value(json!({
+        "providerId":pid, "uuid":id, "alias":pid, "authState":"authenticated", "createdAtMs":1
+      }))?);
+      keys.push(format!("{pid}:{id}"));
+    }
+    let cu = &mut state.store.settings.computer_use;
+    cu.local_brain_agent_keys = keys[..2].to_vec();
+    cu.local_brain_strategy = Some(BrainStrategy::RoundRobin);
+  }
+  let (sources, _) = manager.workspace_sources().await;
+  assert_eq!(sources.len(), 7);
+  for (s, key) in sources.iter().zip(&keys) {
+    assert_eq!(&s.id, key);
+    assert_eq!(s.targets.len(), 1);
+  }
+  let brain = sources.iter().find(|s| s.id == "brain").unwrap();
+  assert_eq!(manager.workspace_run_targets(brain)[0].label(), "muse (muse)");
+  assert_eq!(manager.workspace_run_targets(brain)[0].label(), "hark (hark)");
+  manager.inner.lock().await.store.accounts[0].auth_state = AuthState::LoggedOut;
+  let (after, _) = manager.workspace_sources().await;
+  assert!(!after.iter().any(|a| a.id == keys[0]));
+  assert!(!after.contains(brain));
+  assert!(after.contains(&sources[1]));
+  drop(manager);
+  std::fs::remove_dir_all(root)?;
+  Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn workspace_cli_fallback_approves_and_pins_the_file_recipient() -> Result<()> {
+  let root = std::env::temp_dir().join(uuid());
+  std::fs::create_dir(&root)?;
+  let root = root.canonicalize()?;
+  std::fs::write(root.join("demo.txt"), "approved-data")?;
+  let manager = Arc::new(SessionManager::new(root.clone()));
+  {
+    let mut state = manager.inner.lock().await;
+    for (id, script) in [
+      ("first", "exit 1"),
+      (
+        "second",
+        r#"input=$(cat)
+case "$input" in
+  *approved-data*) echo verified ;;
+  *) echo '{"workspace_tool":"read_text_file","path":"demo.txt"}' ;;
+esac"#,
+      ),
+    ] {
+      state.store.external_agents.push(serde_json::from_value(json!({
+        "kind":"local_cli","id":id,"name":id,"command":"/bin/sh","args":["-c",script]
+      }))?);
+      state
+        .store
+        .settings
+        .computer_use
+        .local_brain_agent_keys
+        .push(format!("cli:{id}"));
+    }
+  }
+  let (agents, _) = manager.workspace_sources().await;
+  assert!(agents.iter().any(|a| a.id == "cli:second"));
+  let job = executor::Job {
+    options: Default::default(),
+    id: uuid(),
+    session: uuid(),
+    root: root.clone(),
+    agent: agents.into_iter().find(|a| a.id == "brain").unwrap(),
+    server: None,
+    messages: vec![json!({"role":"user","content":"read demo.txt"})],
+    allowed_tools: vec!["read_text_file".into()],
+    max_tool_calls: 1,
+  };
+  let (tx, rx) = watch::channel(Signal::Start);
+  let events = Mutex::new(vec![]);
+  job
+    .execute(
+      None,
+      manager,
+      rx,
+      |step| {
+        match step {
+          Step::Ask(call, detail, _) => {
+            assert!(detail.contains("second (CLI)"));
+            tx.send_replace(Signal::Allow(call.to_string()));
+            events.lock().unwrap().push("ask");
+          }
+          Step::Output(_, "approved-data", _) => events.lock().unwrap().push("output"),
+          Step::Answer("verified") => events.lock().unwrap().push("answer"),
+          _ => {}
+        }
+        Ok(())
+      },
+      || Ok(()),
+    )
+    .await?;
+  assert_eq!(*events.lock().unwrap(), ["ask", "output", "answer"]);
+  std::fs::remove_dir_all(root)?;
+  Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn project_review_requires_approval_before_each_step() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let root = dir.path().canonicalize()?;
+  let file = root.join("demo.txt");
+  std::fs::write(&file, "before")?;
+  let manager = Arc::new(SessionManager::new(root.clone()));
+  let script = r#"input=$(cat)
+case "$input" in
+  *已写入文件*) echo '# Review complete' ;;
+  *'"content":"before"'*) echo '{"workspace_tool":"edit_file","path":"demo.txt","old":"before","new":"after"}' ;;
+  *'demo.txt:1: before'*) echo '{"workspace_tool":"read_text_file","path":"demo.txt"}' ;;
+  *'demo.txt'*) echo '{"workspace_tool":"search_files","path":".","query":"before"}' ;;
+  *) echo '{"workspace_tool":"list_directory","path":"."}' ;;
+esac"#;
+  manager
+    .inner
+    .lock()
+    .await
+    .store
+    .external_agents
+    .push(serde_json::from_value(json!({
+      "kind":"local_cli","id":"review","name":"Review","command":"/bin/sh","args":["-c",script]
+    }))?);
+  let agent = manager
+    .workspace_sources()
+    .await
+    .0
+    .into_iter()
+    .find(|a| a.id == "cli:review")
+    .unwrap();
+  let mut db = Store::open(":memory:".as_ref())?;
+  let session = db.create(root.to_str().unwrap(), &agent.id, "", "Review")?;
+  let mut requested: Vec<_> = project::READ.iter().map(|s| s.to_string()).collect();
+  assert!(!db
+    .resolve_run_policy(&session, Some(&requested), None, None)?
+    .allowed_tools
+    .contains(&"edit_file".into()));
+  requested.push("edit_file".into());
+  let (id, messages, policy) =
+    db.enqueue_with_policy(&session, "review", None, "cli", None, Some(&requested), None)?;
+  let job = executor::Job {
+    options: Default::default(),
+    id: id.clone(),
+    session,
+    root,
+    agent,
+    server: None,
+    messages,
+    allowed_tools: policy.allowed_tools,
+    max_tool_calls: policy.max_tool_calls,
+  };
+  let (tx, rx) = watch::channel(Signal::Start);
+  let db = Mutex::new(db);
+  job
+    .execute(
+      None,
+      manager,
+      rx,
+      |step| {
+        let mut db = db.lock().unwrap();
+        if let Step::Ask(call, detail, _) = step {
+          assert_eq!(std::fs::read_to_string(&file)?, "before");
+          if detail.contains("edit_file") {
+            assert!(detail.contains("- before\n+ after"))
+          }
+          db.step(&id, step)?;
+          db.step(&id, Step::Decide(call, true))?;
+          tx.send_replace(Signal::Allow(call.to_string()));
+          Ok(())
+        } else {
+          db.step(&id, step)
+        }
+      },
+      || Ok(()),
+    )
+    .await?;
+  let events = db.lock().unwrap().events(&id, 0)?;
+  assert_eq!(events.iter().filter(|r| r["kind"] == "approval").count(), 4);
+  assert_eq!(events.last().unwrap()["body"], "# Review complete");
+  assert_eq!(std::fs::read_to_string(file)?, "after");
+  Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn team_plan_mcp_and_terminal_return_to_lead() -> Result<()> {
+  let dir = tempfile::tempdir()?;
+  let root = dir.path().canonicalize()?;
+  let mgr = Arc::new(SessionManager::new(root.clone()));
+  let server: crate::storage::McpServerConfig = serde_json::from_value(json!({
+   "id":"demo","name":"Demo","command":"/bin/sh","args":["-c",r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*) result='{"protocolVersion":"2024-11-05","capabilities":{}}' ;;
+    *'"method":"tools/list"'*) result='{"tools":[{"name":"lookup","inputSchema":{"type":"object"}},{"name":"hidden","inputSchema":{"type":"object"}}]}' ;;
+    *'"method":"tools/call"'* ) result='{"content":[{"type":"text","text":"lookup-result"}]}' ;;
+    *) continue ;;
+  esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
+done"#]}))?;
+  let lead = r#"input=$(cat)
+case "$input" in
+ *mcp__demo__hidden*) exit 1 ;;
+ *只输出计划*) echo 'plan-marker' ;;
+ *lookup-result*) echo 'aggregated' ;;
+ *'exit status: 0'*) echo '{"workspace_tool":"mcp__demo__lookup","term":"a"}' ;;
+ *plan-marker*review-alpha*review-beta*) echo '{"workspace_tool":"run_command","program":"/bin/echo","args":["command-output"]}' ;;
+ *) echo unexpected ;;
+esac"#;
+  {
+    let mut state = mgr.inner.lock().await;
+    for (name, script) in [
+      ("lead", lead),
+      (
+        "alpha",
+        "if grep -q old-private-history; then exit 1; fi; echo review-alpha",
+      ),
+      ("beta", "cat >/dev/null; echo review-beta"),
+    ] {
+      state.store.external_agents.push(serde_json::from_value(
+        json!({"kind":"local_cli","id":name,"name":name,"command":"/bin/sh","args":["-c",script]}),
+      )?);
+    }
+    state.store.settings.mcp_servers.push(server.clone());
+  }
+  let options = actions::Options {
+    plan: true,
+    browser: true,
+    terminal: true,
+    reviewers: vec!["cli:alpha".into(), "cli:beta".into()],
+    remote: vec!["lookup".into()],
+  };
+  let agent = mgr
+    .workspace_sources()
+    .await
+    .0
+    .into_iter()
+    .find(|a| a.id == "cli:lead")
+    .unwrap();
+  let mut db = Store::open(":memory:".as_ref())?;
+  let session = db.create(root.to_str().unwrap(), &agent.id, "demo", "review")?;
+  let tools = options.tools(root.to_str().unwrap(), "demo", false)?;
+  let (id, mut messages, policy) =
+    db.enqueue_with_policy(&session, "task", None, "cli", None, Some(&tools), None)?;
+  messages.insert(0, json!({"role":"assistant","content":"old-private-history"}));
+  let job = executor::Job {
+    id: id.clone(),
+    session,
+    root,
+    agent,
+    server: Some(server),
+    messages,
+    allowed_tools: policy.allowed_tools,
+    max_tool_calls: policy.max_tool_calls,
+    options,
+  };
+  let db = Mutex::new(db);
+  let (tx, rx) = watch::channel(Signal::Start);
+  job
+    .execute(
+      None,
+      mgr,
+      rx,
+      |step| {
+        if let Step::Preview(_) = step {
+          return Ok(());
+        }
+        let mut db = db.lock().unwrap();
+        if let Step::Ask(call, detail, _) = step {
+          assert!(detail.contains("/bin/echo") || detail.contains("lookup"));
+          db.step(&id, step)?;
+          db.step(&id, Step::Decide(call, true))?;
+          tx.send_replace(Signal::Allow(call.into()));
+          Ok(())
+        } else {
+          db.step(&id, step)
+        }
+      },
+      || Ok(()),
+    )
+    .await?;
+  let events = db.lock().unwrap().events(&id, 0)?;
+  assert_eq!(events.last().unwrap()["body"], "aggregated");
+  for (kind, n) in [("plan", 1), ("review", 2), ("approval", 2), ("tool", 2)] {
+    assert_eq!(events.iter().filter(|e| e["kind"] == kind).count(), n)
+  }
   Ok(())
 }

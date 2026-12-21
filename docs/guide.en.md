@@ -71,7 +71,7 @@ Open **Settings** from the bottom-left on desktop (5 tabs: **General / AI & Sync
 | **Language** | `简体中文` / `English` | Switches the full interface immediately. |
 | **Font & UI Zoom** | `70%–150%` (`80/90/100/110/125%`) | Live-previews both UI and embedded WebViews (`Cmd/Ctrl + +/-/0`, or `Ctrl + Scroll` inside WebView); cancels cleanly. |
 | **Download directory** (Desktop) | System Downloads | Choose a custom local folder for chat attachments and WebView downloads, with one-click reset. |
-| **Built-in Brain / Computer Use / MCP** | Sidebar Brain button | Configure the primary Brain model (with Vision), local/remote Computer Use policies & blocklist, Local MCP Server, and external MCP clients. |
+| **Built-in Brain / Computer Use / MCP** | Settings → Models and routing | Configure the primary Brain model (with Vision), local/remote Computer Use policies & blocklist, Local MCP Server, and external MCP clients. |
 | **Minimize to tray on close** (Desktop) | Enabled | Keeps tray icon and background protocol/IM channels running when closing the window. |
 | **Auto-approve permission requests** | Enabled | Automatically approves safe read/write tool calls while blocking destructive actions (delete/logout/payment/password change). |
 | **Enable direct protocol acceleration** | Enabled | Uses native channels for Hark / Muse / Cue / Xiaodou (Dot always uses native protocol), with automatic WebView fallback. |
@@ -152,7 +152,7 @@ For Muse/Meta or services where embedded OAuth is blocked, click **+ Add → Imp
 
 ### 10. Built-in Brain & Local/Remote Computer Use
 
-1. **Built-in Brain (Sidebar → Brain / Mobile Me → Local Brain)**:
+1. **Built-in Brain (Settings → Models and routing / Mobile Me → Local Brain)**:
    - Configure a primary OpenAI-compatible model (presets: **Magpie Local / OpenAI / OpenRouter / Gemini-compatible / DeepSeek / Ollama Local**), auto-fetch model lists, and enable **Vision** for screen understanding.
    - Mobile keeps its own local Brain config without overriding desktop; tap an online **`💻` Desktop Agent** in the mobile chat list to remotely control your computer.
 2. **Local Computer Use (Brain → Computer Control)**:

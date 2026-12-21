@@ -69,6 +69,15 @@
   background: var(--sidebar);
   border-right: 1px solid var(--field-line);
 }
+#app .aw-list header {
+  gap: 4px;
+}
+#app .aw-list header strong {
+  margin-right: auto;
+}
+#app .aw-list header button {
+  padding: 6px;
+}
 #app .aw-list :is(.aw-new, select) {
   width: 100%;
   margin-top: 12px;
@@ -246,4 +255,119 @@
     max-height: 42%;
     border-top: 1px solid var(--field-line);
   }
+}
+#app .aw-create {
+  width: min(100%, 680px);
+}
+#app .aw-create .aw-task {
+  width: 100%;
+  resize: vertical;
+  min-height: 114px;
+  padding: 16px;
+  line-height: 1.6;
+  border: 1px solid var(--field-line);
+  border-radius: 16px;
+  background: var(--canvas);
+}
+#app .aw-create .aw-task:focus {
+  outline: 2px solid var(--secondary);
+}
+#app .aw-examples, #app .aw-progress {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 13px;
+}
+#app .aw-examples label {
+  display: flex;
+  align-items: center;
+  margin: 0;
+}
+#app .aw-options {
+  margin-top: 18px;
+  border-top: 1px solid var(--field-line);
+  padding-top: 14px;
+}
+#app .aw-options summary {cursor: pointer;}
+#app .aw-progress {
+  color: var(--secondary);
+  padding: 8px 0;
+}
+#app .aw-progress::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+#app .aw-result {
+  overflow-x: auto;
+  line-height: 1.8;
+  margin-bottom: 16px;
+}
+#app .aw-result pre {
+  overflow: auto;
+  padding: 14px;
+  background: var(--control-fill);
+  border-radius: 10px;
+}
+#app .aw-result :is(td,th) {
+  border: 1px solid var(--field-line);
+  padding: 6px 10px;
+}
+#app .aw-compose {gap: 6px;}
+#app .aw-compose button[aria-pressed="true"] {color: #b67916;}
+#app .aw-log article > button {margin-bottom: 6px;}
+#app .aw-capabilities {
+  border: 0;
+  padding: 0;
+  margin: 12px 0 0;
+  min-width: 0;
+  font-size: 13px;
+}
+#app .aw-choice, #app .aw-capabilities label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+#app .aw-choice { flex-wrap: wrap; }
+#app .aw-choice [aria-pressed="true"] {
+  background: var(--ink);
+  color: var(--canvas);
+}
+#app .aw-capabilities summary, #app .aw-next-options > summary {
+  padding: 6px 0;
+  cursor: pointer;
+}
+#app .aw-capabilities summary svg { vertical-align: middle; }
+#app .aw-remote { max-height: 200px; overflow: auto; }
+#app .aw-next-options {
+  margin: 0 auto;
+  width: min(760px, 92%);
+  max-height: 30vh;
+  overflow: auto;
+}
+#app .aw-plan {
+  background: var(--control-fill);
+  border-radius: 12px;
+  padding: 12px 16px;
+  margin-top: 12px;
+}
+#app .aw-plan p, #app .aw-review p {
+  margin: 6px 0;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+#app .aw-terminal {
+  padding: 12px;
+  color: #dbefde;
+  background: #18231f;
+  border-radius: 10px;
+  overflow: auto;
+  max-height: 200px;
+  white-space: pre-wrap;
 }

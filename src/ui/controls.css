@@ -365,7 +365,7 @@
 #app .wx-webview-mount-hole + .wx-detail-drawer { border-left: 0; }
 #app .wx-left-rail :is(.workspace-nav,.wx-rail-footer) { position: relative; }
 #app .wx-left-rail .workspace-nav { padding-bottom: 0; }
-#app .workspace-nav #rail-brain-btn { position: relative; }
+#app .workspace-nav [data-desktop-tab="agents"] { position: relative; }
 
 /* WorkspaceDialog lifts the title out of the card into its shared caption. */
 #app .workspace-dialog:has(.brain-modal-card) .dialog-caption {

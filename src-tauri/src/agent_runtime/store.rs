@@ -728,7 +728,16 @@ impl Store {
       let latest_page = self.page(&id, i64::MAX)?;
       let latest_run = latest_page.first();
       let latest_id = latest_run.and_then(|r| r["id"].as_str()).map(str::to_string);
-      let latest_status = latest_run.and_then(|r| r["status"].as_str()).map(str::to_string);
+      let priority = latest_page
+        .iter()
+        .find(|r| r["status"] == "waiting")
+        .or_else(|| {
+          latest_page
+            .iter()
+            .find(|r| matches!(r["status"].as_str(), Some("queued" | "running" | "dispatching")))
+        })
+        .or(latest_run);
+      let latest_status = priority.and_then(|r| r["status"].as_str()).map(str::to_string);
       let sequence = if let Some(ref rid) = latest_id {
         self
           .0
@@ -769,6 +778,14 @@ impl Store {
        WHERE t.session=?1 AND r.rowid<?2 ORDER BY r.rowid DESC",
     )?;
     let mut rows = q.query(params![session, before])?;
+    // Keep pending approvals reachable even after many child runs have completed.
+    let oldest_live: Option<i64> = if before == i64::MAX {
+      self.0.query_row(
+        "SELECT min(r.rowid) FROM runs r JOIN turns t ON r.turn=t.id
+         WHERE t.session=? AND t.branch_id=? AND r.status IN ('queued','running','waiting','dispatching')",
+        params![session, active], |r| r.get(0),
+      )?
+    } else { None };
     let mut out = Vec::with_capacity(12);
     while let Some(r) = rows.next()? {
       let turn_rowid: i64 = r.get(5)?;
@@ -790,7 +807,7 @@ impl Store {
         "skillVersions": r.get::<_, String>(10)?,
         "allowedTools": tools,
       }));
-      if out.len() >= 12 {
+      if out.len() >= 12 && r.get::<_,i64>(1)? <= oldest_live.unwrap_or(i64::MAX) {
         break;
       }
     }
@@ -1008,9 +1025,12 @@ impl Store {
     let state: String = tx.query_row("SELECT status FROM runs WHERE id=?", [id], |r| r.get(0))?;
     let (status, kind, body, call) = match (state.as_str(), action) {
       ("queued", Step::Start) => ("running", "stage", "正在请求模型", None),
+      ("running", Step::Plan(body)) => ("running","plan",body,None),
+      ("running", Step::Review(body)) => ("running","review",body,None),
+      ("running", Step::Progress(body)) => ("running","stage",body,None),
       ("running", Step::Ask(call, body, digest)) => {
         tx.execute(
-          "INSERT INTO approvals VALUES(?,?,'read_text_file@1',?,'pending')",
+          "INSERT INTO approvals VALUES(?,?,'project_tool@1',?,'pending')",
           params![call, id, digest],
         )?;
         ("waiting", "approval", body, Some(call))
@@ -1024,13 +1044,13 @@ impl Store {
           return Err("审批已失效".into());
         }
         if allow {
-          ("dispatching", "stage", "已批准，正在读取", Some(call))
+          ("dispatching", "stage", "已批准，正在执行", Some(call))
         } else {
-          ("cancelled", "stage", "已拒绝读取", Some(call))
+          ("cancelled", "stage", "已拒绝操作", Some(call))
         }
       }
       ("dispatching", Step::Output(call, body, digest)) => {
-        let valid=tx.query_row("SELECT 1 FROM approvals WHERE call=? AND run_id=? AND digest=? AND version='read_text_file@1' AND decision='allow'",params![call,id,digest],|_|Ok(())).optional()?;
+        let valid=tx.query_row("SELECT 1 FROM approvals WHERE call=? AND run_id=? AND digest=? AND version='project_tool@1' AND decision='allow'",params![call,id,digest],|_|Ok(())).optional()?;
         if valid.is_none() {
           return Err("审批不匹配".into());
         }
