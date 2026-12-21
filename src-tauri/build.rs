@@ -1,5 +1,9 @@
 const APP_COMMANDS: &[&str] = &[
   "get_manager_state",
+  "agent_workspace",
+  "read_yybox_workspace",
+  "analyze_operations_media",
+  "operations_call",
   "select_provider",
   "add_account",
   "rename_account",

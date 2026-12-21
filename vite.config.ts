@@ -12,16 +12,22 @@ export default defineConfig({
     react(),
     tailwindcss(),
     {
-      name: "strata-operations",
+      name: "operations-data",
       resolveId(id) {
-        if (id === "virtual:operations-studio") return "\0" + id;
+        if (id === "virtual:operations-data") return "\0" + id;
       },
       load(id) {
-        if (id !== "\0virtual:operations-studio") return;
-        // Share React with the shell while bundling the Node worker's CommonJS data helpers.
+        if (id !== "\0virtual:operations-data") return;
+        // Only the shared CommonJS data helpers need conversion to ESM.
         const build = buildSync({
-          entryPoints: ["operations-ui/studio.tsx"],
-          jsx: "automatic",
+          stdin: {
+            resolveDir: resolve("src-tauri/operations/studio"),
+            contents: `
+              export { metrics, trend, totals } from "./core.cjs";
+              export { dailyChanges, source } from "./daily.cjs";
+              export { isExternalReport, sampleReport } from "./author-report.cjs";
+            `,
+          },
           bundle: true,
           write: false,
           metafile: true,
@@ -30,7 +36,7 @@ export default defineConfig({
           target: "es2022",
         });
         for (const file of Object.keys(build.metafile.inputs))
-          this.addWatchFile(resolve(file));
+          if (file !== "<stdin>") this.addWatchFile(resolve(file));
         return build.outputFiles[0].text;
       },
     },

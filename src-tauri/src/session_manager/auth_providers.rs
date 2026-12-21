@@ -1266,6 +1266,7 @@ impl SessionManager {
                 .handle_direct_reply_desktop_actions(
                   &app_act,
                   &key_act,
+                  None,
                   &proxy_act,
                   &acc_tz,
                   "",

@@ -51,6 +51,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
   const [catalogTick, refreshList] = useState(0);
   const [filter, setFilter] = useState("");
   const [ready, setReady] = useState(false);
+  const [listError, setListError] = useState("");
   const session = catalog.sessions.find((s) => s.id === id);
   function choose(next: string) {
     selected = next;
@@ -85,12 +86,14 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
     request<Catalog>("list")
       .then((data) => {
         if (closed) return;
+        setListError("");
         setCatalog(data);
+        if (selected && !data.sessions.some((s) => s.id === selected)) choose("");
         if (!ready && !selected && data.sessions.length) choose(data.sessions[0].id);
         setReady(true);
       })
       .catch((e) => {
-        if (!closed) fail(String(e));
+        if (!closed) setListError(String(e));
       });
     return () => {
       closed = true;
@@ -117,13 +120,14 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
             aria-label="刷新"
             onClick={() => {
               fail("");
+              setListError("");
               refresh((n) => n + 1);
             }}
           >
             <RefreshCw size={15} />
           </button>
         </header>
-        <button className="aw-new" onClick={() => choose("")}>
+        <button className="aw-new" disabled={!ready} onClick={() => choose("")}>
           <Plus size={16} /> 新建会话
         </button>
         <select aria-label="按状态筛选" value={filter} onChange={(e) => setFilter(e.target.value)}>
@@ -151,6 +155,13 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
         {filter && !groups.size && <p>没有匹配的会话</p>}
       </aside>
       <div className="aw-body">
+        {listError && <div role="alert">
+          读取会话失败，{listError}
+          <button onClick={() => {
+            setListError("");
+            refresh((n) => n + 1);
+          }}>重试</button>
+        </div>}
         {error && <div role="alert">{error}</div>}
         {session ? (
           <Conversation
@@ -171,7 +182,7 @@ export const AgentWorkspace = memo(function AgentWorkspace() {
               refresh((n) => n + 1);
             }}
           />
-        ) : (
+        ) : !listError && (
           <p>正在读取会话…</p>
         )}
       </div>

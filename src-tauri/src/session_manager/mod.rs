@@ -73,6 +73,7 @@ pub(crate) mod muse_mcp;
 #[cfg(has_local_extensions)]
 pub(crate) use direct_chat::ResolvedBrainTarget;
 mod group_chat;
+pub(crate) use group_chat::BrainModelInput;
 mod group_execution;
 mod media_cache;
 mod notes_desktop_tools;
@@ -1018,6 +1019,7 @@ pub struct SessionManager {
   active_view_id: Arc<AtomicU64>,
   #[cfg(desktop)]
   visible_extra_view_ids: Arc<std::sync::Mutex<HashSet<u64>>>,
+  brain_cursor: AtomicU64,
   view_counter: AtomicU64,
   last_sync_timestamp: AtomicU64,
   minimize_to_tray: AtomicBool,
@@ -1152,6 +1154,7 @@ impl SessionManager {
       active_view_id: Arc::new(AtomicU64::new(0)),
       #[cfg(desktop)]
       visible_extra_view_ids: Arc::new(std::sync::Mutex::new(HashSet::new())),
+      brain_cursor: AtomicU64::new(0),
       view_counter: AtomicU64::new(1),
       last_sync_timestamp: AtomicU64::new(0),
       minimize_to_tray: AtomicBool::new(initial_minimize),

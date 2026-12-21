@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyze-operations-media"
+description = "Enables the analyze_operations_media command without any pre-configured scope."
+commands.allow = ["analyze_operations_media"]
+
+[[permission]]
+identifier = "deny-analyze-operations-media"
+description = "Denies the analyze_operations_media command without any pre-configured scope."
+commands.deny = ["analyze_operations_media"]

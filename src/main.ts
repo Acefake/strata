@@ -469,7 +469,9 @@ type ModalMode =
       cuMaxStepsDraft: number;
       cuBlocklistDraft: string;
       cuAllowRemoteControlDraft: boolean;
-      localBrainIdDraft: string;
+      brainStrategy: "priority" | "round_robin";
+      modelRevision: number;
+      hadCustomModel: boolean;
       localBrainKeysDraft: string[];
       cuPerms?: DesktopPermissionStatus | null;
       localMcpEnabledDraft: boolean;
@@ -2555,6 +2557,7 @@ let desktopSidebarLayout: DesktopSidebarLayout = loadDesktopSidebarLayout();
 let desktopBackendWidthRaf: number | null = null;
 let desktopStageResizeObserver: ResizeObserver | null = null;
 let observedDesktopStageEl: HTMLElement | null = null;
+let observedDesktopMount: HTMLElement | null = null;
 let lastSyncedDesktopLayoutKey = "";
 
 function attachDesktopStageResizeObserver(): void {
@@ -2568,14 +2571,18 @@ function attachDesktopStageResizeObserver(): void {
   if (!stageEl) {
     desktopStageResizeObserver?.disconnect();
     observedDesktopStageEl = null;
+    observedDesktopMount = null;
     return;
   }
-  if (observedDesktopStageEl === stageEl && desktopStageResizeObserver) return;
+  const mount = stageEl.querySelector<HTMLElement>(".wx-webview-mount-hole");
+  if (observedDesktopStageEl === stageEl && observedDesktopMount === mount && desktopStageResizeObserver) return;
   desktopStageResizeObserver?.disconnect();
   desktopStageResizeObserver = new ResizeObserver(() => {
     syncDesktopLeftPaneWidthToBackend(false);
   });
   desktopStageResizeObserver.observe(stageEl);
+  if (mount) desktopStageResizeObserver.observe(mount);
+  observedDesktopMount = mount;
   observedDesktopStageEl = stageEl;
 }
 
@@ -2669,22 +2676,24 @@ function syncDesktopLeftPaneWidthToBackend(immediate = false): void {
       document.querySelector<HTMLElement>(".wx-workspace-body > .wx-stage") ??
       document.querySelector<HTMLElement>(".glass-split-stage > .wx-stage") ??
       document.querySelector<HTMLElement>(".wx-stage");
-    const headerEl =
-      stageEl?.querySelector<HTMLElement>(".wx-stage-header") ??
-      document.querySelector<HTMLElement>(".wx-stage-header") ??
-      document.querySelector<HTMLElement>(".glass-topbar");
+    // A native or switching stage has no webview header. Keep the last safe
+    // inset until the actual webview mount has been laid out.
+    const mount = stageEl?.querySelector(".wx-webview-mount-hole");
+    const header = stageEl?.querySelector(".wx-stage-header");
+    const mountRect = mount?.getBoundingClientRect();
+    const headerRect = header?.getBoundingClientRect();
     const stageRect = stageEl ? stageEl.getBoundingClientRect() : null;
     const vw = Number.isFinite(window.innerWidth) ? window.innerWidth : 0;
     const vh = Number.isFinite(window.innerHeight) ? window.innerHeight : 0;
     const rawWidth = stageRect ? stageRect.left + 1 : getDesktopLeftPaneWidth();
-    const rawTop = headerEl ? headerEl.getBoundingClientRect().bottom : 52;
+    const rawTop = Math.ceil(Math.max(mountRect?.top ?? 0, headerRect?.bottom ?? 0));
     const rawRightInset = stageRect && vw > 0 ? vw - stageRect.right + 1 : 15;
     const rawBottomInset = stageRect && vh > 0 ? vh - stageRect.bottom + 1 : 15;
     const width = Number.isFinite(rawWidth) ? Math.max(0, rawWidth) : getDesktopLeftPaneWidth();
-    const topOffset = Number.isFinite(rawTop) && rawTop > 0 ? rawTop : 52;
+    const topOffset = Number.isFinite(rawTop) && rawTop > 0 ? rawTop : undefined;
     const rightInset = Number.isFinite(rawRightInset) ? Math.max(0, rawRightInset) : 15;
     const bottomInset = Number.isFinite(rawBottomInset) ? Math.max(0, rawBottomInset) : 15;
-    const key = `${width.toFixed(1)}|${topOffset.toFixed(1)}|${rightInset.toFixed(1)}|${bottomInset.toFixed(1)}|${vw.toFixed(1)}|${vh.toFixed(1)}`;
+    const key = `${width.toFixed(1)}|${topOffset ?? "pending"}|${rightInset.toFixed(1)}|${bottomInset.toFixed(1)}|${vw.toFixed(1)}|${vh.toFixed(1)}`;
     if (lastSyncedDesktopLayoutKey === key) return;
     lastSyncedDesktopLayoutKey = key;
     desktopLayoutPending = invoke<void>("set_desktop_left_pane_width", {
@@ -3073,7 +3082,9 @@ function patchDesktopUnreadBadgesInDom(state: ManagerSnapshot | null): void {
   const aiPills = buildChatPlatformFilterPills(state);
   for (const p of aiPills) {
     const btn = document.querySelector<HTMLElement>(
-      `.wx-desktop .wx-rail-btn[data-chat-filter="${CSS.escape(p.id)}"] .wx-rail-icon`
+      p.id === "all" || p.id === "group"
+        ? `.conversation-tabs [data-chat-filter="${p.id}"] .conversation-indicator`
+        : `.wx-desktop .wx-rail-btn[data-chat-filter="${CSS.escape(p.id)}"] .wx-rail-icon`
     );
     if (!btn) continue;
     if (p.id === "all") {
@@ -4659,7 +4670,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
     const topics = renderAccountTopics(pid, ext.id, directChat, active, localBrain);
     const target = localBrain ? getLocalBrainPrimaryTarget(state) : null;
     const provider = target?.kind === "account" ? state.providers.find((p) => p.id === target.providerId) : null;
-    const mode = provider?.id === "muse" ? t("Muse 旁聊") : provider ? t("协议直连") : ext.kind === "openai_api" ? "API" : "CLI";
+    const mode = !target ? t("暂无可用账号")
+      : provider?.id === "muse" ? t("Muse 旁聊") : provider ? t("协议直连") : target.tag;
 
     entries.push({
       id,
@@ -4686,7 +4698,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
               ${!localBrain && timeText ? `<span class="wx-chat-time">${escapeHtml(timeText)}</span>` : ""}
             </div>
             <div class="wx-chat-sub">
-              <span class="wx-chat-preview">${escapeHtml(preview)}</span>
+              <span class="wx-chat-preview">${escapeHtml(localBrain && !lastDirect ? getConfiguredLocalBrainSummary(state) || mode : preview)}</span>
               ${topics?.toggle ?? ""}
             </div>
           </div>
@@ -5825,10 +5837,9 @@ function isLocalhostApiUrl(rawUrl: string): boolean {
   if (!clean) return false;
   try {
     const u = new URL(clean.includes("://") ? clean : `https://${clean}`);
-    const h = u.hostname.toLowerCase();
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (
       h === "localhost" ||
-      h === "127.0.0.1" ||
       h === "::1" ||
       h === "0.0.0.0" ||
       h.endsWith(".local") ||
@@ -5836,7 +5847,7 @@ function isLocalhostApiUrl(rawUrl: string): boolean {
     ) {
       return true;
     }
-    if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) {
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(h) && /^(10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(h)) {
       return true;
     }
   } catch {}
@@ -5892,25 +5903,22 @@ function makeBrainKeyForExternalAgent(ext: ExternalAgentRecord): string {
   return `${ext.kind === "local_cli" ? "cli" : "api"}:${ext.id}`;
 }
 
-function getBrainEligibleProtocolAccounts(
-  state: ManagerSnapshot,
-  selectedKeys: string[] = []
-): AccountRecord[] {
-  const pickedSet = new Set(selectedKeys);
-  const eligible = state.accounts.filter((a) => {
-    const key = makeBrainKeyForAccount(a.providerId, a.uuid);
-    if (pickedSet.has(key)) return true;
-    return a.authState !== "logged_out";
-  });
-  return eligible.sort((a, b) => {
-    const aAuth = a.authState === "authenticated" ? 0 : 1;
-    const bAuth = b.authState === "authenticated" ? 0 : 1;
-    if (aAuth !== bAuth) return aAuth - bAuth;
-    const aProto = BRAIN_PROTOCOL_PROVIDERS.has(a.providerId) ? 0 : 1;
-    const bProto = BRAIN_PROTOCOL_PROVIDERS.has(b.providerId) ? 0 : 1;
-    if (aProto !== bProto) return aProto - bProto;
-    return a.alias.localeCompare(b.alias);
-  });
+function supportsBrainAccount(state: ManagerSnapshot, acc: AccountRecord): boolean {
+  return BRAIN_PROTOCOL_PROVIDERS.has(acc.providerId) ||
+    (acc.providerId === "gemini" && !isMobilePlatform(state.platform));
+}
+
+function isBrainExternalCandidate(state: ManagerSnapshot, ext: ExternalAgentRecord): boolean {
+  if (ext.hostDeviceId?.trim() && ext.hostDeviceId.trim() !== state.localDeviceId?.trim()) return false;
+  return !isMobilePlatform(state.platform) ||
+    (ext.kind === "openai_api" && !isLocalhostApiUrl(ext.baseUrl));
+}
+
+function selectedBrainKeys(state: ManagerSnapshot): string[] {
+  const cu = state.settings.computerUse;
+  if (cu?.localBrainStrategy || cu?.localBrainAgentKeys?.length) return [...(cu.localBrainAgentKeys ?? [])];
+  const id = cu?.localBrainAgentId || getLocalBrainChannelId(state);
+  return state.externalAgents?.some(e => e.id === id && e.kind === "openai_api") ? [`api:${id}`] : [];
 }
 
 function resolveLocalBrainTarget(
@@ -5942,7 +5950,7 @@ function resolveLocalBrainTarget(
   if (prefix === "api" || prefix === "cli") {
     const ext = (state.externalAgents ?? []).find((e) => e.id === id);
     if (!ext) return null;
-    if (isMobilePlatform(state.platform) && ext.kind === "local_cli") return null;
+    if (!isBrainExternalCandidate(state, ext) || makeBrainKeyForExternalAgent(ext) !== rawKey) return null;
     const providerId = ext.kind === "local_cli" ? "cli" : "api";
     return {
       kind: "external",
@@ -5956,7 +5964,7 @@ function resolveLocalBrainTarget(
   const acc = state.accounts.find(
     (a) => a.providerId === prefix && a.uuid === id
   );
-  if (!acc) return null;
+  if (!acc || acc.authState !== "authenticated" || !supportsBrainAccount(state, acc)) return null;
   return {
     kind: "account",
     key: makeBrainKeyForAccount(acc.providerId, acc.uuid),
@@ -5968,7 +5976,7 @@ function resolveLocalBrainTarget(
 }
 
 function getConfiguredLocalBrainKeys(state: ManagerSnapshot): string[] {
-  const raw = state.settings.computerUse?.localBrainAgentKeys ?? [];
+  const raw = selectedBrainKeys(state);
   const seen = new Set<string>();
   const out: string[] = [];
   for (const k of raw) {
@@ -5981,49 +5989,14 @@ function getConfiguredLocalBrainKeys(state: ManagerSnapshot): string[] {
   return out;
 }
 
-function getLocalBrainCandidates(state: ManagerSnapshot): ExternalAgentRecord[] {
-  const isMobile = isMobilePlatform(state.platform);
-  return (state.externalAgents ?? []).filter((ext) => {
-    if (ext.kind !== "openai_api") return false;
-    if (isRemoteHostedAgent(state, ext)) return false;
-    if (isMobile && isLocalhostApiUrl(ext.baseUrl)) {
-      return false;
-    }
-    return true;
-  });
-}
-
-function getConfiguredLocalBrainAgent(state: ManagerSnapshot): ExternalAgentRecord | undefined {
-  const candidates = getLocalBrainCandidates(state);
-  const pickedId = state.settings.computerUse?.localBrainAgentId;
-  if (pickedId) {
-    const matched = candidates.find((a) => a.id === pickedId);
-    if (matched) return matched;
-  }
-  const preferredId = isMobilePlatform(state.platform)
-    ? MOBILE_BRAIN_AGENT_ID
-    : BUILTIN_BRAIN_AGENT_ID;
-  return candidates.find((a) => a.id === preferredId);
-}
-
 function getConfiguredLocalBrainSummary(state: ManagerSnapshot): string {
   const keys = getConfiguredLocalBrainKeys(state);
-  const targets = keys
-    .map((k) => resolveLocalBrainTarget(state, k))
-    .filter((x): x is NonNullable<typeof x> => Boolean(x));
-  const lb = getConfiguredLocalBrainAgent(state);
-  if (targets.length === 1 && !lb) {
-    return `${targets[0].tag} · ${targets[0].label}`;
-  }
-  if (targets.length > 0) {
-    const total = targets.length + (lb && !keys.includes(makeBrainKeyForExternalAgent(lb)) ? 1 : 0);
-    if (total === 1) return `${targets[0].tag} · ${targets[0].label}`;
-    return t("已选 {0} 个 Agent（{1} 等）", total, targets[0].label);
-  }
-  if (lb) {
-    return `${lb.name} · ${lb.model || t("已配置")}`;
-  }
-  return "";
+  if (!keys.length) return "";
+  const first = resolveLocalBrainTarget(state, keys[0])!;
+  if (keys.length === 1) return `${first.tag} · ${first.label}`;
+  return state.settings.computerUse?.localBrainStrategy === "round_robin"
+    ? t("轮询 · {0} 个账号", keys.length)
+    : t("主账号 {0} · 备用 {1} 个", first.label, keys.length - 1);
 }
 
 function getLocalBrainChannelId(state: ManagerSnapshot): string {
@@ -6115,7 +6088,6 @@ function renderExternalAgentLocationBadges(
   }
   const isMobile = isMobilePlatform(state.platform);
   const localChannelId = getLocalBrainChannelId(state);
-  const localBrain = getConfiguredLocalBrainAgent(state);
   const brainKeys = getConfiguredLocalBrainKeys(state);
   const primaryTarget = getLocalBrainPrimaryTarget(state);
   if (ext.id === localChannelId) {
@@ -6133,7 +6105,7 @@ function renderExternalAgentLocationBadges(
   if (!isMobile && ext.id === MOBILE_BRAIN_AGENT_ID) {
     return `<span class="ext-host-tag">📱 ${tHtml("手机端大脑")}</span>`;
   }
-  if (localBrain?.id === ext.id || brainKeys.includes(makeBrainKeyForExternalAgent(ext))) {
+  if (brainKeys.includes(makeBrainKeyForExternalAgent(ext))) {
     return `<span class="ext-local-pill">${tHtml("本机大脑")}</span>`;
   }
   if (ext.hostDeviceId && state.localDeviceId && ext.hostDeviceId === state.localDeviceId) {
@@ -8840,8 +8812,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ` : ""}
           <label class="modal-desc" for="modal-timezone-input">${tHtml("时区")}</label>
           <input id="modal-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("跟随系统")}" value="${escapeHtml(modal.timezoneDraft)}" autocomplete="off" spellcheck="false" ${saving ? "disabled" : ""} />
-          <details class="account-help">
-            <summary>${tHtml("常用时区")}</summary>
+          <div class="account-help" role="group" aria-label="${tHtml("常用时区")}">
             <div class="preset-chips">
               ${TIMEZONE_PRESETS.map(
                 (p) =>
@@ -8849,7 +8820,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               ).join("")}
             </div>
             <div class="modal-hint">${tHtml("IANA 时区（例如 America/New_York、Asia/Tokyo）")}</div>
-          </details>
+          </div>
           ${!creating && supportsWebProtocolSwitch(currentAcc?.providerId) ? `
             <label class="modal-check-row">
               <input id="modal-lightweight-toggle" class="setting-checkbox" type="checkbox" ${modal.lightweightChat ? "checked" : ""} ${saving ? "disabled" : ""} />
@@ -9403,27 +9374,26 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const fetchingModels = Boolean(bModal.fetchingModels);
     const isDesktop = !isMobilePlatform(state.platform);
     const activeTab = isDesktop ? (!hasProExtensions() && bModal.tab === "gateway" ? "model" : bModal.tab) : "model";
-    const localBrainCandidates = getLocalBrainCandidates(state);
     const configuredBrainKeys = getConfiguredLocalBrainKeys(state);
-    const hasSavedBrain =
-      configuredBrainKeys.length > 0 || Boolean(getConfiguredLocalBrainAgent(state));
+    const hasSavedBrain = configuredBrainKeys.length > 0;
     const brainAccountOptions: Array<{
       key: string;
       tag: string;
       label: string;
       offline: boolean;
     }> = [];
-    for (const acc of getBrainEligibleProtocolAccounts(state, bModal.localBrainKeysDraft)) {
+    for (const acc of state.accounts) {
+      if (!supportsBrainAccount(state, acc)) continue;
+      if (acc.authState !== "authenticated" && !bModal.localBrainKeysDraft.includes(makeBrainKeyForAccount(acc.providerId, acc.uuid))) continue;
       brainAccountOptions.push({
         key: makeBrainKeyForAccount(acc.providerId, acc.uuid),
         tag: getBrainProviderShortLabel(acc.providerId, state),
         label: localizeAccountAlias(acc.alias),
-        offline: acc.authState === "logged_out",
+        offline: acc.authState !== "authenticated",
       });
     }
     for (const ext of state.externalAgents ?? []) {
-      if (!isDesktop && ext.kind === "local_cli") continue;
-      if (isRemoteHostedAgent(state, ext)) continue;
+      if (!isBrainExternalCandidate(state, ext)) continue;
       brainAccountOptions.push({
         key: makeBrainKeyForExternalAgent(ext),
         tag: ext.kind === "local_cli" ? "CLI" : "API",
@@ -9431,10 +9401,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         offline: false,
       });
     }
+    const selected = bModal.localBrainKeysDraft.map(key => brainAccountOptions.find(a => a.key === key))
+      .filter((a): a is typeof brainAccountOptions[number] => !!a && !a.offline);
     const brainAccountsPickerHtml = `
       <div class="setting-field brain-accounts">
         <div class="setting-field-head">
-          <h3>${tHtml("选择已登录 Agent 账号（支持多选，自动轮询兜底，已选 {0} 个）", bModal.localBrainKeysDraft.length)}</h3>
+          <h3>${tHtml("参与调度的账号（可用 {0} 个）", selected.length)}</h3>
           <div class="brain-account-actions">
             <button id="brain-keys-select-all-btn" class="mini-btn" type="button" ${saving || brainAccountOptions.length === 0 ? "disabled" : ""}>${tHtml("全选已登录")}</button>
             <button id="brain-keys-clear-btn" class="mini-btn" type="button" ${saving || bModal.localBrainKeysDraft.length === 0 ? "disabled" : ""}>${tHtml("清空")}</button>
@@ -9447,9 +9419,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   .map((item) => {
                     const checked = bModal.localBrainKeysDraft.includes(item.key);
                     return `<label class="preset-chip brain-account">
-                      <input type="checkbox" data-brain-account-key="${escapeHtml(item.key)}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
+                      <input type="checkbox" data-brain-account-key="${escapeHtml(item.key)}" ${checked ? "checked" : ""} ${saving || (item.offline && !checked) ? "disabled" : ""} />
                       <span class="wx-brand-tag">${escapeHtml(item.tag)}</span>
-                      <span>${escapeHtml(item.label)}</span>
+                      <span>${checked && !item.offline ? (selected.indexOf(item) + 1) + ". " : ""}${escapeHtml(item.label)}</span>
                       ${item.offline ? `<span class="ext-remote-pill offline">${tHtml("离线")}</span>` : ""}
                     </label>`;
                   })
@@ -9457,36 +9429,26 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>`
             : `<div class="modal-hint">${tHtml("暂无已登录的 Agent 账号（支持 Muse / Hark / Cue / 小豆 / Dot 及外部 API/CLI），可先登录后在此勾选，或直接在下方配置 OpenAI 兼容 API。")}</div>`
         }
+        <label class="modal-desc" for="brain-strategy">${tHtml("调度策略")}</label>
+        <select id="brain-strategy" class="modal-input" ${saving ? "disabled" : ""}>
+          <option value="priority" ${bModal.brainStrategy === "priority" ? "selected" : ""}>${tHtml("优先级 · 主账号失败后按顺序尝试备用账号")}</option>
+          <option value="round_robin" ${bModal.brainStrategy === "round_robin" ? "selected" : ""}>${tHtml("轮询 · 每次请求换一个起始账号，失败后顺延")}</option>
+        </select>
+        ${selected.length > 1 && bModal.brainStrategy === "priority" ? `
+          <label class="modal-desc" for="brain-primary">${tHtml("主账号")}</label>
+          <select class="modal-input" id="brain-primary" ${saving ? "disabled" : ""}>
+            ${selected.map(a => `<option value="${escapeHtml(a.key)}">${escapeHtml(a.tag + " · " + a.label)}</option>`).join("")}
+          </select>` : ""}
       </div>
     `;
     const presetsHtml = BRAIN_MODEL_PRESETS.filter(
-      (p) => isDesktop || p.presetId !== "magpie"
+      (p) => isDesktop || !isLocalhostApiUrl(p.baseUrl)
     )
       .map(
         (p) =>
           `<button class="skill-preset-chip ${bModal.providerPresetDraft === p.presetId ? "active" : ""}" data-brain-preset-id="${escapeHtml(p.presetId)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
       )
       .join("");
-    const selectableRemoteOrSharedBrains = localBrainCandidates.filter(
-      (c) => c.id !== MOBILE_BRAIN_AGENT_ID
-    );
-    const mobilePickHtml =
-      !isDesktop && selectableRemoteOrSharedBrains.length > 0
-        ? `
-          <div class="setting-field">
-            <label class="modal-desc" for="brain-local-pick-select">${tHtml("从已同步公网 API 选用")}</label>
-            <select id="brain-local-pick-select" class="modal-input" ${saving ? "disabled" : ""}>
-              <option value="${MOBILE_BRAIN_AGENT_ID}" ${bModal.localBrainIdDraft === MOBILE_BRAIN_AGENT_ID ? "selected" : ""}>${tHtml("自定义 / 独立配置本机大脑")}</option>
-              ${selectableRemoteOrSharedBrains
-                .map(
-                  (c) =>
-                    `<option value="${escapeHtml(c.id)}" ${bModal.localBrainIdDraft === c.id ? "selected" : ""}>${escapeHtml(`${c.name} · ${c.model || c.baseUrl}`)}</option>`
-                )
-                .join("")}
-            </select>
-          </div>
-        `
-        : "";
     const modelOptionsHtml =
       bModal.fetchedModels.length > 0
         ? `
@@ -9517,11 +9479,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const modelTabHtml = `
       ${
         !isDesktop
-          ? `<div class="brain-mobile-note">${tHtml("本机内置大脑仅在当前设备生效，不会覆盖电脑端大脑（如 Magpie）；远程控电脑请直接点击消息列表中的 💻 电脑 Agent。")}</div>${mobilePickHtml}`
+          ? `<div class="brain-mobile-note">${tHtml("本机内置大脑仅在当前设备生效，不会覆盖电脑端大脑（如 Magpie）；远程控电脑请直接点击消息列表中的 💻 电脑 Agent。")}</div>`
           : ""
       }
       ${brainAccountsPickerHtml}
-      <h3 class="brain-api-heading">${tHtml("或自定义 OpenAI 兼容 API（可选，支持原生视觉控电脑）")}</h3>
+      <h3 class="brain-api-heading">${tHtml("本机自定义 API（新增后自动加入调度）")}</h3>
+      ${bModal.hadCustomModel ? `<div class="modal-hint">${tHtml("取消勾选可停用。清空地址和模型名称并保存会删除本机自定义 API。")}</div>` : ""}
       <div class="skill-presets-row">
         <span class="skill-presets-label">${tHtml("快速填充：")}</span>
         ${presetsHtml}
@@ -10418,15 +10381,14 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 <div class="proxy-pool-col">
               <label class="modal-desc" for="pool-timezone-input">${tHtml("默认时区")}</label>
               <input id="pool-timezone-input" class="modal-input" maxlength="64" placeholder="${tHtml("如 Asia/Shanghai，仅用于新绑定的账号")}" value="${escapeHtml(ppModal.timezoneDraft)}" ${saving ? "disabled" : ""} />
-              <details class="account-help">
-                <summary>${tHtml("常用时区")}</summary>
+              <div class="account-help" role="group" aria-label="${tHtml("常用时区")}">
                 <div class="preset-chips">
                   ${TIMEZONE_PRESETS.map(
                     (p) =>
                       `<button class="preset-chip" data-pool-timezone-preset="${escapeHtml(p.value)}" type="button" ${saving ? "disabled" : ""}>${escapeHtml(t(p.label))}</button>`
                   ).join("")}
                 </div>
-              </details>
+              </div>
               ${isDesktop ? `<label class="pool-bypass-tun-row">
                 <input id="pool-bypass-tun-checkbox" type="checkbox" ${ppModal.bypassTunDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
                 <span>${tHtml("本池节点绕过系统 TUN")}</span>
@@ -12868,6 +12830,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
 
   const isMobile = isMobilePlatform(state.platform);
   const isBrain = cfg.providerId === "api" && cfg.uuid === getLocalBrainChannelId(state);
+  const brainUnavailable = isBrain && !getConfiguredLocalBrainKeys(state).length;
   let prevDirectMsgMs: number | null = null;
   const msgsHtml =
     allMessages.length === 0
@@ -13128,7 +13091,7 @@ function renderDirectChatShell(state: ManagerSnapshot, cfg: DirectShellConfig): 
             >${escapeHtml(draftVal)}</textarea>
           </div>
           <button id="cue-direct-send-btn" class="btn primary group-send-btn" type="button"
-            title="${tHtml("发送")}" aria-label="${tHtml("发送")}" ${hasBusyMsg || cueDirectSending ? "disabled" : ""}>${ICON_SEND}</button>
+            title="${tHtml("发送")}" aria-label="${tHtml("发送")}" ${brainUnavailable || hasBusyMsg || cueDirectSending ? "disabled" : ""}>${ICON_SEND}</button>
         </div>
       </div>
     </${wrapTag}>
@@ -13159,14 +13122,15 @@ function renderExternalDirectStageCard(
     : hasBrainKeys && primaryBrainTarget
       ? primaryBrainTarget.kind === "account" && primaryBrainTarget.providerId === "muse"
         ? `<span class="cue-proto-pill ok">${tHtml("Muse 旁聊 · 独立会话")}</span>`
-        : `<span class="cue-proto-pill ok">${tHtml("内置大脑 · 协议直连")}</span>`
+        : `<span class="cue-proto-pill ok">${escapeHtml(t("内置大脑"))} · ${escapeHtml(primaryBrainTarget.tag)}</span>`
+      : isLocalBrainChannel ? `<span class="cue-proto-pill offline">${tHtml("暂无可用账号")}</span>`
       : `<span class="cue-proto-pill ok">${ext.kind === "openai_api" ? t("OpenAI API 直连") : t("本地 CLI 直连")}</span>`;
   const subLabel = remoteSt.isRemote
     ? remoteSt.allowed
       ? t("通过官方 Pro 端到端加密通道远程控制 {0}", remoteSt.hostName)
       : t("跨设备远程控制电脑仅限官方 Pro 同步服务")
-    : hasBrainKeys
-      ? getConfiguredLocalBrainSummary(state) || ext.model || ext.baseUrl
+    : isLocalBrainChannel
+      ? getConfiguredLocalBrainSummary(state) || t("请在内置大脑中选择账号")
       : ext.kind === "openai_api"
         ? `${ext.model} · ${ext.baseUrl}`
         : `${ext.command} ${ext.args.join(" ")}`.trim();
@@ -13866,15 +13830,27 @@ async function openGroupKnowledgeModal(
   });
 }
 
+function updateBrainUrl(draft: Extract<ModalMode, { kind: "brain" }>, url: string): void {
+  if (draft.baseUrlDraft.trim() !== url.trim()) {
+    draft.apiKeyDraft = "";
+    draft.providerPresetDraft = "";
+    const key = document.querySelector<HTMLInputElement>("#brain-key-input");
+    if (key) key.value = "";
+  }
+  draft.baseUrlDraft = url;
+  draft.fetchedModels = [];
+  draft.modelRevision++;
+  document.querySelector("#brain-model-select")?.remove();
+}
+
 async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gateway" = "model"): Promise<void> {
   const cu = snapshot?.settings.computerUse;
   const lm = snapshot?.settings.localMcp;
   const gw = snapshot?.settings.localGateway;
   const isDesktop = !isMobilePlatform(snapshot?.platform);
-  const brain = snapshot
-    ? getConfiguredLocalBrainAgent(snapshot)
-    : undefined;
-  const defaultBrainId = isDesktop ? BUILTIN_BRAIN_AGENT_ID : MOBILE_BRAIN_AGENT_ID;
+  const current = snapshot;
+  const brain = current?.externalAgents?.find(e => e.id === getLocalBrainChannelId(current) &&
+    e.kind === "openai_api" && isBrainExternalCandidate(current, e));
   const targetModal: Extract<ModalMode, { kind: "brain" }> = {
     kind: "brain",
     tab: !isDesktop || (!hasProExtensions() && initialTab === "gateway") ? "model" : initialTab,
@@ -13896,8 +13872,10 @@ async function openBrainModal(initialTab: "model" | "computer" | "mcp" | "gatewa
       "System Settings",
     ]).join("\n"),
     cuAllowRemoteControlDraft: Boolean(cu?.allowRemoteControl),
-    localBrainIdDraft: brain?.id ?? defaultBrainId,
-    localBrainKeysDraft: [...(cu?.localBrainAgentKeys ?? [])],
+    brainStrategy: cu?.localBrainStrategy ?? "priority",
+    modelRevision: 0,
+    hadCustomModel: !!brain,
+    localBrainKeysDraft: snapshot ? selectedBrainKeys(snapshot) : [],
     cuPerms: null,
     localMcpEnabledDraft: Boolean(lm?.enabled),
     geminiEditor: {},
@@ -15647,7 +15625,7 @@ function render(): void {
           if (!snapshot) throw Error("工作区尚未就绪");
           const uuid = getLocalBrainChannelId(snapshot);
           const key = "api:" + uuid;
-          if (!getConfiguredLocalBrainKeys(snapshot).length && !snapshot.externalAgents?.some(a => a.id === uuid)) {
+          if (!getConfiguredLocalBrainKeys(snapshot).length) {
             await openBrainModal("model");
             throw Error("请配置内置大脑后再试");
           }
@@ -16776,7 +16754,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelectorAll<HTMLElement>("[data-chat-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const next = btn.dataset.chatFilter;
-      if (btn.closest(".workspace-nav") && next !== chatPlatformFilter) desktopSearchQuery = "";
+      if (btn.closest(".conversation-tabs, .workspace-nav") &&
+          (desktopTab !== "chats" || next !== chatPlatformFilter)) desktopSearchQuery = "";
       if (!next || isUnsupportedProviderId(next, snapshot)) return;
       const isDesktop = Boolean(snapshot && !isMobilePlatform(snapshot.platform));
       const leftWasCollapsed = isDesktop && !isDesktopSplitLeftVisible();
@@ -23959,7 +23938,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const preset = BRAIN_MODEL_PRESETS.find((p) => p.presetId === pid);
       if (!preset) return;
       if (!modal.nameDraft.trim()) modal.nameDraft = preset.name;
-      modal.baseUrlDraft = preset.baseUrl;
+      updateBrainUrl(modal, preset.baseUrl);
       modal.modelDraft = preset.model;
       modal.providerPresetDraft = preset.presetId;
       modal.supportsVisionDraft = preset.supportsVision;
@@ -23987,16 +23966,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#brain-keys-select-all-btn")?.addEventListener("click", () => {
     if (modal.kind !== "brain" || modal.saving || !snapshot) return;
-    const isDesktop = !isMobilePlatform(snapshot.platform);
     const next = new Set(modal.localBrainKeysDraft);
-    for (const acc of getBrainEligibleProtocolAccounts(snapshot, [])) {
-      next.add(makeBrainKeyForAccount(acc.providerId, acc.uuid));
-    }
-    for (const ext of snapshot.externalAgents ?? []) {
-      if (!isDesktop && ext.kind === "local_cli") continue;
-      if (isRemoteHostedAgent(snapshot, ext)) continue;
-      next.add(makeBrainKeyForExternalAgent(ext));
-    }
+    document.querySelectorAll<HTMLInputElement>("[data-brain-account-key]").forEach(input => {
+      const key = input.dataset.brainAccountKey;
+      if (key && snapshot && resolveLocalBrainTarget(snapshot, key)) next.add(key);
+    });
     modal.localBrainKeysDraft = Array.from(next);
     rerenderPreservingScroll();
   }, options);
@@ -24008,28 +23982,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     rerenderPreservingScroll();
   }, options);
 
-  document.querySelector<HTMLSelectElement>("#brain-local-pick-select")?.addEventListener("change", (ev) => {
-    if (modal.kind !== "brain") return;
-    const picked = (ev.currentTarget as HTMLSelectElement).value || MOBILE_BRAIN_AGENT_ID;
-    modal.localBrainIdDraft = picked;
-    const found = (snapshot?.externalAgents ?? []).find((a) => a.id === picked);
-    if (found) {
-      modal.nameDraft = found.name;
-      modal.baseUrlDraft = found.baseUrl;
-      modal.apiKeyDraft = found.apiKey;
-      modal.modelDraft = found.model;
-      modal.providerPresetDraft = found.providerPreset ?? "";
-      modal.supportsVisionDraft = Boolean(found.supportsVision);
-    } else {
-      modal.nameDraft = t("本机内置大脑");
-      modal.baseUrlDraft = "";
-      modal.apiKeyDraft = "";
-      modal.modelDraft = "";
-      modal.providerPresetDraft = "";
-      modal.supportsVisionDraft = true;
-    }
-    modal.fetchedModels = [];
-    modal.error = undefined;
+  document.querySelector<HTMLSelectElement>("#brain-strategy")?.addEventListener("change", ev => {
+    if (modal.kind !== "brain" || modal.saving) return;
+    modal.brainStrategy = (ev.currentTarget as HTMLSelectElement).value === "round_robin" ? "round_robin" : "priority";
+    rerenderPreservingScroll();
+  }, options);
+  document.querySelector<HTMLSelectElement>("#brain-primary")?.addEventListener("change", ev => {
+    if (modal.kind !== "brain" || modal.saving) return;
+    const key = (ev.currentTarget as HTMLSelectElement).value;
+    modal.localBrainKeysDraft = [key, ...modal.localBrainKeysDraft.filter(k => k !== key)];
     rerenderPreservingScroll();
   }, options);
 
@@ -24041,8 +24002,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       input.addEventListener("input", () => {
         if (modal.kind !== "brain") return;
         if (input.id === "brain-name-input") modal.nameDraft = input.value;
-        else if (input.id === "brain-url-input") modal.baseUrlDraft = input.value;
-        else if (input.id === "brain-key-input") modal.apiKeyDraft = input.value;
+        else if (input.id === "brain-url-input") updateBrainUrl(modal, input.value);
+        else if (input.id === "brain-key-input") {
+          modal.apiKeyDraft = input.value;
+          modal.modelRevision++;
+          modal.fetchedModels = [];
+          document.querySelector("#brain-model-select")?.remove();
+        }
         else if (input.id === "brain-model-input") modal.modelDraft = input.value;
         if (modal.error) {
           modal.error = undefined;
@@ -24054,6 +24020,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#brain-fetch-models-btn")?.addEventListener("click", async () => {
     const cur = modal;
     if (cur.kind !== "brain" || cur.saving || cur.fetchingModels) return;
+    const revision = cur.modelRevision;
     cur.fetchingModels = true;
     cur.error = undefined;
     rerenderPreservingScroll();
@@ -24062,14 +24029,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         baseUrl: cur.baseUrlDraft.trim(),
         apiKey: cur.apiKeyDraft.trim(),
       });
-      if (modal === cur) {
+      if (modal === cur && revision === cur.modelRevision) {
         cur.fetchedModels = models;
         if (!cur.modelDraft.trim() && models.length > 0) {
           cur.modelDraft = models[0];
         }
       }
     } catch (err) {
-      if (modal === cur) cur.error = String(err);
+      if (modal === cur && revision === cur.modelRevision) cur.error = String(err);
     } finally {
       cur.fetchingModels = false;
       if (modal === cur) rerenderPreservingScroll();
@@ -24111,7 +24078,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#brain-save-btn")?.addEventListener("click", async () => {
     const cur = modal;
     if (cur.kind !== "brain" || cur.saving) return;
-    const hasModelInput = Boolean(cur.baseUrlDraft.trim() || cur.modelDraft.trim());
+    const hasModelInput = Boolean(cur.baseUrlDraft.trim() || cur.modelDraft.trim() || cur.apiKeyDraft.trim());
     if (hasModelInput && (!cur.baseUrlDraft.trim() || !cur.modelDraft.trim())) {
       cur.tab = "model";
       cur.error = t("请填写完整的 Base URL 和模型名称");
@@ -24123,57 +24090,39 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     rerenderPreservingScroll();
     try {
       const isDesktop = !isMobilePlatform(state.platform);
-      const targetBrainId =
-        cur.localBrainIdDraft?.trim() || (isDesktop ? BUILTIN_BRAIN_AGENT_ID : MOBILE_BRAIN_AGENT_ID);
-      if (hasModelInput) {
-        const saved = await callCommand("upsert_external_agent", {
-          id: targetBrainId,
-          kind: "openai_api",
-          name: cur.nameDraft.trim() || (isDesktop ? t("内置大脑") : t("本机内置大脑")),
-          baseUrl: cur.baseUrlDraft.trim(),
-          apiKey: cur.apiKeyDraft.trim(),
-          model: cur.modelDraft.trim(),
-          command: "",
-          args: [],
-          workdir: null,
-          providerPreset: cur.providerPresetDraft || null,
-          supportsVision: cur.supportsVisionDraft,
-          enableComputerUse: isDesktop ? cur.cuEnabledDraft : false,
-        });
-        if (!saved) return;
-      }
-      if (isDesktop) {
-        const blocklist = cur.cuBlocklistDraft
-          .split(/\r?\n/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-        snapshot = await invoke<ManagerSnapshot>("update_computer_use_settings", {
-          settings: {
-            enabled: cur.cuEnabledDraft,
-            approvalMode: cur.cuApprovalModeDraft,
-            maxSteps: cur.cuMaxStepsDraft,
-            appBlocklist: blocklist,
-            appAllowlist: snapshot?.settings.computerUse?.appAllowlist ?? [],
-            allowRemoteControl: cur.cuAllowRemoteControlDraft,
-            localBrainAgentId: hasModelInput ? targetBrainId : (cur.localBrainIdDraft || null),
-            localBrainAgentKeys: cur.localBrainKeysDraft,
-          },
-        });
-      } else {
-        const prevCu = snapshot?.settings.computerUse;
-        snapshot = await invoke<ManagerSnapshot>("update_computer_use_settings", {
-          settings: {
-            enabled: prevCu?.enabled ?? false,
-            approvalMode: prevCu?.approvalMode ?? "auto_gui_ask_shell",
-            maxSteps: prevCu?.maxSteps ?? 0,
-            appBlocklist: prevCu?.appBlocklist ?? [],
-            appAllowlist: prevCu?.appAllowlist ?? [],
-            allowRemoteControl: prevCu?.allowRemoteControl ?? false,
-            localBrainAgentId: hasModelInput ? targetBrainId : (cur.localBrainIdDraft || null),
-            localBrainAgentKeys: cur.localBrainKeysDraft,
-          },
-        });
-      }
+      const customKey = "api:" + getLocalBrainChannelId(state);
+      const keys = new Set(cur.localBrainKeysDraft.filter(key =>
+        resolveLocalBrainTarget(state, key) || state.accounts.some(acc =>
+          supportsBrainAccount(state, acc) && makeBrainKeyForAccount(acc.providerId, acc.uuid) === key)));
+
+      if (!hasModelInput) keys.delete(customKey);
+      else if (!cur.hadCustomModel) keys.add(customKey);
+      const brainModel = hasModelInput || cur.hadCustomModel ? {
+        name: cur.nameDraft.trim() || (isDesktop ? t("内置大脑") : t("本机内置大脑")),
+        baseUrl: cur.baseUrlDraft.trim(),
+        apiKey: cur.apiKeyDraft.trim(),
+        model: cur.modelDraft.trim(),
+        providerPreset: cur.providerPresetDraft,
+        supportsVision: cur.supportsVisionDraft,
+      } : null;
+      const routing = {
+        localBrainAgentKeys: [...keys],
+        localBrainStrategy: cur.brainStrategy,
+        localBrainAgentId: null,
+      };
+      const prev = snapshot?.settings.computerUse;
+      snapshot = await invoke<ManagerSnapshot>("update_computer_use_settings", {
+        settings: {
+          enabled: isDesktop ? cur.cuEnabledDraft : prev?.enabled ?? false,
+          approvalMode: isDesktop ? cur.cuApprovalModeDraft : prev?.approvalMode ?? "auto_gui_ask_shell",
+          maxSteps: isDesktop ? cur.cuMaxStepsDraft : prev?.maxSteps ?? 0,
+          appBlocklist: isDesktop ? cur.cuBlocklistDraft.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : prev?.appBlocklist ?? [],
+          appAllowlist: prev?.appAllowlist ?? [],
+          allowRemoteControl: isDesktop ? cur.cuAllowRemoteControlDraft : prev?.allowRemoteControl ?? false,
+          ...routing,
+        },
+        brainModel,
+      });
       if (modal === cur) {
         await setModal({ kind: "none" });
         showInlineNotice(t("内置大脑配置已保存"));

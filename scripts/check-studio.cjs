@@ -107,6 +107,11 @@ console.log("schema + metrics OK");
     }
     await open();
     const area = p.locator(".operations-host");
+    assert(
+      await p.evaluate(
+        () => !!document.querySelector(".operations-host > aside"),
+      ),
+    );
     p.on("pageerror", (e) => errors.push(String(e)));
     p.setDefaultTimeout(4500);
     const click = async (t) => {
@@ -213,7 +218,9 @@ console.log("schema + metrics OK");
     await area.locator("main select").selectOption("youtube");
     assert(await p.getByPlaceholder("SAU 账号标识").isVisible());
     await area.locator("main select").selectOption("douyin");
-    await click("手动按已有标识或非扫码平台添加");
+    assert(await p.getByPlaceholder("SAU 账号标识").isHidden());
+    assert(await area.getByRole("button", { name: "迁移账号" }).isVisible());
+    await click("手动添加");
     await p.getByPlaceholder("SAU 账号标识").fill("sample");
     await click("添加账号");
     const options = await area.locator("main select option").allTextContents();
@@ -221,16 +228,19 @@ console.log("schema + metrics OK");
     assert.equal(new Set(options).size, 18);
     assert(options.every(Boolean));
     await area.getByText("douyin/sample", { exact: true }).waitFor();
-    await click("手动按已有标识或非扫码平台添加");
+    await click("返回扫码");
     await p.getByRole("button", { name: "重新扫码" }).waitFor();
-    const more = p.locator(".accountActions summary").first();
+    const more = p
+      .locator(".accountActions")
+      .getByRole("button", { name: "更多操作" })
+      .first();
     await more.hover();
     await more.locator(".iconHint").waitFor();
     const hint = await more.locator(".iconHint").boundingBox();
     assert(hint && hint.x + hint.width <= (await p.evaluate(() => innerWidth)));
     await more.click();
     await p.getByRole("button", { name: "解除关联" }).waitFor();
-    await more.click();
+    await p.keyboard.press("Escape");
     await p.mouse.move(0, 0);
     await shot("accounts");
     await click("新建作品");
@@ -267,6 +277,11 @@ console.log("schema + metrics OK");
     await open();
     await click("作品管理");
     await area.getByText("隔离测试作品").waitFor();
+    await click("导入作品 JSON");
+    await p.getByLabel("作品 JSON", { exact: true }).fill("invalid");
+    await p.getByRole("button", { name: "导入", exact: true }).click();
+    await p.locator("dialog [role=alert]").waitFor();
+    await p.keyboard.press("Escape");
     const analyze = p.getByRole("button", { name: "AI 分析", exact: true });
     await p.getByRole("button", { name: "详情", exact: true }).press("Tab");
     await analyze.locator(".iconHint").waitFor();
@@ -327,7 +342,8 @@ console.log("schema + metrics OK");
       source: "隔离样本",
     }));
     await area.locator("textarea:visible").fill(JSON.stringify(samples));
-    await click("校验并导入");
+    await p.getByRole("button", { name: "校验并导入" }).click();
+    await p.locator("dialog").waitFor({ state: "detached" });
     await click("近 30 日");
     await p.locator(".statGrid").first().waitFor();
     await shot("home");
@@ -372,7 +388,7 @@ console.log("schema + metrics OK");
         },
       ]),
     );
-    await click("分析样本");
+    await p.getByRole("button", { name: "分析样本", exact: true }).click();
     const report = p.getByRole("dialog", { name: "作者样本报告" });
     await report.waitFor();
     assert((await report.innerText()).includes("321"));
@@ -395,7 +411,17 @@ console.log("schema + metrics OK");
     ]);
     await click("服务设置");
     await shot("services");
-    await p.locator("dialog select").selectOption("2");
+    await p.getByRole("button", { name: "接入配置" }).first().click();
+    await p.getByRole("dialog", { name: "接入配置" }).locator("pre").waitFor();
+    await p.keyboard.press("Escape");
+    await p.getByRole("dialog", { name: "服务设置" }).waitFor();
+    await p.evaluate(() => {
+      document.documentElement.dataset.theme = "dark";
+    });
+    assert.equal(
+      await area.evaluate((el) => getComputedStyle(el).colorScheme),
+      "dark",
+    );
     await p.setViewportSize({ width: 752, height: 720 });
     await p.waitForTimeout(600);
     for (const t of [
@@ -411,6 +437,7 @@ console.log("schema + metrics OK");
       "服务设置",
     ]) {
       await click(t);
+      assert.equal(await area.locator("details").count(), 0, t);
       if (t === "账号管理") await hover();
       if (["工作台", "账号管理"].includes(t)) {
         await p.waitForTimeout(300);
@@ -421,7 +448,7 @@ console.log("schema + metrics OK");
           [
             ...document
               .querySelector(".operations-host")
-              .shadowRoot.querySelectorAll("main,aside,dialog[open]"),
+              .querySelectorAll("main,aside,dialog[open]"),
           ].every((x) => x.scrollWidth <= x.clientWidth + 1),
         ),
         t,

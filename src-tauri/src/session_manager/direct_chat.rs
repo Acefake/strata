@@ -45,15 +45,14 @@ impl SessionManager {
   }
 
   fn is_local_usable_external_agent(store: &AccountsStoreFile, ext: &ExternalAgentRecord) -> bool {
-    if cfg!(not(desktop)) && ext.kind == ExternalAgentKind::LocalCli {
+    if cfg!(not(desktop))
+      && (ext.kind == ExternalAgentKind::LocalCli || ExternalAgentRecord::is_local_only_endpoint(&ext.base_url))
+    {
       return false;
     }
     let local_dev_id = store.settings.webdav.sync_device_id.trim();
     if let Some(hid) = ext.host_device_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-      if !local_dev_id.is_empty() && hid != local_dev_id {
-        return false;
-      }
-      if local_dev_id.is_empty() && cfg!(mobile) {
+      if hid != local_dev_id {
         return false;
       }
     }
@@ -66,9 +65,13 @@ impl SessionManager {
     raw_uuid: &str,
   ) -> Option<ResolvedBrainTarget> {
     let pid = ProviderId::parse(raw_pid)?;
+    if !(pid.is_muse() || pid.is_hark() || pid.is_cue() || pid.is_dot() || pid.is_xiaodou()
+      || (cfg!(desktop) && pid.is_gemini())) {
+      return None;
+    }
     let norm_uuid = normalize_uuid(raw_uuid)?;
     let acc = store.accounts.iter().find(|a| {
-      a.provider_id == pid && a.uuid == norm_uuid && a.auth_state != AuthState::LoggedOut
+      a.provider_id == pid && a.uuid == norm_uuid && a.auth_state == AuthState::Authenticated
     })?;
     let proxy_url = Self::resolve_account_effective_proxy(store, acc).ok().flatten();
     let timezone = acc.timezone.clone().or_else(|| {
@@ -90,7 +93,19 @@ impl SessionManager {
   pub(crate) fn resolve_local_brain_targets(store: &AccountsStoreFile) -> Vec<ResolvedBrainTarget> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for raw in &store.settings.computer_use.local_brain_agent_keys {
+    let cu = &store.settings.computer_use;
+    // Legacy installations could store just the channel record. An explicit
+    // empty selection must remain empty, even after a sync or restart.
+    let legacy;
+    let keys = if cu.local_brain_strategy.is_none() && cu.local_brain_agent_keys.is_empty() {
+      let id = cu.local_brain_agent_id.as_deref()
+        .unwrap_or_else(|| crate::storage::local_brain_channel_uuid());
+      legacy = vec![format!("api:{id}")];
+      &legacy
+    } else {
+      &cu.local_brain_agent_keys
+    };
+    for raw in keys {
       let Some((prefix, id)) = raw.split_once(':') else {
         continue;
       };
@@ -100,7 +115,9 @@ impl SessionManager {
         continue;
       }
       if matches!(prefix, "api" | "cli") {
-        if let Some(ext) = store.external_agents.iter().find(|e| e.id == id) {
+        if let Some(ext) = store.external_agents.iter().find(|e| {
+          e.id == id && e.account_key().provider_id.as_str() == prefix
+        }) {
           if Self::is_local_usable_external_agent(store, ext) && seen.insert(format!("ext:{}", ext.id)) {
             out.push(ResolvedBrainTarget::External(ext.clone()));
           }
@@ -114,21 +131,18 @@ impl SessionManager {
         }
       }
     }
-    let fallback_ids = [
-      store.settings.computer_use.local_brain_agent_id.as_deref(),
-      Some(crate::storage::local_brain_channel_uuid()),
-    ];
-    for bid_opt in fallback_ids {
-      let Some(bid) = bid_opt else {
-        continue;
-      };
-      if let Some(ext) = store.external_agents.iter().find(|e| e.id == bid) {
-        if Self::is_local_usable_external_agent(store, ext) && seen.insert(format!("ext:{}", ext.id)) {
-          out.push(ResolvedBrainTarget::External(ext.clone()));
-        }
-      }
-    }
     out
+  }
+
+  pub(super) fn order_brain_targets<T>(
+    targets: &mut [T],
+    strategy: Option<crate::storage::BrainStrategy>,
+    cursor: &AtomicU64,
+  ) {
+    if targets.len() > 1 && strategy == Some(crate::storage::BrainStrategy::RoundRobin) {
+      let start = cursor.fetch_add(1, Ordering::Relaxed) % targets.len() as u64;
+      targets.rotate_left(start as usize);
+    }
   }
 
   fn prepare_direct_external_or_brain_send(
@@ -155,10 +169,6 @@ impl SessionManager {
       }
       if !brain_targets.is_empty() {
         return Ok((alias, None, None, brain_targets));
-      }
-      if let Some(ext) = ext_opt {
-        let target_dev = Self::resolve_remote_target_for_external(locked, &ext);
-        return Ok((alias, Some(ext), target_dev, Vec::new()));
       }
       return Err("请先配置内置大脑模型或选择已登录的 Agent 账号".to_string());
     }
@@ -1375,7 +1385,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
-    if provider_id.is_external() {
+    if provider_id.is_external() && !crate::storage::is_local_brain_channel_key(&key) {
       let pre_remote_sync = {
         let locked = self.inner.lock().await;
         locked
@@ -1690,6 +1700,8 @@ impl SessionManager {
     }
     self.emit_snapshot(app, &snap);
     if remote_target_device_id.is_none() {
+      let mut brain_targets = brain_targets;
+      Self::order_brain_targets(&mut brain_targets, snap.settings.computer_use.local_brain_strategy, &self.brain_cursor);
       self.dispatch_direct_turn_with_brain_targets(
         app,
         key,
@@ -2267,14 +2279,8 @@ impl SessionManager {
                   } else {
                     base_prompt.clone()
                   };
-                  let use_bound = if t_key.provider_id.is_hark()
-                    || t_key.provider_id.is_cue()
-                    || t_key.provider_id.is_dot()
-                  {
-                    bound_thread_url.as_deref()
-                  } else {
-                    None
-                  };
+                  // The channel can switch accounts. Its thread URL has no
+                  // account owner, so use the local conversation history.
                   Self::execute_protocol_target_once(
                     &mgr,
                     &app_handle,
@@ -2283,7 +2289,7 @@ impl SessionManager {
                     t_tz,
                     &proto_prompt,
                     &attachments,
-                    use_bound,
+                    None,
                     None,
                     true,
                     prog_tx.clone(),
@@ -2354,6 +2360,7 @@ impl SessionManager {
                   .handle_direct_reply_note_actions(
                     &app_handle,
                     &key,
+                    None,
                     &None,
                     &None,
                     &Some(ext),
@@ -2429,6 +2436,7 @@ impl SessionManager {
                 .handle_direct_reply_note_actions(
                   &app_handle,
                   &key,
+                  Some(&target_key),
                   &t_proxy,
                   &t_tz,
                   &None,
@@ -2442,6 +2450,7 @@ impl SessionManager {
                 .handle_direct_reply_desktop_actions(
                   &app_handle,
                   &key,
+                  Some(&target_key),
                   &t_proxy,
                   &t_tz,
                   &orig_content,
@@ -2601,6 +2610,7 @@ impl SessionManager {
               .handle_direct_reply_note_actions(
                 &app_handle,
                 &key,
+                None,
                 &proxy_url,
                 &timezone,
                 &Some(ext),
@@ -3008,6 +3018,7 @@ impl SessionManager {
             .handle_direct_reply_note_actions(
               &app_handle,
               &key,
+              None,
               &proxy_url,
               &timezone,
               &None,
@@ -3021,6 +3032,7 @@ impl SessionManager {
             .handle_direct_reply_desktop_actions(
               &app_handle,
               &key,
+              None,
               &proxy_url,
               &timezone,
               &orig_content,
@@ -3255,7 +3267,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
-    if provider_id.is_external() {
+    if provider_id.is_external() && !crate::storage::is_local_brain_channel_key(&key) {
       let pre_remote_sync = {
         let locked = self.inner.lock().await;
         locked
@@ -3502,6 +3514,8 @@ impl SessionManager {
     }
     self.emit_snapshot(app, &snap);
     if remote_target_device_id.is_none() {
+      let mut brain_targets = brain_targets;
+      Self::order_brain_targets(&mut brain_targets, snap.settings.computer_use.local_brain_strategy, &self.brain_cursor);
       self.dispatch_direct_turn_with_brain_targets(
         app,
         key,
@@ -3921,6 +3935,7 @@ impl SessionManager {
             .handle_direct_reply_note_actions(
               &app_handle,
               &key,
+              None,
               &proxy_url,
               &timezone,
               &None,
@@ -3934,6 +3949,7 @@ impl SessionManager {
             .handle_direct_reply_desktop_actions(
               &app_handle,
               &key,
+              None,
               &proxy_url,
               &timezone,
               &orig_content,

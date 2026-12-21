@@ -1472,6 +1472,7 @@ impl SessionManager {
                 .handle_direct_reply_note_actions(
                   &app_h,
                   &key,
+                  None,
                   &proxy_url,
                   &timezone,
                   &None,
@@ -1490,6 +1491,7 @@ impl SessionManager {
                     .handle_direct_reply_desktop_actions(
                       &app_h,
                       &key,
+                      None,
                       &proxy_url,
                       &timezone,
                       &orig_content,

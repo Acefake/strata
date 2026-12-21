@@ -2,7 +2,6 @@ import {
   useEffect,
   useRef,
   useState,
-  useLayoutEffect,
   lazy,
   Suspense,
 } from "react";
@@ -19,10 +18,9 @@ import {
 import { sampleVideo, videoPrompt, type Frame } from "./video";
 import { analyzeMedia, mediaDraft } from "./media";
 import "./operations.css";
-import { createPortal } from "react-dom";
-import studioCss from "../../../operations-ui/style.css?raw";
+import "./studio/style.css";
 const Studio = lazy(() =>
-  import("virtual:operations-studio").then((m) => ({ default: m.Studio })),
+  import("./studio").then((m) => ({ default: m.Studio })),
 );
 
 export type OperationsProps = {
@@ -44,14 +42,8 @@ export function Operations({ back, draft }: OperationsProps) {
   const [subtitle, setSubtitle] = useState("");
   const [source, setSource] = useState("");
   const [warning, setWarning] = useState("");
-  const host = useRef<HTMLDivElement>(null);
-  const [root, setRoot] = useState<ShadowRoot>();
   const [initial, setInitial] = useState<unknown>();
   const [studioError, setStudioError] = useState("");
-  useLayoutEffect(() => {
-    const node = host.current!;
-    setRoot(node.shadowRoot ?? node.attachShadow({ mode: "open" }));
-  }, []);
   function startStudio() {
     setStudioError("");
     invoke("operations_call", { op: "load", data: null })
@@ -134,28 +126,7 @@ export function Operations({ back, draft }: OperationsProps) {
         ? (b.date || "").localeCompare(a.date || "")
         : (b.metrics?.[sort] ?? -1) - (a.metrics?.[sort] ?? -1),
     );
-  return (
-    <div ref={host} className="operations-host">
-      {root &&
-        createPortal(
-          <>
-            <style>{studioCss}</style>
-            {initial ? (
-              <Suspense fallback={<slot />}>
-                <Studio
-                  init={initial}
-                  back={back}
-                  onOverview={() => {
-                    if (!input.current?.dataset.copy) void load();
-                  }}
-                />
-              </Suspense>
-            ) : (
-              <slot />
-            )}
-          </>,
-          root,
-        )}
+  const analysis = (
       <main className="skill-center ops">
         <div className="sk-page">
           <h1>大脑分析</h1>
@@ -415,6 +386,15 @@ export function Operations({ back, draft }: OperationsProps) {
           )}
         </div>
       </main>
-    </div>
+  );
+  if (!initial) return analysis;
+  return (
+    <Suspense fallback={analysis}>
+      <Studio init={initial} back={back} onOverview={() => {
+        if (!input.current?.dataset.copy) void load();
+      }}>
+        {analysis}
+      </Studio>
+    </Suspense>
   );
 }

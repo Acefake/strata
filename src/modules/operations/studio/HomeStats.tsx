@@ -1,9 +1,9 @@
 import { Thumbnail } from "./bridge";
 import { DailyChart } from "./DailyChart";
-import { source as liveSource } from "../src-tauri/operations/studio/daily.cjs";
+import { source as liveSource } from "virtual:operations-data";
 import React, { useMemo } from "react";
 import { Chart } from "./panels";
-import { metrics } from "../src-tauri/operations/studio/core.cjs";
+import { metrics } from "virtual:operations-data";
 
 const number = new Intl.NumberFormat("zh-CN");
 export function Cover({ work }) {

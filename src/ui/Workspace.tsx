@@ -3,7 +3,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import {
-  ChartNoAxesCombined, ContactRound, UsersRound, MessageCircle, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
+  ChartNoAxesCombined, ArrowLeft, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
   Bot, Command, Laptop, SlidersVertical, Minus, Plus, Square, UserRound, X,
 } from "lucide-react";
 import { t } from "../i18n";
@@ -31,6 +31,29 @@ type Bar = {
   };
 };
 
+function ConversationTabs({ bar }: { bar: Bar }) {
+  const { tab, rail } = bar;
+  const contacts = tab === "contacts";
+  const groups = !contacts && rail.filter === "group";
+  return <nav className="conversation-tabs" aria-label={t("消息")}>
+    <Button data-chat-filter="all" data-desktop-tab="chats" aria-pressed={!contacts && !groups}>
+      {t("消息")}
+      <span className="conversation-indicator" key={rail.unreadTotal}>
+        {rail.unreadTotal > 0 && <span className="wx-badge-dot">{rail.unreadTotal > 99 ? "99+" : rail.unreadTotal}</span>}
+      </span>
+    </Button>
+    <Button data-chat-filter="group" aria-pressed={groups}>
+      {t("群聊")}
+      <span className="conversation-indicator" key={rail.groupStatus}>
+        {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
+      </span>
+    </Button>
+    <Button data-desktop-tab="contacts" aria-pressed={contacts} onClick={() => bar.onTab("contacts")}>
+      {t("通讯录")}
+    </Button>
+  </nav>;
+}
+
 function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
   const { rail, tab, onTab } = bar;
   const account = bar.loggedIn ? t("管理叠境账号：{0}", bar.username) : t("登录或注册叠境账号");
@@ -39,20 +62,9 @@ function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
     <nav className="workspace-nav" aria-label={t("主导航")}>
       <Button id="glass-cmd-palette-btn" className="wx-rail-btn" icon={Command}
         label={t("打开快速命令与搜索") + " · " + shortcut}/>
-      <Button data-chat-filter="all" data-desktop-tab="chats"
-        title={t("消息")} aria-label={t("消息")} aria-pressed={tab === "chats" && rail.filter === "all"}
-        className={"wx-rail-btn" + (tab === "chats" && rail.filter === "all" ? " active" : "")}>
-        <span className="wx-rail-icon"><MessageCircle size={18} strokeWidth={1.8} aria-hidden="true"/>
-          {rail.unreadTotal > 0 && <span className="wx-badge-dot">{rail.unreadTotal > 99 ? "99+" : rail.unreadTotal}</span>}
-        </span>
-      </Button>
-      <Button data-chat-filter="group" label={t("群聊")} aria-pressed={tab === "chats" && rail.filter === "group"}
-        className={"wx-rail-btn" + (tab === "chats" && rail.filter === "group" ? " active" : "")}>
-        <span className="wx-rail-icon"><UsersRound size={18} strokeWidth={1.8} aria-hidden="true"/>
-          {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
-        </span>
-      </Button>
-      {([["agents", Bot, t("Agent 工作台")], ["contacts", ContactRound, t("通讯录")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
+      {(!bar.listToggle || (tab !== "chats" && tab !== "contacts")) &&
+        <Button data-chat-filter="all" icon={ArrowLeft} className="wx-rail-btn" label={t("返回消息列表")}/>}
+      {([["agents", Bot, t("Agent 工作台")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
         <Button key={id} icon={icon} label={label} data-desktop-tab={id} aria-pressed={tab === id}
           className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}/>)}
       <span className="rail-divider" aria-hidden="true"/>
@@ -153,7 +165,8 @@ function Workspace({ bar, column, notebook, operations, skills, mobileChat, cont
     </>}
     {bar ? <div className="wx-workspace-body" data-workspace-tab={bar.tab}>
       <NavigationRail bar={bar} revision={revision}/>
-      {column && <ListColumn {...column} revision={revision} key={bar.tab}/>}
+      {column && <ListColumn {...column} revision={revision} key={bar.tab}
+        navigation={(bar.tab === "chats" || bar.tab === "contacts") && <ConversationTabs bar={bar}/>}/>}
       {column && bar.listToggle && <div className="list-edge">
         <Button className="list-toggle" data-toggle-desktop-pane="list" icon={ChevronLeft}
           label={bar.listVisible ? t("收起左侧列表") : t("展开左侧列表")} aria-expanded={bar.listVisible}/>

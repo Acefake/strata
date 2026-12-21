@@ -198,6 +198,7 @@ export interface ComputerUseSettings {
   appBlocklist: string[];
   appAllowlist: string[];
   allowRemoteControl?: boolean;
+  localBrainStrategy?: "priority" | "round_robin";
   localBrainAgentId?: string | null;
   localBrainAgentKeys?: string[];
 }

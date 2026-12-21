@@ -1,10 +1,8 @@
+import { Button } from "../../../ui/Controls";
 import { AnalysisHistory, historyDefaults } from "./AnalysisHistory";
-import {
-  isExternalReport,
-  sampleReport,
-} from "../src-tauri/operations/studio/author-report.cjs";
+import { isExternalReport, sampleReport } from "virtual:operations-data";
 import { WorkAnalysis } from "./VideoSummary";
-import { ToolDialog, WorkDetails } from "./ToolDialog";
+import { DialogAction, ToolDialog, WorkDetails } from "./ToolDialog";
 import { HomeStats, Cover } from "./HomeStats";
 import { IconButton } from "./IconButton";
 import { AddAccount, canScan } from "./panels";
@@ -20,7 +18,6 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
-  DatabaseBackup,
   Ellipsis,
   ExternalLink,
   Eye,
@@ -49,7 +46,7 @@ import {
   Compass,
   LayoutDashboard,
 } from "lucide-react";
-import original from "../src-tauri/operations/studio/schema.json";
+import original from "../../../../src-tauri/operations/studio/schema.json";
 const schema = {
   ...original,
   tiktok: {
@@ -61,11 +58,7 @@ const schema = {
     },
   },
 };
-import {
-  metrics,
-  trend,
-  totals,
-} from "../src-tauri/operations/studio/core.cjs";
+import { metrics, trend, totals } from "virtual:operations-data";
 import { box } from "./bridge";
 const pages = [
   "工作台",
@@ -164,122 +157,105 @@ function Paged({ items, children, size = 20 }) {
   );
 }
 function SampleDetails({ data, start, end, metric, works }) {
-  const [open, setOpen] = useState(false);
   const [weekly, setWeekly] = useState("日");
   const trends = useMemo(
     () =>
-      open
-        ? trend(data, metric, start, end, weekly === "周").filter(
-            (group) => group.points.length,
-          )
-        : [],
-    [open, data, metric, start, end, weekly],
+      trend(data, metric, start, end, weekly === "周").filter(
+        (group) => group.points.length,
+      ),
+    [data, metric, start, end, weekly],
   );
   const titles = useMemo(() => {
     const map = new Map<string, string>();
-    if (open) {
+    if (data.length) {
       const account = key(data[0]);
       for (const work of works)
         if (work.work && work.state !== "本地草稿" && key(work) === account)
           map.set(work.work, work.fields.title);
     }
     return map;
-  }, [open, data, works]);
+  }, [data, works]);
   return (
-    <details
-      className="sampleDetails"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
-      <summary>采样明细</summary>
-      {open && (
-        <>
-          <div className="row">
-            {select(weekly, setWeekly, ["日", "周"], ["按日", "按周"])}
-            {!trends.length && <small>所选日期内暂无采样。</small>}
-          </div>
-          <Paged
-            key={JSON.stringify([start, end, weekly, metric])}
-            items={trends}
-          >
-            {({ name, points, last, delta, previous }) => {
-              const sample = points[0];
-              const columns = metrics.filter(
-                (k) => k === metric || points.some((point) => point[k] != null),
-              );
-              return (
-                <article className="trendReport" key={name}>
-                  <div className="trendHeader">
-                    <b>
-                      {sample.work
-                        ? titles.get(sample.work) || sample.work
-                        : sample.scope}
-                    </b>
-                    <div className="trendNumbers">
-                      <span>
-                        {metric}{" "}
-                        <strong>{last?.toLocaleString() ?? "—"}</strong>
-                      </span>
-                      <span>
-                        变化 {delta > 0 ? "+" : ""}
-                        {delta?.toLocaleString() ?? "—"}
-                      </span>
-                      <span>上期末 {previous?.toLocaleString() ?? "—"}</span>
-                    </div>
-                  </div>
-                  <div className="trendBody">
-                    {points.some((point) => point[metric] != null) ? (
-                      <Chart
-                        points={points}
-                        metric={metric}
-                        plotHeight={points.length > 4 ? 204 : 112}
-                      />
-                    ) : (
-                      <p>暂无{metric}采样，请切换指标。</p>
-                    )}
-                    <div
-                      className="scroll"
-                      tabIndex={0}
-                      aria-label={name + "采样明细"}
-                    >
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>采样日期</th>
-                            {columns.map((k) => (
-                              <th
-                                key={k}
-                                aria-current={metric === k || undefined}
-                              >
-                                {k}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {points.map((x) => (
-                            <tr key={x.date}>
-                              <td>{x.date}</td>
-                              {columns.map((k) => (
-                                <td key={k}>{x[k]?.toLocaleString() ?? "—"}</td>
-                              ))}
-                            </tr>
+    <div className="sampleDetails">
+      <div className="row">
+        {select(weekly, setWeekly, ["日", "周"], ["按日", "按周"])}
+        {!trends.length && <small>所选日期内暂无采样。</small>}
+      </div>
+      <Paged key={JSON.stringify([start, end, weekly, metric])} items={trends}>
+        {({ name, points, last, delta, previous }) => {
+          const sample = points[0];
+          const columns = metrics.filter(
+            (k) => k === metric || points.some((point) => point[k] != null),
+          );
+          return (
+            <article className="trendReport" key={name}>
+              <div className="trendHeader">
+                <b>
+                  {sample.work
+                    ? titles.get(sample.work) || sample.work
+                    : sample.scope}
+                </b>
+                <div className="trendNumbers">
+                  <span>
+                    {metric} <strong>{last?.toLocaleString() ?? "—"}</strong>
+                  </span>
+                  <span>
+                    变化 {delta > 0 ? "+" : ""}
+                    {delta?.toLocaleString() ?? "—"}
+                  </span>
+                  <span>上期末 {previous?.toLocaleString() ?? "—"}</span>
+                </div>
+              </div>
+              <div className="trendBody">
+                {points.some((point) => point[metric] != null) ? (
+                  <Chart
+                    points={points}
+                    metric={metric}
+                    plotHeight={points.length > 4 ? 204 : 112}
+                  />
+                ) : (
+                  <p>暂无{metric}采样，请切换指标。</p>
+                )}
+                <div
+                  className="scroll"
+                  tabIndex={0}
+                  aria-label={name + "采样明细"}
+                >
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>采样日期</th>
+                        {columns.map((k) => (
+                          <th key={k} aria-current={metric === k || undefined}>
+                            {k}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {points.map((x) => (
+                        <tr key={x.date}>
+                          <td>{x.date}</td>
+                          {columns.map((k) => (
+                            <td key={k}>{x[k]?.toLocaleString() ?? "—"}</td>
                           ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                </article>
-              );
-            }}
-          </Paged>
-        </>
-      )}
-    </details>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </article>
+          );
+        }}
+      </Paged>
+    </div>
   );
 }
 
-export function Studio({ init, back, onOverview }) {
+export function Studio({ init, back, onOverview, children }) {
   const main = useRef<HTMLElement>(null);
+  const [manualMode, setManualMode] = useState(false);
   const [overview, setOverview] = useState(true);
 
   const [db, set] = useState(init),
@@ -322,6 +298,8 @@ export function Studio({ init, back, onOverview }) {
     [fields, F] = useState<any>({}),
     [edit, E] = useState(""),
     [input, U] = useState(""),
+    [workJson, setWorkJson] = useState(""),
+    [importError, setImportError] = useState(""),
     [asset, L] = useState({ title: "", path: "", source: "", links: "" }),
     [start, B] = useState(today(init.rows.some((r) => r.official) ? 30 : 6)),
     [end, D] = useState(today()),
@@ -828,9 +806,7 @@ export function Studio({ init, back, onOverview }) {
     return rows.filter((x) => filter(x) && owners.has(key(x)));
   }, [accounts, rows, scope, account]);
   const summary = useMemo(() => totals(data, metric, end), [data, metric, end]);
-  const [cleaning, setCleaning] = useState(false);
-  const [showImport, setShowImport] = useState(false);
-  const [showRules, setShowRules] = useState(false);
+  const [reportError, setReportError] = useState("");
   const authorReports = useMemo(
     () => db.reports.filter(isExternalReport),
     [db.reports],
@@ -984,27 +960,25 @@ export function Studio({ init, back, onOverview }) {
         {iconBtn(ActivityIcon, "服务状态", () => api("status"))}
       </div>
       <p>视频号链接需使用 sph，口播转写使用 AudioSmith。</p>
-      <details>
-        <summary>分镜提示词设置</summary>
-        <div className="row">
-          {select(
-            style,
-            Style,
-            ["general", "cn_kling_jimeng", "en_veo_sora"],
-            ["综合风格", "中文 · 可灵 / 即梦", "英文 · Veo / Sora"],
-          )}
-          <label>
-            关键帧数量
-            <input
-              type="number"
-              min="3"
-              max="10"
-              value={frames}
-              onChange={(e) => Frames(+e.target.value)}
-            />
-          </label>
-        </div>
-      </details>
+      <div className="row inlineTools">
+        <strong>分镜提示词</strong>
+        {select(
+          style,
+          Style,
+          ["general", "cn_kling_jimeng", "en_veo_sora"],
+          ["综合风格", "中文 · 可灵 / 即梦", "英文 · Veo / Sora"],
+        )}
+        <label>
+          关键帧数量
+          <input
+            type="number"
+            min="3"
+            max="10"
+            value={frames}
+            onChange={(e) => Frames(+e.target.value)}
+          />
+        </label>
+      </div>
       <AnalysisHistory
         {...historyProps}
         filters={videoFilters}
@@ -1120,7 +1094,7 @@ export function Studio({ init, back, onOverview }) {
   const menuItem = (i: number) => {
     const Icon = icons[i];
     return (
-      <button
+      <Button
         key={i}
         data-page={i}
         className={!overview && parentPage === i ? "active" : ""}
@@ -1130,14 +1104,14 @@ export function Studio({ init, back, onOverview }) {
       >
         <Icon size={18} strokeWidth={1.8} />
         {i === 4 ? "视频分析" : pages[i]}
-      </button>
+      </Button>
     );
   };
   return (
-    <div className={"shell theme" + db.theme}>
-      <aside>
-        <div className="sidebarBrand">运营中心</div>
-        <button
+    <div className="operations-host">
+      <aside aria-label="运营中心">
+        <h2 className="sidebarBrand">运营中心</h2>
+        <Button
           className={overview ? "active" : ""}
           aria-current={overview ? "page" : undefined}
           onClick={() => {
@@ -1147,39 +1121,88 @@ export function Studio({ init, back, onOverview }) {
         >
           <Sparkles size={18} />
           大脑分析
-        </button>
+        </Button>
         {[0, 1, 2, 4].map(menuItem)}
-        <button onClick={() => openTool(6)}>
+        <Button onClick={() => openTool(6)}>
           <Library size={18} />
           选题素材
-        </button>
-        <button onClick={() => openEditor()}>
+        </Button>
+        <Button onClick={() => openEditor()}>
           <PenLine size={18} />
           发布编辑
-        </button>
-        <button
+        </Button>
+        <Button
           className={!overview && page === 8 ? "active" : ""}
           onClick={() => nav(8)}
         >
           <CalendarDays size={18} />
           发布日历
-        </button>
+        </Button>
         <div className="sideSettings">
           {menuItem(9)}
-          <button onClick={back}>
+          <Button onClick={back}>
             <ChevronLeft size={18} />
             返回消息
-          </button>
+          </Button>
         </div>
       </aside>
-      <div className="analysis-slot" hidden={!overview}>
-        <slot />
-      </div>
+      {overview && children}
       <main hidden={overview} ref={main}>
         <header>
           <h1>{parentPage === 4 ? "视频分析" : pages[parentPage]}</h1>
           {parentPage === 2 && (
             <>
+              <DialogAction title="导入作品 JSON">
+                {(close) => (
+                  <>
+                    <textarea
+                      aria-label="作品 JSON"
+                      placeholder="粘贴作品 JSON 数组"
+                      value={workJson}
+                      onChange={(e) => {
+                        setWorkJson(e.target.value);
+                        setImportError("");
+                      }}
+                    />
+                    {importError && <p role="alert">{importError}</p>}
+                    {btn(
+                      "导入",
+                      async () => {
+                        try {
+                          const map = new Map(works.map((x) => [x.uid, x]));
+                          for (const x of JSON.parse(workJson)) {
+                            if (
+                              !accounts.some((y) => key(y) === key(x)) ||
+                              !x.work ||
+                              !schema[x.platform][x.action] ||
+                              typeof x.fields?.title !== "string" ||
+                              typeof x.state !== "string" ||
+                              typeof x.date !== "string" ||
+                              Object.values(x.fields).some(
+                                (v) =>
+                                  !["string", "boolean"].includes(typeof v),
+                              ) ||
+                              (x.fields.schedule != null &&
+                                typeof x.fields.schedule !== "string")
+                            )
+                              throw Error("请核对作品 ID、账号与标题");
+                            const uid = JSON.stringify([key(x), x.work]);
+                            map.set(uid, { ...x, uid });
+                          }
+                          if (await save({ works: [...map.values()] })) {
+                            setWorkJson("");
+                            setImportError("");
+                            close();
+                          } else setImportError("保存失败，请重试");
+                        } catch (error) {
+                          setImportError(String(error));
+                        }
+                      },
+                      true,
+                    )}
+                  </>
+                )}
+              </DialogAction>
               <button
                 aria-haspopup="dialog"
                 data-tool="6"
@@ -1227,7 +1250,22 @@ export function Studio({ init, back, onOverview }) {
           <>
             <AddAccount
               platform={platform}
-              picker={select(platform, P, platforms, names)}
+              picker={select(
+                platform,
+                (value) => {
+                  P(value);
+                  setManualMode(false);
+                },
+                platforms,
+                names,
+              )}
+              manualMode={manualMode}
+              setManualMode={setManualMode}
+              migrate={() =>
+                task(async () => {
+                  Legacy(await box("legacy"));
+                })
+              }
               refresh={async (binding) => {
                 const next = await box("load");
                 ref.current = next;
@@ -1239,7 +1277,7 @@ export function Studio({ init, back, onOverview }) {
               accounts={accounts}
               bind={openWorks}
               manual={
-                <div className="row">
+                <>
                   <input
                     placeholder="SAU 账号标识"
                     value={id}
@@ -1272,55 +1310,50 @@ export function Studio({ init, back, onOverview }) {
                     },
                     true,
                   )}
-                </div>
+                </>
               }
-            />{" "}
-            {page === 1 && (
-              <details>
-                <summary>从旧 SAU 数据库迁移</summary>
-                {iconBtn(DatabaseBackup, "选择旧库副本", () =>
-                  task(async () => {
-                    Legacy(await box("legacy"));
+            />
+            {legacy && (
+              <section>
+                <div className="row">
+                  <strong>旧 SAU 数据库</strong>
+                  <button onClick={() => Legacy(null)}>关闭</button>
+                </div>
+                <p>
+                  仅导入文件引用。账号须逐一核对并重新授权，不读取授权文件。
+                </p>
+                {legacy.accounts.map((x) => (
+                  <div className="row" key={x.legacyId}>
+                    {x.platform} · {x.alias} · #{x.legacyId}
+                    {btn("核对关联", () => {
+                      P(x.platform);
+                      setManualMode(true);
+                      I("legacy_" + x.legacyId);
+                    })}
+                  </div>
+                ))}
+                {btn("导入 " + legacy.files.length + " 个文件引用", () =>
+                  save({
+                    assets: [
+                      ...assets,
+                      ...legacy.files
+                        .filter(
+                          (x) =>
+                            !assets.some(
+                              (y) => y.uid === "legacy-" + x.legacyId,
+                            ),
+                        )
+                        .map((x) => ({
+                          uid: "legacy-" + x.legacyId,
+                          title: x.title,
+                          path: x.path || "",
+                          source: "旧库",
+                          links: "",
+                        })),
+                    ],
                   }),
                 )}
-                {legacy && (
-                  <>
-                    <p>
-                      仅导入文件引用。账号须逐一核对并重新授权，不读取授权文件。
-                    </p>
-                    {legacy.accounts.map((x) => (
-                      <div className="row" key={x.legacyId}>
-                        {x.platform} · {x.alias} · #{x.legacyId}
-                        {btn("核对关联", () => {
-                          P(x.platform);
-                          I("legacy_" + x.legacyId);
-                        })}
-                      </div>
-                    ))}
-                    {btn("导入 " + legacy.files.length + " 个文件引用", () =>
-                      save({
-                        assets: [
-                          ...assets,
-                          ...legacy.files
-                            .filter(
-                              (x) =>
-                                !assets.some(
-                                  (y) => y.uid === "legacy-" + x.legacyId,
-                                ),
-                            )
-                            .map((x) => ({
-                              uid: "legacy-" + x.legacyId,
-                              title: x.title,
-                              path: x.path || "",
-                              source: "旧库",
-                              links: "",
-                            })),
-                        ],
-                      }),
-                    )}
-                  </>
-                )}
-              </details>
+              </section>
             )}
             <p>自动巡检仅在应用运行时每小时执行，失效后需重新授权。</p>{" "}
             {accounts.map((x) => (
@@ -1387,13 +1420,8 @@ export function Studio({ init, back, onOverview }) {
                       {iconBtn(ShieldCheck, "巡检", () => check(x))}
                     </>
                   )}
-                  <details>
-                    <summary aria-label="更多操作">
-                      <Ellipsis size={18} aria-hidden="true" />
-                      <span className="iconHint" aria-hidden="true">
-                        更多操作
-                      </span>
-                    </summary>
+                  <DialogAction title="更多操作" icon={Ellipsis}>
+                    <p>{x.alias || key(x)}</p>
                     <div className="row">
                       {!x.off && (
                         <>
@@ -1421,7 +1449,7 @@ export function Studio({ init, back, onOverview }) {
                           mutate("detach", x).then(() => choose("")),
                       )}
                     </div>
-                  </details>
+                  </DialogAction>
                 </div>
               </article>
             ))}
@@ -1587,29 +1615,27 @@ export function Studio({ init, back, onOverview }) {
             )}
             {page === 2 && snapshot && list.length > 0 && <h2>本地作品</h2>}
             {canSync(a) && (
-              <details open={page === 8}>
-                <summary>按发布状态读取后台原始结果</summary>
-                <div className="row">
-                  {[
-                    "list_works",
-                    "list_scheduled",
-                    ...(a.platform === "tencent" ? ["list_drafts"] : []),
-                  ].map((n, i) => (
-                    <button
-                      key={n}
-                      onClick={() =>
-                        rpc("sau", n, {
-                          platform: a.platform,
-                          account: a.id,
-                          binding: a.binding,
-                        })
-                      }
-                    >
-                      {["读取已发", "读取定时", "读取草稿"][i]}
-                    </button>
-                  ))}
-                </div>
-              </details>
+              <div className="row inlineTools">
+                <strong>后台作品</strong>
+                {[
+                  "list_works",
+                  "list_scheduled",
+                  ...(a.platform === "tencent" ? ["list_drafts"] : []),
+                ].map((n, i) => (
+                  <button
+                    key={n}
+                    onClick={() =>
+                      rpc("sau", n, {
+                        platform: a.platform,
+                        account: a.id,
+                        binding: a.binding,
+                      })
+                    }
+                  >
+                    {["读取已发", "读取定时", "读取草稿"][i]}
+                  </button>
+                ))}
+              </div>
             )}
             {page === 8 && (
               <p>
@@ -1709,34 +1735,6 @@ export function Studio({ init, back, onOverview }) {
               </article>
             ))}
             {list.length > limit && btn("加载更多", () => Limit(limit + 25))}
-            <details>
-              <summary>导入作品 JSON</summary>
-              <textarea value={input} onChange={(e) => U(e.target.value)} />
-              {btn("导入", () =>
-                task(() => {
-                  const map = new Map(works.map((x) => [x.uid, x]));
-                  for (const x of JSON.parse(input)) {
-                    if (
-                      !accounts.some((y) => key(y) === key(x)) ||
-                      !x.work ||
-                      !schema[x.platform][x.action] ||
-                      typeof x.fields?.title !== "string" ||
-                      typeof x.state !== "string" ||
-                      typeof x.date !== "string" ||
-                      Object.values(x.fields).some(
-                        (v) => !["string", "boolean"].includes(typeof v),
-                      ) ||
-                      (x.fields.schedule != null &&
-                        typeof x.fields.schedule !== "string")
-                    )
-                      throw Error("请核对作品 ID、账号与标题");
-                    const uid = JSON.stringify([key(x), x.work]);
-                    map.set(uid, { ...x, uid });
-                  }
-                  save({ works: [...map.values()] });
-                }),
-              )}
-            </details>
           </>
         )}
         {page === 0 &&
@@ -1755,54 +1753,54 @@ export function Studio({ init, back, onOverview }) {
                   !a.off &&
                   ["douyin", "tencent"].includes(a.platform) &&
                   iconBtn(RefreshCw, "刷新账号样本", () => sync(a))}
-                <IconButton
-                  icon={Info}
-                  label="统计口径"
-                  aria-expanded={showRules}
-                  onClick={() => setShowRules(!showRules)}
-                />
-                <IconButton
-                  icon={FileUp}
-                  label="导入后台报表"
-                  aria-expanded={showImport}
-                  onClick={() => setShowImport(!showImport)}
-                />
+                <DialogAction title="统计口径" icon={Info}>
+                  <p>
+                    各来源和作品分别统计。视频号 readCount
+                    计为阅读，粉丝按关注关系统计。周视图取每周最后一次采样。变化为截止日与起始日前一天的差值，缺少数据时显示
+                    —。
+                  </p>
+                </DialogAction>
+                <DialogAction title="导入后台报表" icon={FileUp}>
+                  {(close) => (
+                    <>
+                      <p>
+                        请粘贴平台报表的 JSON 数组，保留原始统计口径。字段见
+                        README。
+                      </p>
+                      <textarea
+                        aria-label="后台报表 JSON"
+                        value={input}
+                        onChange={(e) => {
+                          U(e.target.value);
+                          setReportError("");
+                        }}
+                      />
+                      {reportError && <p role="alert">{reportError}</p>}
+                      {btn(
+                        "校验并导入",
+                        async () => {
+                          try {
+                            const next = await box(
+                              "importRows",
+                              JSON.parse(input),
+                            );
+                            ref.current = next;
+                            set(next);
+                            U("");
+                            setReportError("");
+                            close();
+                          } catch (error) {
+                            setReportError(String(error));
+                          }
+                        },
+                        true,
+                      )}
+                    </>
+                  )}
+                </DialogAction>
               </div>
             </div>
             {range}
-            {showRules && (
-              <p>
-                各来源和作品分别统计。视频号 readCount
-                计为阅读，粉丝按关注关系统计。周视图取每周最后一次采样。变化为截止日与起始日前一天的差值，缺少数据时显示
-                —。
-              </p>
-            )}
-            {showImport && (
-              <section className="reportImport">
-                <h2>导入后台报表</h2>
-                <p>
-                  将平台报表转换为 JSON 数组，字段见
-                  README。请保留原始统计口径。
-                </p>
-                <textarea
-                  aria-label="后台报表 JSON"
-                  value={input}
-                  onChange={(e) => U(e.target.value)}
-                />
-                {btn(
-                  "校验并导入",
-                  () =>
-                    task(async () => {
-                      const next = await box("importRows", JSON.parse(input));
-                      ref.current = next;
-                      set(next);
-                      U("");
-                      setShowImport(false);
-                    }),
-                  true,
-                )}
-              </section>
-            )}
             {summary
               .filter((x) => x.count > 1)
               .map((x) => (
@@ -1818,13 +1816,15 @@ export function Studio({ init, back, onOverview }) {
             <HomeStats
               accounts={accounts}
               renderSamples={(samples) => (
-                <SampleDetails
-                  data={samples}
-                  start={start}
-                  end={end}
-                  metric={metric}
-                  works={works}
-                />
+                <DialogAction title="采样明细">
+                  <SampleDetails
+                    data={samples}
+                    start={start}
+                    end={end}
+                    metric={metric}
+                    works={works}
+                  />
+                </DialogAction>
               )}
               data={data}
               labels={labels}
@@ -1838,12 +1838,8 @@ export function Studio({ init, back, onOverview }) {
               }}
             />
             {data.some((x) => x.importId) && (
-              <details
-                className="importHistory"
-                onToggle={(e) => setCleaning(e.currentTarget.open)}
-              >
-                <summary>清理导入记录</summary>
-                {cleaning && (
+              <DialogAction title="清理导入记录">
+                {() => (
                   <Paged items={data.filter((x) => x.importId)} size={50}>
                     {(x) => (
                       <div className="row" key={x.importId}>
@@ -1858,7 +1854,7 @@ export function Studio({ init, back, onOverview }) {
                     )}
                   </Paged>
                 )}
-              </details>
+              </DialogAction>
             )}
           </div>
         )}
@@ -1944,36 +1940,41 @@ export function Studio({ init, back, onOverview }) {
                 </form>
               </>
             )}
-            <details>
-              <summary>分析授权样本</summary>
-              <p>按作者和来源分别统计。平台标识为 {authorPlatform}。</p>
-              <textarea
-                aria-label="作者授权样本"
-                value={samples}
-                onChange={(e) => Samples(e.target.value)}
-                placeholder={JSON.stringify([
-                  {
-                    platform: authorPlatform,
-                    author: "作者",
-                    work: "作品ID",
-                    title: "作品标题",
-                    source: "授权导出",
-                    点赞: 120,
-                  },
-                ])}
-              />
-              <button
-                onClick={() =>
-                  task(
-                    () => sampleReport(authorPlatform, samples),
-                    "作者样本报告",
-                    names[platforms.indexOf(authorPlatform)] + " · 授权样本",
-                  )
-                }
-              >
-                分析样本
-              </button>
-            </details>
+            <DialogAction title="分析授权样本">
+              {(close) => (
+                <>
+                  <p>按作者和来源分别统计。平台标识为 {authorPlatform}。</p>
+                  <textarea
+                    aria-label="作者授权样本"
+                    value={samples}
+                    onChange={(e) => Samples(e.target.value)}
+                    placeholder={JSON.stringify([
+                      {
+                        platform: authorPlatform,
+                        author: "作者",
+                        work: "作品ID",
+                        title: "作品标题",
+                        source: "授权导出",
+                        点赞: 120,
+                      },
+                    ])}
+                  />
+                  <button
+                    onClick={() => {
+                      close();
+                      task(
+                        () => sampleReport(authorPlatform, samples),
+                        "作者样本报告",
+                        names[platforms.indexOf(authorPlatform)] +
+                          " · 授权样本",
+                      );
+                    }}
+                  >
+                    分析样本
+                  </button>
+                </>
+              )}
+            </DialogAction>
             <AnalysisHistory
               {...historyProps}
               authors
@@ -2121,32 +2122,32 @@ export function Studio({ init, back, onOverview }) {
                   YYYY-MM-DD HH:mm。
                 </p>
                 {["douyin", "tencent"].includes(owner.platform) && (
-                  <details>
-                    <summary>创作灵感与活动查询</summary>
-                    <div className="row">
-                      <input
-                        placeholder="关键词"
-                        value={keyword}
-                        onChange={(e) => Keyword(e.target.value)}
-                      />
-                      <input
-                        type="number"
-                        min="1"
-                        max="50"
-                        value={limitQuery}
-                        onChange={(e) => LimitQuery(+e.target.value)}
-                      />
-                      {btn("查询活动", () =>
-                        rpc("sau", "list_inspirations", {
-                          platform: owner.platform,
-                          account: owner.id,
-                          binding: owner.binding,
-                          keyword,
-                          limit: limitQuery,
-                        }),
-                      )}
-                    </div>
-                  </details>
+                  <div className="row inlineTools">
+                    <strong>创作灵感</strong>
+                    <input
+                      placeholder="关键词"
+                      aria-label="活动关键词"
+                      value={keyword}
+                      onChange={(e) => Keyword(e.target.value)}
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      max="50"
+                      aria-label="活动数量"
+                      value={limitQuery}
+                      onChange={(e) => LimitQuery(+e.target.value)}
+                    />
+                    {btn("查询活动", () =>
+                      rpc("sau", "list_inspirations", {
+                        platform: owner.platform,
+                        account: owner.id,
+                        binding: owner.binding,
+                        keyword,
+                        limit: limitQuery,
+                      }),
+                    )}
+                  </div>
                 )}
                 <div className="grid">
                   {Object.entries(spec).map(
@@ -2279,16 +2280,18 @@ export function Studio({ init, back, onOverview }) {
                 </div>
               </>
             )}
-            <details>
-              <summary>本地文章渲染</summary>
-              <div className="row">
-                <input value={theme} onChange={(e) => Theme(e.target.value)} />
-                {btn("查看主题", () => task(() => box("themes")))}
-                {btn("选择文章并生成 HTML", () =>
-                  task(() => box("render", theme)),
-                )}
-              </div>
-            </details>
+            <div className="row inlineTools">
+              <strong>本地文章渲染</strong>
+              <input
+                aria-label="文章主题"
+                value={theme}
+                onChange={(e) => Theme(e.target.value)}
+              />
+              {btn("查看主题", () => task(() => box("themes")))}
+              {btn("选择文章并生成 HTML", () =>
+                task(() => box("render", theme)),
+              )}
+            </div>
           </section>
           {!tool && output}
         </ToolDialog>
@@ -2399,13 +2402,6 @@ export function Studio({ init, back, onOverview }) {
           )}
           {tool === 9 && (
             <section>
-              <h2>外观</h2>
-              {select(
-                String(db.theme),
-                (v) => save({ theme: Number(v) }),
-                ["0", "1", "2"],
-                ["跟随叠境", "浅色", "深色"],
-              )}
               <h2>本地 MCP 服务</h2>
               <Services rpc={rpc} />{" "}
               <p>

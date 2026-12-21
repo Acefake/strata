@@ -350,7 +350,7 @@ export async function checkWorkspace(page) {
   await checkAgentWorkspace(page);
 }
 
-async function checkAgentWorkspace(page) {
+export async function checkAgentWorkspace(page) {
   await page.evaluate(() => {
     const host = window.__TAURI_INTERNALS__;
     const original = host.invoke;
@@ -361,9 +361,11 @@ async function checkAgentWorkspace(page) {
     const checkpoints = [];
     const skills = [];
     const events = [];
+    window.rejectCatalog = true;
     host.invoke = async (cmd,args) => {
       if (cmd !== "agent_workspace") return original(cmd,args);
       const r = args.request;
+      if (r.op === "list" && window.rejectCatalog) throw Error("agent_workspace not allowed. Command not found");
       switch (r.op) {
         case "list": return {sessions:[{...session}],agents:[{id:"api",name:"API",model:"local"}],servers:[],legacyConversations:[]};
         case "page": return events.length ? [{id:"r",cursor:1,input:"read",model:"local",status:session.status}] : [];
@@ -397,6 +399,12 @@ async function checkAgentWorkspace(page) {
     };
   });
   await page.locator('[data-desktop-tab="agents"]').click({timeout:4000});
+  const alert = page.locator('.aw [role="alert"]');
+  await alert.waitFor({timeout:4000});
+  if (await page.getByText("正在读取会话…").count()) throw Error("Loading persisted after failure");
+  await page.evaluate(() => { window.rejectCatalog = false; });
+  await alert.getByRole("button", {name:"重试"}).click();
+  await alert.waitFor({state:"hidden",timeout:4000});
   const input = page.locator(".aw-compose textarea");
   await input.fill("read",{timeout:4000});
   await page.locator(".aw-compose button").click();

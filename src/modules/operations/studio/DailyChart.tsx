@@ -1,5 +1,6 @@
+import { DialogAction } from "./ToolDialog";
 import React, { useState } from "react";
-import { dailyChanges } from "../src-tauri/operations/studio/daily.cjs";
+import { dailyChanges } from "virtual:operations-data";
 
 const signed = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" });
 const short = new Intl.NumberFormat("zh-CN", {
@@ -179,30 +180,31 @@ export function DailyChart({ days, start, end, enabled }) {
           : "按本机日期比较相邻两天的最新记录。缺少可比数据时留空。"}
       </small>
       {points.length > 0 && (
-        <details className="dailyTable">
-          <summary>每日明细</summary>
-          <table>
-            <thead>
-              <tr>
-                <th>日期</th>
-                <th>净涨粉</th>
-                <th>{viewsLabel}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {points
-                .slice()
-                .reverse()
-                .map((p) => (
-                  <tr key={p.date}>
-                    <td>{p.date}</td>
-                    <td>{label(p.fans)}</td>
-                    <td>{label(p.reads)}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
-        </details>
+        <DialogAction title="每日明细">
+          {() => (
+            <table>
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>净涨粉</th>
+                  <th>{viewsLabel}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {points
+                  .slice()
+                  .reverse()
+                  .map((p) => (
+                    <tr key={p.date}>
+                      <td>{p.date}</td>
+                      <td>{label(p.fans)}</td>
+                      <td>{label(p.reads)}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          )}
+        </DialogAction>
       )}
     </>
   );

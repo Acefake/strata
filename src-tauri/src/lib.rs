@@ -2896,11 +2896,12 @@ async fn update_computer_use_settings(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
   settings: ComputerUseSettings,
+  brain_model: Option<session_manager::BrainModelInput>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以修改桌面控制设置".to_string());
   }
-  mgr.update_computer_use_settings(&app, settings).await
+  mgr.update_computer_use_settings(&app, settings, brain_model).await
 }
 
 #[tauri::command]

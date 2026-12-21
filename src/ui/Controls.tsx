@@ -48,6 +48,7 @@ export type ChatAction = {
 };
 
 export type ColumnProps = {
+  navigation?: React.ReactNode;
   onPin: (id: string) => void; actionsFor: (row: DOMStringMap) => ChatAction[];
   library: boolean; chat: boolean; recent: boolean; menuOpen: boolean; plusTitle: string;
   query: string; placeholder: string; menu: string;
@@ -59,7 +60,7 @@ const ListFragment = memo(function ListFragment({ html }: { html: string }) {
   return <div className="contents" dangerouslySetInnerHTML={{ __html: html }}/>;
 });
 
-export function ListColumn({ onPin, actionsFor, library, chat, recent, menuOpen, plusTitle, query, placeholder, menu, body, revision }: ColumnProps & { revision: number }) {
+export function ListColumn({ navigation, onPin, actionsFor, library, chat, recent, menuOpen, plusTitle, query, placeholder, menu, body, revision }: ColumnProps & { revision: number }) {
   const popup = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<{ row: HTMLElement; x: number; y: number }>();
   useLayoutEffect(() => { setTarget(undefined); }, [revision]);
@@ -102,6 +103,7 @@ export function ListColumn({ onPin, actionsFor, library, chat, recent, menuOpen,
       <Button id="desktop-quick-plus-btn" icon={Plus} className={"wx-plus-btn" + (menuOpen ? " active" : "")}
         label={plusTitle} aria-expanded={menuOpen}/>
     </div>
+    {navigation}
     {menu && <ListFragment key={"menu-" + revision} html={menu}/>}
     <div className="wx-list-scroll account-list"
       onContextMenu={e => {

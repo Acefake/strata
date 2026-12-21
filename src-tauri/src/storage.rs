@@ -447,6 +447,13 @@ pub fn default_computer_use_max_steps() -> u8 {
   0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrainStrategy {
+  Priority,
+  RoundRobin,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComputerUseSettings {
@@ -463,6 +470,8 @@ pub struct ComputerUseSettings {
   #[serde(default)]
   pub allow_remote_control: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub local_brain_strategy: Option<BrainStrategy>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
   pub local_brain_agent_id: Option<String>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub local_brain_agent_keys: Vec<String>,
@@ -477,6 +486,7 @@ impl Default for ComputerUseSettings {
       app_blocklist: default_computer_use_blocklist(),
       app_allowlist: Vec::new(),
       allow_remote_control: false,
+      local_brain_strategy: None,
       local_brain_agent_id: None,
       local_brain_agent_keys: Vec::new(),
     }

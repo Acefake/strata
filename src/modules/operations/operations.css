@@ -80,11 +80,23 @@
   border-radius: 4px 4px 0 0;
 }
 #app .ops button.ops-primary {
-  background: #147659;
-  color: white;
+  background: var(--primary);
+  color: var(--on-action);
   padding: 9px 16px;
 }
 .operations-host {
+  display: flex;
+  container-type: inline-size;
+  --bg: var(--canvas);
+  --side: var(--sidebar);
+  --fg: var(--ink);
+  --dim: var(--secondary);
+  --line: var(--rule);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   min-height: 0;

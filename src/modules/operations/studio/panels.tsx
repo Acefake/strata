@@ -1,3 +1,4 @@
+import { DialogAction } from "./ToolDialog";
 import { IconButton } from "./IconButton";
 import {
   QrCode,
@@ -98,6 +99,9 @@ export function AddAccount({
   platform,
   picker,
   manual,
+  manualMode,
+  setManualMode,
+  migrate,
   refresh,
   notify,
   accounts,
@@ -165,7 +169,7 @@ export function AddAccount({
     <>
       <div className="row addAccount">
         {picker}
-        {eligible && (
+        {eligible && !manualMode ? (
           <>
             <input
               placeholder="显示备注名（选填）"
@@ -183,7 +187,17 @@ export function AddAccount({
               扫码添加账号
             </button>
           </>
+        ) : (
+          manual
         )}
+        {eligible && (
+          <button onClick={() => setManualMode(!manualMode)}>
+            {manualMode ? "返回扫码" : "手动添加"}
+          </button>
+        )}
+        <button onClick={migrate} title="选择旧 SAU 数据库副本">
+          迁移账号
+        </button>
         <IconButton
           icon={ScanSearch}
           label="扫描原 SAU 已有账号"
@@ -270,10 +284,6 @@ export function AddAccount({
           )}
         </section>
       )}
-      <details key={platform} open={!eligible}>
-        <summary>手动按已有标识或非扫码平台添加</summary>
-        {manual}
-      </details>
     </>
   );
 }
@@ -457,10 +467,9 @@ export function Output({ raw, detail, choose, ids, retry }) {
             ["原始信息", x.meta],
           ].map(([label, value]) =>
             value && (!Array.isArray(value) || value.length > 0) ? (
-              <details key={label}>
-                <summary>{label}</summary>
-                {view(value, depth + 1)}
-              </details>
+              <DialogAction key={label} title={label}>
+                {() => view(value, depth + 1)}
+              </DialogAction>
             ) : null,
           )}
         </div>
@@ -550,8 +559,7 @@ export function Services({ rpc }) {
             />
           </div>
           <p>{info.tools[s]?.join(" · ") || "启动服务后显示工具列表"}</p>
-          <details>
-            <summary>接入配置</summary>
+          <DialogAction title="接入配置">
             <pre>
               {JSON.stringify(
                 {
@@ -577,7 +585,7 @@ export function Services({ rpc }) {
                 ? "HTTP 使用原 Web 服务 http://127.0.0.1:8787/mcp"
                 : "通过环境注入 SAU_MCP_TOKEN。HTTP 启动追加 --http --host 127.0.0.1 --port 8790，使用 Bearer 认证。"}
             </p>
-          </details>
+          </DialogAction>
         </article>
       ))}
       <h2>最近调用</h2>

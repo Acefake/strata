@@ -714,11 +714,26 @@ impl SessionManager {
     followup_opt
   }
 
+  // Tool results belong to the account that requested them. Never run a
+  // second selection or forward them to another provider after a logout.
+  fn brain_followup_targets(
+    store: &AccountsStoreFile,
+    owner: Option<&AccountKey>,
+  ) -> Option<Vec<super::direct_chat::ResolvedBrainTarget>> {
+    use super::direct_chat::ResolvedBrainTarget;
+    let Some(owner) = owner else { return Some(Vec::new()) };
+    Self::resolve_local_brain_targets(store).into_iter().find(|target| {
+      matches!(target, ResolvedBrainTarget::Protocol { account, .. }
+        if account.provider_id == owner.provider_id && account.uuid == owner.uuid)
+    }).map(|target| vec![target])
+  }
+
   #[allow(clippy::too_many_arguments)]
   pub(super) async fn handle_direct_reply_note_actions(
     self: &Arc<Self>,
     app: &AppHandle,
     key: &AccountKey,
+    brain_owner: Option<&AccountKey>,
     proxy_url: &Option<Url>,
     timezone: &Option<String>,
     external_agent: &Option<ExternalAgentRecord>,
@@ -743,6 +758,9 @@ impl SessionManager {
 
     let prep = {
       let mut locked = self.inner.lock().await;
+      let Some(targets) = Self::brain_followup_targets(&locked.store, brain_owner) else {
+        return;
+      };
       let alias = locked
         .store
         .accounts
@@ -796,16 +814,17 @@ impl SessionManager {
       if locked.persist().is_err() {
         return;
       }
-      (followup_id, bound_thread_url, last_remote_event_id, Self::snapshot_from_locked(&locked))
+      (followup_id, bound_thread_url, last_remote_event_id, Self::snapshot_from_locked(&locked), targets)
     };
 
     self.emit_snapshot(app, &prep.3);
-    self.dispatch_direct_turn(
+    self.dispatch_direct_turn_with_brain_targets(
       app,
       key.clone(),
       proxy_url.clone(),
       timezone.clone(),
       external_agent.clone(),
+      prep.4,
       orig_content.to_string(),
       Vec::new(),
       prep.1,
@@ -1614,6 +1633,7 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     key: &AccountKey,
+    brain_owner: Option<&AccountKey>,
     proxy_url: &Option<Url>,
     timezone: &Option<String>,
     orig_content: &str,
@@ -1688,6 +1708,9 @@ impl SessionManager {
 
     let prep = {
       let mut locked = self.inner.lock().await;
+      let Some(targets) = Self::brain_followup_targets(&locked.store, brain_owner) else {
+        return;
+      };
       let Some(chat) = locked.store.cue_direct_chats.iter_mut().find(|c| {
         c.provider_id.as_ref().unwrap_or(&ProviderId::cue()) == &key.provider_id
           && c.account_uuid == key.uuid
@@ -1750,7 +1773,7 @@ impl SessionManager {
       if locked.persist().is_err() {
         return;
       }
-      (followup_id, bound_thread_url, last_remote_event_id, muse_ctx_msgs, Self::snapshot_from_locked(&locked))
+      (followup_id, bound_thread_url, last_remote_event_id, muse_ctx_msgs, Self::snapshot_from_locked(&locked), targets)
     };
 
     self.emit_snapshot(app, &prep.4);
@@ -1771,12 +1794,13 @@ impl SessionManager {
     if key.provider_id.is_dot() {
       self.cancel_dot_watchers_for_account(&key.uuid);
     }
-    self.dispatch_direct_turn(
+    self.dispatch_direct_turn_with_brain_targets(
       app,
       key.clone(),
       proxy_url.clone(),
       timezone.clone(),
       None,
+      prep.5,
       orig_content.to_string(),
       followup_atts,
       prep.1,
@@ -3289,10 +3313,10 @@ impl SessionManager {
     app_data_dir: &std::path::Path,
     target_lang_name: &str,
     clipped_text: &str,
-    rr_counter: &std::sync::atomic::AtomicUsize,
+    rr_counter: Option<&std::sync::atomic::AtomicUsize>,
   ) -> Result<TranslateTextResult, String> {
     let total = candidates.len();
-    let start = rr_counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % total;
+    let start = rr_counter.map_or(0, |counter| counter.fetch_add(1, Ordering::Relaxed) % total);
     let prompt = format!(
       "请将以下内容自然准确地翻译为{target_lang_name}。仅输出翻译后的纯文本，不要复述原文，不要附带时间、解释、引号或前后缀：\n\n{clipped_text}"
     );
@@ -3584,61 +3608,19 @@ impl SessionManager {
         }
       }
 
-      let mut seen_brain_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
-      let mut brain_candidates: Vec<TranslateCandidate> = Vec::new();
-      for raw_key in &settings.computer_use.local_brain_agent_keys {
-        let Some((prefix, id)) = raw_key.trim().split_once(':') else {
-          continue;
-        };
-        let clean_prefix = prefix.trim();
-        let clean_id = id.trim();
-        if clean_id.is_empty() {
-          continue;
-        }
-        if matches!(clean_prefix, "api" | "cli") {
-          if let Some(ext) = locked.store.external_agents.iter().find(|e| e.id == clean_id) {
-            if cfg!(not(desktop)) && ext.kind == ExternalAgentKind::LocalCli {
-              continue;
+      let mut brain_candidates = Vec::new();
+      if engine == "brain" {
+        for target in Self::resolve_local_brain_targets(&locked.store) {
+          use super::direct_chat::ResolvedBrainTarget;
+          match target {
+            ResolvedBrainTarget::External(ext) => brain_candidates.push(TranslateCandidate::ExternalAgent(ext)),
+            ResolvedBrainTarget::Protocol { account, .. } if supports_protocol_translation(&account.provider_id) => {
+              brain_candidates.push(make_protocol_candidate(&account));
             }
-            let dedup = format!("ext:{}", ext.id);
-            if seen_brain_keys.insert(dedup) {
-              brain_candidates.push(TranslateCandidate::ExternalAgent(ext.clone()));
-            }
-          }
-        } else if let Some(pid) = ProviderId::parse(clean_prefix) {
-          if supports_protocol_translation(&pid) {
-            if let Some(a) = locked.store.accounts.iter().find(|a| {
-              a.provider_id == pid
-                && a.uuid == clean_id
-                && a.auth_state != AuthState::LoggedOut
-            }) {
-              let dedup = format!("{}:{}", a.provider_id.as_str(), a.uuid);
-              if seen_brain_keys.insert(dedup) {
-                brain_candidates.push(make_protocol_candidate(a));
-              }
-            }
+            _ => {}
           }
         }
-      }
-      if let Some(bid) = settings.computer_use.local_brain_agent_id.as_deref() {
-        if let Some(ext) = locked.store.external_agents.iter().find(|e| e.id == bid) {
-          if !(cfg!(not(desktop)) && ext.kind == ExternalAgentKind::LocalCli) {
-            let dedup = format!("ext:{}", ext.id);
-            if seen_brain_keys.insert(dedup) {
-              brain_candidates.push(TranslateCandidate::ExternalAgent(ext.clone()));
-            }
-          }
-        }
-      }
-      if brain_candidates.is_empty() {
-        if let Some(ext) = locked
-          .store
-          .external_agents
-          .iter()
-          .find(|e| e.kind == ExternalAgentKind::OpenaiApi)
-        {
-          brain_candidates.push(TranslateCandidate::ExternalAgent(ext.clone()));
-        }
+        Self::order_brain_targets(&mut brain_candidates, settings.computer_use.local_brain_strategy, &self.brain_cursor);
       }
 
       (
@@ -3690,7 +3672,7 @@ impl SessionManager {
           &app_data_dir,
           target_lang_name,
           &clipped_text,
-          &RR_IDX_SIDE_CHAT,
+          Some(&RR_IDX_SIDE_CHAT),
         )
         .await;
     }
@@ -3702,8 +3684,6 @@ impl SessionManager {
             .to_string(),
         );
       }
-      static RR_IDX_BRAIN: std::sync::atomic::AtomicUsize =
-        std::sync::atomic::AtomicUsize::new(0);
       return self
         .run_translate_candidates(
           app,
@@ -3712,7 +3692,7 @@ impl SessionManager {
           &app_data_dir,
           target_lang_name,
           &clipped_text,
-          &RR_IDX_BRAIN,
+          None,
         )
         .await;
     }
@@ -3839,5 +3819,32 @@ fn pick_smart_target_lang<'a>(text: &str, primary: &'a str, secondary: &'a str) 
     "en"
   } else {
     "zh-CN"
+  }
+}
+
+#[cfg(test)]
+mod brain_followup_tests {
+  use super::*;
+
+  #[test]
+  fn brain_followup_stays_with_requesting_protocol_account() {
+    let mut store = AccountsStoreFile::default();
+    for name in ["first", "second"] {
+      let id = uuid::Uuid::new_v4().to_string();
+      store.accounts.push(serde_json::from_value(serde_json::json!({
+        "providerId": "cue", "uuid": id, "alias": name,
+        "createdAtMs": 1, "authState": "authenticated"
+      })).unwrap());
+      store.settings.computer_use.local_brain_agent_keys.push(format!("cue:{id}"));
+    }
+    let owner = AccountKey { provider_id: ProviderId::cue(), uuid: store.accounts[1].uuid.clone() };
+    let targets = SessionManager::brain_followup_targets(&store, Some(&owner)).unwrap();
+    assert!(matches!(&targets[..], [super::super::direct_chat::ResolvedBrainTarget::Protocol { account, .. }]
+      if account.uuid == owner.uuid));
+    store.accounts[1].auth_state = AuthState::LoggedOut;
+    assert_eq!(SessionManager::resolve_local_brain_targets(&store).len(), 1);
+    assert!(SessionManager::brain_followup_targets(&store, Some(&owner)).is_none());
+    store.accounts[0].auth_state = AuthState::Unknown;
+    assert!(SessionManager::resolve_local_brain_targets(&store).is_empty());
   }
 }

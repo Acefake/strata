@@ -1,5 +1,56 @@
 use super::*;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BrainModelInput {
+  name: String,
+  base_url: String,
+  api_key: String,
+  model: String,
+  provider_preset: String,
+  supports_vision: bool,
+}
+
+// The editor owns only this device's reserved API record. Other accounts
+// are referenced by key and must never be rewritten by a settings save.
+fn apply_brain_model(store: &mut AccountsStoreFile, input: BrainModelInput, enabled: bool) -> Result<(), String> {
+  let id = crate::storage::local_brain_channel_uuid();
+  let pos = store.external_agents.iter().position(|e| e.id == id);
+  let existing = pos.map(|i| &store.external_agents[i]);
+  if let Some(ext) = existing {
+    if ext.kind != ExternalAgentKind::OpenaiApi || ext.host_device_id.as_deref()
+      .is_some_and(|host| !host.is_empty() && host != store.settings.webdav.sync_device_id) {
+      return Err("该模型属于其他设备，请选择已有账号".into());
+    }
+    if input.base_url.trim().is_empty() && input.model.trim().is_empty() {
+      let key = ext.account_key();
+      if store.group_chats.iter().any(|g| g.members.contains(&key)) {
+        return Err("该模型仍被群聊使用，请取消勾选或先从群聊移除".into());
+      }
+      store.external_agents.retain(|e| e.id != id);
+      return Ok(());
+    }
+  }
+  let mut model = group_transport::normalize_external_agent_input(
+    Some(id), ExternalAgentKind::OpenaiApi, &input.name, &input.base_url, &input.api_key,
+    &input.model, "", Vec::new(), None, &input.provider_preset, input.supports_vision,
+    cfg!(desktop) && enabled, existing.map(|e| e.created_at_ms),
+  )?;
+  if cfg!(mobile) && ExternalAgentRecord::is_local_only_endpoint(&model.base_url) {
+    return Err("移动端请选择公网 API".into());
+  }
+  if model.requires_host_binding() {
+    model.host_device_id = Some(store.settings.webdav.ensure_device_id());
+    model.host_device_name = Some(crate::self_hosted_sync::default_device_name());
+  }
+  if let Some(i) = pos {
+    store.external_agents[i] = model;
+  } else {
+    store.external_agents.push(model);
+  }
+  Ok(())
+}
+
 impl SessionManager {
   pub(crate) fn normalize_group_member_key(raw: &AccountKey) -> Option<AccountKey> {
     if raw.provider_id.is_cue() {
@@ -1019,6 +1070,7 @@ impl SessionManager {
     self: &Arc<Self>,
     app: &AppHandle,
     mut next: crate::storage::ComputerUseSettings,
+    brain_model: Option<BrainModelInput>,
   ) -> Result<ManagerSnapshot, String> {
     next.max_steps = next.max_steps.clamp(0, 100);
     next.app_blocklist = next
@@ -1035,6 +1087,9 @@ impl SessionManager {
       .filter(|s| !s.is_empty())
       .take(100)
       .collect();
+    if next.local_brain_agent_keys.len() > 30 {
+      return Err("最多选择 30 个大脑账号".into());
+    }
     next.local_brain_agent_id = next.local_brain_agent_id.as_deref().and_then(normalize_uuid);
     next.local_brain_agent_keys =
       crate::storage::normalize_local_brain_agent_keys(&next.local_brain_agent_keys);
@@ -1045,10 +1100,25 @@ impl SessionManager {
         next.allow_remote_control = false;
       }
       let prev = locked.store.settings.computer_use.clone();
+      let old_agents = brain_model.as_ref().map(|_| locked.store.external_agents.clone());
+      if let Some(input) = brain_model {
+        apply_brain_model(&mut locked.store, input, next.enabled)?;
+      }
+      let reset = prev.local_brain_strategy != next.local_brain_strategy
+        || prev.local_brain_agent_keys != next.local_brain_agent_keys;
       locked.store.settings.computer_use = next;
       if let Err(err) = locked.persist_metadata() {
         locked.store.settings.computer_use = prev;
+        if let Some(agents) = old_agents {
+          locked.store.external_agents = agents;
+        }
         return Err(err);
+      }
+      if reset {
+        self.brain_cursor.store(0, Ordering::Relaxed);
+      }
+      if old_agents.is_some() {
+        self.mark_store_dirty();
       }
       Self::snapshot_from_locked(&locked)
     };
@@ -4453,5 +4523,72 @@ impl SessionManager {
       format!("{system_section}\n\n{user_section}")
     };
     Some((system_section, user_section, full_prompt, fingerprint, context_ids))
+  }
+}
+
+#[cfg(test)]
+mod brain_tests {
+  use super::*;
+  use crate::storage::{local_brain_channel_uuid, BrainStrategy, ComputerUseSettings};
+
+  fn input(url: &str, model: &str) -> BrainModelInput {
+    BrainModelInput {
+      name: "Custom".into(),
+      base_url: url.into(),
+      api_key: "test-key".into(),
+      model: model.into(),
+      provider_preset: String::new(),
+      supports_vision: false,
+    }
+  }
+
+  #[test]
+  fn brain_legacy_and_explicit_clear_survive_roundtrip() {
+    let mut store = AccountsStoreFile::default();
+    apply_brain_model(&mut store, input("https://example.invalid", "test"), false).unwrap();
+    assert_eq!(SessionManager::resolve_local_brain_targets(&store).len(), 1);
+    store.settings.computer_use.local_brain_strategy = Some(BrainStrategy::Priority);
+    let json = serde_json::to_string(&store.settings.computer_use).unwrap();
+    store.settings.computer_use = serde_json::from_str::<ComputerUseSettings>(&json).unwrap();
+    assert!(SessionManager::resolve_local_brain_targets(&store).is_empty());
+    assert_eq!(store.external_agents.len(), 1);
+    apply_brain_model(&mut store, input("", ""), false).unwrap();
+    assert!(store.external_agents.is_empty());
+  }
+
+  #[test]
+  fn brain_never_appends_unselected_accounts_or_edits_shared_api() {
+    let mut store = AccountsStoreFile::default();
+    apply_brain_model(&mut store, input("https://shared.invalid", "shared"), false).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    store.external_agents[0].id = id.clone();
+    let shared = store.external_agents[0].clone();
+    assert!(SessionManager::resolve_local_brain_targets(&store).is_empty());
+    store.settings.computer_use.local_brain_agent_id = Some(id.clone());
+    assert_eq!(SessionManager::resolve_local_brain_targets(&store).len(), 1);
+    apply_brain_model(&mut store, input("https://custom.invalid", "custom"), false).unwrap();
+    assert_eq!(store.external_agents[0], shared);
+    let key = format!("api:{id}");
+    store.settings.computer_use.local_brain_agent_keys = vec![key.clone(), key, format!("cli:{id}")];
+    assert_eq!(SessionManager::resolve_local_brain_targets(&store).len(), 1);
+    store.settings.webdav.sync_device_id = "local".into();
+    store.external_agents[0].host_device_id = Some("other".into());
+    assert!(SessionManager::resolve_local_brain_targets(&store).is_empty());
+    store.settings.computer_use.local_brain_agent_keys = vec![format!("api:{}", local_brain_channel_uuid())];
+    assert_eq!(SessionManager::resolve_local_brain_targets(&store).len(), 1);
+    apply_brain_model(&mut store, input("", ""), false).unwrap();
+    assert!(SessionManager::resolve_local_brain_targets(&store).is_empty());
+  }
+
+  #[test]
+  fn brain_rotation_preserves_fallback_order_and_priority_does_not_advance() {
+    let cursor = AtomicU64::new(0);
+    for expected in [[1,2,3], [2,3,1], [3,1,2], [1,2,3]] {
+      let mut targets = [1,2,3];
+      SessionManager::order_brain_targets(&mut targets, Some(BrainStrategy::Priority), &cursor);
+      assert_eq!(targets, [1,2,3]);
+      SessionManager::order_brain_targets(&mut targets, Some(BrainStrategy::RoundRobin), &cursor);
+      assert_eq!(targets, expected);
+    }
   }
 }

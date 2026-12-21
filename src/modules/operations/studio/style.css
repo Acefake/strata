@@ -1,3 +1,4 @@
+@scope (#app .operations-host) to (.ops) {
 * {
   box-sizing: border-box;
   scrollbar-width: none;
@@ -8,46 +9,8 @@ h2,
 figure {
   margin: 0;
 }
-.shell {
-  color-scheme: light;
-  --bg: #fff;
-  --side: #f6f6f7;
-  --hover: #e9e9eb;
-  --fg: #202123;
-  --dim: #707279;
-  --line: #e6e6e8;
-  display: flex;
-  height: 100%;
-  background: var(--bg);
-  color: var(--fg);
-  font:
-    14px/1.45 -apple-system,
-    "PingFang SC",
-    sans-serif;
-  overflow-wrap: anywhere;
-}
-.theme2 {
-  color-scheme: dark;
-  --bg: #191a1c;
-  --side: #141517;
-  --fg: #eee;
-  --dim: #aaaeb6;
-  --line: #353639;
-  --hover: #303135;
-}
-@media (prefers-color-scheme: dark) {
-  .theme0 {
-    color-scheme: dark;
-    --bg: #191a1c;
-    --side: #141517;
-    --fg: #eee;
-    --dim: #aaaeb6;
-    --line: #353639;
-    --hover: #303135;
-  }
-}
 aside {
-  width: 152px;
+  width: clamp(164px, 17cqw, 224px);
   background: var(--side);
   border-inline-end: 1px solid var(--line);
   padding: 16px 8px;
@@ -93,7 +56,7 @@ button {
 select {
   background: var(--bg);
 }
-:is(button, input, textarea, select, summary):focus-visible {
+:is(button, input, textarea, select):focus-visible {
   outline: 2px solid var(--fg);
   outline-offset: 1px;
 }
@@ -229,80 +192,16 @@ th:first-child {
     scrollbar-width: auto;
   }
 }
-details {
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 0 10px;
-  margin: 8px 0;
+.inlineTools {
+  margin-block: 12px;
 }
-summary {
-  list-style: none;
-  cursor: pointer;
-  user-select: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
-  margin: 0;
-  color: var(--fg);
+.inlineTools strong {
+  font-size: 13px;
   font-weight: 500;
-  font-size: 13.5px;
+  color: var(--dim);
 }
-summary::-webkit-details-marker {
-  display: none;
-}
-summary::after {
-  content: "";
-  width: 7px;
-  height: 7px;
-  flex: none;
-  border-right: 1.75px solid var(--dim);
-  border-bottom: 1.75px solid var(--dim);
-  border-radius: 1px;
-  transform: translateY(-2px) rotate(45deg);
-  transition:
-    transform 0.16s ease,
-    border-color 0.16s ease;
-}
-summary:hover::after {
-  border-color: var(--fg);
-}
-details[open] > summary {
-  margin-bottom: 8px;
-  border-bottom: 1px solid var(--line);
-}
-details[open] > summary::after {
-  transform: translateY(2px) rotate(-135deg);
-  border-color: var(--fg);
-}
-.row > details {
-  margin: 0;
-  padding: 0;
-  border-radius: 8px;
-}
-.row > details > summary {
-  min-height: 30px;
-  padding: 5px 10px;
-  font-weight: 400;
-  font-size: inherit;
-  justify-content: center;
-}
-.row > details > summary:hover {
-  background: var(--hover);
-  border-radius: 8px;
-}
-.row > details[open] {
-  flex-basis: 100%;
-  padding: 0 10px 8px;
-}
-.row > details[open] > summary {
-  padding: 0;
-  justify-content: space-between;
-  font-weight: 500;
-}
-.row > details[open] > summary:hover {
-  background: transparent;
+.inlineTools input[type="number"] {
+  width: 76px;
 }
 .grid label {
   align-content: start;
@@ -457,8 +356,7 @@ button:disabled {
   gap: 2px;
   align-items: center;
 }
-.iconButton,
-.accountActions > details > summary {
+.iconButton {
   flex: none;
   width: 32px;
   height: 32px;
@@ -491,7 +389,7 @@ button:disabled {
   pointer-events: none;
   z-index: 5;
 }
-:is(.iconButton, summary):is(:hover, :focus-visible) > .iconHint {
+.iconButton:is(:hover, :focus-visible) > .iconHint {
   display: block;
 }
 .addAccount input {
@@ -515,30 +413,12 @@ button:disabled {
 .accountActions {
   max-width: 100%;
 }
-.accountActions:has(details[open], .scan) {
+.accountActions:has(.scan) {
   flex-basis: 100%;
 }
 .checkTime {
   order: 1;
   flex-basis: 100%;
-}
-.accountActions > details:not([open]) {
-  border: 0;
-}
-.accountActions > details:not([open]) > summary {
-  color: var(--dim);
-  padding: 0;
-}
-.accountActions > details:not([open]) > summary::after,
-.accountActions > details[open] > summary > svg,
-.accountActions > details[open] > summary > .iconHint {
-  display: none;
-}
-.accountActions > details[open] > summary {
-  width: 100%;
-}
-.accountActions > details[open] > summary::before {
-  content: attr(aria-label);
 }
 .homeStats {
   max-width: none;
@@ -649,12 +529,6 @@ button:disabled {
   color: var(--dim);
   padding: 16px 0 8px;
   text-align: center;
-}
-.dailyTable {
-  margin-top: 12px;
-}
-.dailyTable table {
-  width: 100%;
 }
 @container (max-width: 900px) {
   .dailyPair {
@@ -845,9 +719,18 @@ aside button {
 .boardTools select {
   max-width: min(100%, 240px);
 }
-.boardTools button[aria-expanded="true"] {
-  background: var(--hover);
+.inlineTools label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.inlineTools label input {
   color: var(--fg);
+}
+.dialogContent [role="alert"] {
+  color: var(--danger, #c43b39);
 }
 .periodOptions {
   display: flex;
@@ -891,9 +774,6 @@ aside button {
 }
 .trendReport {
   padding: 12px 0 16px;
-}
-.sampleDetails[open] ~ :is(.chart, h2, small) {
-  display: none;
 }
 .sampleDetails > .row {
   margin-block: 8px;
@@ -1368,42 +1248,17 @@ button.framePlay {
   }
 }
 
-:host {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  container-type: inline-size;
-}
-.shell.theme0 {
-  color-scheme: inherit;
-  --bg: var(--canvas, #fff);
-  --side: color-mix(in srgb, var(--bg) 96%, var(--ink, #222));
-  --fg: var(--ink, #222);
-  --dim: var(--secondary, #747474);
-  --line: var(--field-line, #ddd);
-  --hover: var(--control-fill, #eee);
-}
 .sidebarBrand {
   font-size: 17px;
   font-weight: 600;
   margin: 8px 12px 20px;
 }
-.analysis-slot {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-}
-::slotted(.ops) {
-  height: 100%;
-}
 aside button.active {
   color: var(--fg);
-  background: color-mix(in srgb, #309e79 15%, var(--bg));
+  background: var(--picked);
 }
 aside button.active svg {
-  color: #269878;
+  color: var(--primary);
 }
 main {
   padding: clamp(16px, 3cqw, 36px);
@@ -1414,10 +1269,11 @@ h1 {
 }
 button.primary,
 button.primary:hover {
-  background: #147659;
-  color: white;
+  background: var(--primary);
+  color: var(--on-action);
   border-color: transparent;
 }
 [hidden] {
   display: none !important;
+}
 }

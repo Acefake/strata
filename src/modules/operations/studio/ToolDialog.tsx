@@ -1,6 +1,32 @@
+import { IconButton } from "./IconButton";
 import { Thumbnail } from "./bridge";
 import React, { useLayoutEffect, useRef } from "react";
 import { X } from "lucide-react";
+
+export function DialogAction({ title, icon, children }) {
+  const [open, setOpen] = React.useState(false);
+  const close = () => setOpen(false);
+  const trigger = {
+    "aria-haspopup": "dialog" as const,
+    onClick: () => setOpen(true),
+  };
+  return (
+    <>
+      {icon ? (
+        <IconButton icon={icon} label={title} {...trigger} />
+      ) : (
+        <button type="button" {...trigger}>
+          {title}
+        </button>
+      )}
+      {open && (
+        <ToolDialog title={title} close={close}>
+          {typeof children === "function" ? children(close) : children}
+        </ToolDialog>
+      )}
+    </>
+  );
+}
 
 export function ToolDialog({ title, close, children }) {
   const titleId = React.useId();
@@ -16,6 +42,7 @@ export function ToolDialog({ title, close, children }) {
       aria-labelledby={titleId}
       className="toolDialog"
       onCancel={(e) => {
+        e.stopPropagation();
         e.preventDefault();
         close();
       }}
@@ -90,10 +117,9 @@ export function WorkDetails({ work, account }) {
           ))}
         </dl>
       )}
-      <details>
-        <summary>原始记录</summary>
-        <pre>{JSON.stringify(work, null, 2)}</pre>
-      </details>
+      <DialogAction title="原始记录">
+        {() => <pre>{JSON.stringify(work, null, 2)}</pre>}
+      </DialogAction>
     </>
   );
 }
