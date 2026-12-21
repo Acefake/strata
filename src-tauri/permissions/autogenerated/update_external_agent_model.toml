@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-external-agent-model"
+description = "Enables the update_external_agent_model command without any pre-configured scope."
+commands.allow = ["update_external_agent_model"]
+
+[[permission]]
+identifier = "deny-update-external-agent-model"
+description = "Denies the update_external_agent_model command without any pre-configured scope."
+commands.deny = ["update_external_agent_model"]

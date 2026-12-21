@@ -63,7 +63,7 @@ const ListFragment = memo(function ListFragment({ html }: { html: string }) {
 export function ListColumn({ navigation, onPin, actionsFor, library, chat, recent, menuOpen, plusTitle, query, placeholder, menu, body, revision }: ColumnProps & { revision: number }) {
   const popup = useRef<HTMLDivElement>(null);
   const [target, setTarget] = useState<{ row: HTMLElement; x: number; y: number }>();
-  useLayoutEffect(() => { setTarget(undefined); }, [revision]);
+  useLayoutEffect(() => { setTarget((prev) => (prev ? undefined : prev)); }, [revision]);
   useLayoutEffect(() => {
     if (!target) return;
     const menu = popup.current!;
@@ -104,7 +104,7 @@ export function ListColumn({ navigation, onPin, actionsFor, library, chat, recen
         label={plusTitle} aria-expanded={menuOpen}/>
     </div>
     {navigation}
-    {menu && <ListFragment key={"menu-" + revision} html={menu}/>}
+    {menu && <ListFragment html={menu}/>}
     <div className="wx-list-scroll account-list"
       onContextMenu={e => {
         if (openActions(e.target, e.clientX, e.clientY)) e.preventDefault();
@@ -144,7 +144,7 @@ export function ListColumn({ navigation, onPin, actionsFor, library, chat, recen
             if (target.row.isConnected) void action.run();
           }}>{action.label}</Button>)}
     </div>}
-    {!library && <div key={"resize-" + revision} id="wx-list-resizer" className="wx-col-resizer wx-list-resizer"
+    {!library && <div id="wx-list-resizer" className="wx-col-resizer wx-list-resizer"
       title={t("拖拽缩放账号列表宽度（双击恢复默认，拖至最左收起）")}/>}
   </section>;
 }

@@ -658,6 +658,22 @@ impl SessionManager {
                     probe.quota_detail,
                   )
                   .await;
+                if !probe.avatar_motion_url.is_empty() {
+                  mgr.maybe_cache_account_avatar_motion(
+                    app_handle.clone(),
+                    key.clone(),
+                    false,
+                    probe.avatar_motion_url,
+                  );
+                }
+                if !probe.avatar_working_motion_url.is_empty() {
+                  mgr.maybe_cache_account_avatar_motion(
+                    app_handle.clone(),
+                    key.clone(),
+                    true,
+                    probe.avatar_working_motion_url,
+                  );
+                }
                 mgr
                   .refresh_account_cookie_expiry(&app_handle, key, force || just_authenticated)
                   .await;
@@ -784,6 +800,20 @@ impl SessionManager {
     }
   }
 
+  #[cfg(desktop)]
+  fn is_desktop_native_only_state(locked: &InnerState, is_cold_start: bool) -> bool {
+    !is_cold_start
+      && locked.desktop_layout_initialized.load(Ordering::Relaxed)
+      && locked.active_group_id.is_none()
+      && !locked.modal_active
+      && locked.desktop_extra_webviews.is_empty()
+      && locked.in_flight_group_members.is_empty()
+      && locked.active_slot.as_ref().is_some_and(|slot| {
+        !slot.committed || Self::slot_uses_native_stage(locked, slot)
+      })
+      && locked.warm_pool.values().all(|e| !e.visible.load(Ordering::Relaxed))
+  }
+
   pub(super) async fn switch_account_internal(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -905,11 +935,26 @@ impl SessionManager {
           } else {
             return Err("未找到对应的 API / CLI 成员配置".to_string());
           };
+          let prev_native_only = Self::is_desktop_native_only_state(&locked, is_cold_start);
           locked.active_group_id = None;
           locked.cue_browser_waiting_uuid = None;
           locked.hark_browser_waiting_uuid = None;
           locked.notice = None;
-          self.hide_foreground_slot(app, next_seq, &mut locked).await;
+          let need_layout = if prev_native_only {
+            if let Some(old_slot) = locked.active_slot.take() {
+              Self::cancel_uncommitted_slot_locked(app, &mut locked, &old_slot);
+            }
+            false
+          } else if cfg!(windows)
+            && !locked.modal_active
+            && locked.desktop_extra_webviews.is_empty()
+          {
+            self.detach_desktop_page(app, &mut locked);
+            true
+          } else {
+            self.hide_foreground_slot(app, next_seq, &mut locked).await;
+            true
+          };
           let vid = self.view_counter.fetch_add(1, Ordering::SeqCst);
           locked.active_slot = Some(ActiveSessionSlot {
             account_key: key.clone(),
@@ -918,11 +963,13 @@ impl SessionManager {
             committed: true,
           });
           self.active_view_id.store(vid, Ordering::SeqCst);
-          if let Some(main_win) = app.get_window("main") {
-            let _ = main_win.set_title(&display_title);
+          if need_layout {
+            Self::apply_desktop_layout_locked(app, &locked);
           }
-          Self::apply_desktop_layout_locked(app, &locked);
-          return Ok(Self::snapshot_from_locked(&locked));
+          let snap = Self::snapshot_from_locked(&locked);
+          drop(locked);
+          self.spawn_set_main_title(app, next_seq, display_title);
+          return Ok(snap);
         }
         let spec = resolve_provider(&key.provider_id)
           .ok_or_else(|| "未找到对应的服务配置".to_string())?;
@@ -954,6 +1001,7 @@ impl SessionManager {
           // Both protocol chats and ready WebViews commit below without waiting for a load.
           // Avoid laying out the entire pool once with no active slot and again on commit.
           let native = Self::uses_native_direct_stage(&acc);
+          let prev_native_only = native && Self::is_desktop_native_only_state(&locked, is_cold_start);
           let direct_swap = cfg!(windows)
             && locked.active_group_id.is_none()
             && !locked.modal_active
@@ -961,7 +1009,11 @@ impl SessionManager {
             && (native || locked.warm_pool.get(&key).is_some_and(|entry| {
               entry.paint_ready && app.get_webview(&entry.webview_label).is_some()
             }));
-          if direct_swap {
+          if prev_native_only {
+            if let Some(old_slot) = locked.active_slot.take() {
+              Self::cancel_uncommitted_slot_locked(app, &mut locked, &old_slot);
+            }
+          } else if direct_swap {
             self.detach_desktop_page(app, &mut locked);
           } else {
             self.hide_foreground_slot(app, next_seq, &mut locked).await;
@@ -982,12 +1034,12 @@ impl SessionManager {
               committed: true,
             });
             self.active_view_id.store(vid, Ordering::SeqCst);
-            if let Some(main_win) = app.get_window("main") {
-              let _ = main_win.set_title(&format!("{} · {}", spec.info.short_name, acc.alias));
+            if !prev_native_only {
+              Self::apply_desktop_layout_locked(app, &locked);
             }
-            Self::apply_desktop_layout_locked(app, &locked);
             let snap = Self::snapshot_from_locked(&locked);
             drop(locked);
+            self.spawn_set_main_title(app, next_seq, format!("{} · {}", spec.info.short_name, acc.alias));
             if key.provider_id.is_cue() {
               let mgr_bg = Arc::clone(self);
               let app_bg = app.clone();
@@ -2243,6 +2295,11 @@ impl SessionManager {
     let webview = main_win.add_child(build(), init_pos, init_size)
       .map_err(|error| format!("创建独立账号视图失败: {error}"))?;
 
+    if !alive_flag.load(Ordering::SeqCst) {
+      let _ = webview.close();
+      return Ok(());
+    }
+
     let _ = webview.set_zoom(self.ui_zoom_factor());
     let (keep_behind, keep_offscreen_win) = {
       let locked = self.inner.lock().await;
@@ -2259,8 +2316,19 @@ impl SessionManager {
       if let Some(mgr_wv) = app.get_webview("manager") {
         platform::raise_macos_webview_to_front(&mgr_wv);
       }
-    } else if !keep_offscreen_win {
+      let locked = self.inner.lock().await;
+      if let Some(entry) = locked.warm_pool.get(key) {
+        entry.visible.store(true, Ordering::Relaxed);
+      }
+    } else if keep_offscreen_win {
+      let locked = self.inner.lock().await;
+      if let Some(entry) = locked.warm_pool.get(key) {
+        entry.visible.store(true, Ordering::Relaxed);
+      }
+    } else {
       let _ = webview.hide();
+      #[cfg(windows)]
+      platform::set_windows_webview_low_memory(&webview, true);
     }
     self.navigate_desktop_account(app, &webview, key, view_instance_id, load_gen).await
   }
@@ -2494,6 +2562,8 @@ impl SessionManager {
           watcher_running: false,
           probe_notify: Arc::new(tokio::sync::Notify::new()),
           last_used_ms: now_ms(),
+          visible: AtomicBool::new(false),
+          frozen: AtomicBool::new(false),
           alive_flag: Arc::clone(&alive_flag),
           suspended: Arc::new(AtomicBool::new(false)),
         },
@@ -2503,7 +2573,9 @@ impl SessionManager {
       Self::apply_desktop_layout_locked(app, &locked);
       Self::snapshot_from_locked(&locked)
     };
-    self.emit_snapshot(app, &loading_snap);
+    if self.current_seq.load(Ordering::SeqCst) == expected_seq {
+      self.emit_snapshot(app, &loading_snap);
+    }
 
     let mgr_open = Arc::clone(self);
     let app_open = app.clone();
@@ -2833,7 +2905,7 @@ impl SessionManager {
     });
   }
 
-  #[cfg(desktop)]
+  #[cfg(all(desktop, not(windows)))]
   pub(super) async fn prewarm_desktop_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -2954,6 +3026,8 @@ impl SessionManager {
           watcher_running: false,
           probe_notify: Arc::new(tokio::sync::Notify::new()),
           last_used_ms: 0,
+          visible: AtomicBool::new(false),
+          frozen: AtomicBool::new(false),
           alive_flag: Arc::clone(&alive_flag),
           suspended: Arc::new(AtomicBool::new(false)),
         },
@@ -3052,7 +3126,7 @@ impl SessionManager {
     }
   }
 
-  #[cfg(desktop)]
+  #[cfg(all(desktop, not(windows)))]
   pub fn prewarm_next_cold_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3145,7 +3219,7 @@ impl SessionManager {
     })
   }
 
-  #[cfg(not(desktop))]
+  #[cfg(any(not(desktop), windows))]
   pub fn prewarm_next_cold_account(
     self: &Arc<Self>,
     _app: &AppHandle,
@@ -4423,6 +4497,22 @@ impl SessionManager {
               probe.quota_detail,
             )
             .await;
+          if !probe.avatar_motion_url.is_empty() {
+            mgr.maybe_cache_account_avatar_motion(
+              app.clone(),
+              key.clone(),
+              false,
+              probe.avatar_motion_url,
+            );
+          }
+          if !probe.avatar_working_motion_url.is_empty() {
+            mgr.maybe_cache_account_avatar_motion(
+              app.clone(),
+              key.clone(),
+              true,
+              probe.avatar_working_motion_url,
+            );
+          }
           if just_authenticated || needs_cookie_check {
             let mgr_cookie = Arc::clone(&mgr);
             let app_cookie = app.clone();
@@ -4568,6 +4658,18 @@ impl SessionManager {
       .unwrap_or("")
       .trim()
       .to_string();
+    let avatar_motion_url = val
+      .get("avatarMotionUrl")
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .trim()
+      .to_string();
+    let avatar_working_motion_url = val
+      .get("avatarWorkingMotionUrl")
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .trim()
+      .to_string();
     let quota_text = val
       .get("quotaText")
       .and_then(|v| v.as_str())
@@ -4598,6 +4700,8 @@ impl SessionManager {
       email,
       display_name,
       avatar,
+      avatar_motion_url,
+      avatar_working_motion_url,
       quota_text,
       quota_pct,
       quota_detail,
@@ -5057,6 +5161,174 @@ impl SessionManager {
       fg_title,
       should_push_auth,
     )
+  }
+
+  #[cfg(desktop)]
+  pub(super) fn maybe_cache_account_avatar_motion(
+    self: &Arc<Self>,
+    app: AppHandle,
+    key: AccountKey,
+    is_working: bool,
+    raw_url: String,
+  ) {
+    use sha2::{Digest, Sha256};
+    use std::sync::OnceLock;
+
+    static MOTION_ATTEMPT_CACHE: OnceLock<std::sync::Mutex<HashMap<String, String>>> = OnceLock::new();
+
+    let trimmed = raw_url.trim().to_string();
+    if trimmed.is_empty() {
+      return;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let src_sig = format!(
+      "{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+      digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7]
+    );
+    let slot_tag = if is_working { "work" } else { "idle" };
+    let cache_key = format!("{}::{}::{}", slot_tag, key.provider_id.as_str(), key.uuid);
+    let cache = MOTION_ATTEMPT_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = cache.lock() {
+      if guard.get(&cache_key).map(String::as_str) == Some(src_sig.as_str()) {
+        return;
+      }
+      guard.insert(cache_key.clone(), src_sig.clone());
+    }
+
+    let mgr = Arc::clone(self);
+    tauri::async_runtime::spawn(async move {
+      const MAX_AVATAR_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+      const MAX_AVATAR_DATA_URL_LEN: usize = 17 * 1024 * 1024;
+      let clear_attempt = || {
+        if let Ok(mut guard) = cache.lock() {
+          if guard.get(&cache_key).map(String::as_str) == Some(src_sig.as_str()) {
+            guard.remove(&cache_key);
+          }
+        }
+      };
+
+      let (app_data_dir, proxy_url, existing_file) = {
+        let locked = mgr.inner.lock().await;
+        let Some(acc) = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        else {
+          clear_attempt();
+          return;
+        };
+        let proxy = Self::resolve_account_effective_proxy(&locked.store, acc).ok().flatten();
+        (
+          locked.app_data_dir.clone(),
+          proxy,
+          if is_working {
+            acc.avatar_working_motion_cache_file.clone()
+          } else {
+            acc.avatar_motion_cache_file.clone()
+          },
+        )
+      };
+
+      let downloaded: Option<(Option<String>, Vec<u8>)> = if trimmed.starts_with("data:video/") {
+        if trimmed.len() <= MAX_AVATAR_DATA_URL_LEN {
+          Self::decode_data_url_bytes(&trimmed).map(|(mime, bytes)| (Some(mime), bytes))
+        } else {
+          None
+        }
+      } else if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        let cookie_header = if crate::protocol_client::is_provider_first_party_media_url(
+          &key.provider_id,
+          &trimmed,
+        ) {
+          let hosts = resolve_provider(&key.provider_id)
+            .map(|s| s.cookie_hosts())
+            .unwrap_or_default();
+          if hosts.is_empty() {
+            String::new()
+          } else {
+            mgr
+              .read_multi_host_cookie_header(&app, &key, hosts)
+              .await
+              .unwrap_or_default()
+          }
+        } else {
+          String::new()
+        };
+        if let Some(mut resp) = crate::protocol_client::fetch_media_response(
+          proxy_url.as_ref(),
+          &key.provider_id,
+          &cookie_header,
+          &trimmed,
+        )
+        .await
+        {
+          let ct = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(ToString::to_string);
+          crate::protocol_client::read_media_bytes(&mut resp, MAX_AVATAR_VIDEO_BYTES)
+            .await
+            .map(|b| (ct, b))
+        } else {
+          None
+        }
+      } else {
+        None
+      };
+
+      let Some((ctype, bytes)) = downloaded else {
+        clear_attempt();
+        return;
+      };
+
+      let Some(filename) = Self::save_avatar_motion_bytes_with_slot(
+        &app_data_dir,
+        &key.uuid,
+        is_working,
+        ctype.as_deref(),
+        &bytes,
+      ) else {
+        clear_attempt();
+        return;
+      };
+
+      if existing_file.as_deref() == Some(filename.as_str()) {
+        return;
+      }
+
+      let snap_opt = {
+        let mut locked = mgr.inner.lock().await;
+        if let Some(acc) = locked
+          .store
+          .accounts
+          .iter_mut()
+          .find(|a| a.provider_id == key.provider_id && a.uuid == key.uuid)
+        {
+          if is_working {
+            acc.avatar_working_motion_cache_file = Some(filename);
+          } else {
+            acc.avatar_motion_cache_file = Some(filename);
+          }
+          if locked.persist_metadata().is_ok() {
+            Some(Self::snapshot_from_locked(&locked))
+          } else {
+            None
+          }
+        } else {
+          None
+        }
+      };
+
+      if let Some(snap) = snap_opt {
+        mgr.emit_snapshot(&app, &snap);
+      } else {
+        clear_attempt();
+      }
+    });
   }
 
   #[allow(clippy::too_many_arguments)]

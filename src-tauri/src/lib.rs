@@ -2,6 +2,7 @@
 mod browser_bridge;
 #[cfg(desktop)]
 mod agent_runtime;
+mod cli_runtime;
 mod desktop_tools;
 mod doc_extract;
 mod extensions;
@@ -12,6 +13,8 @@ mod operations;
 mod im_channel;
 #[cfg(desktop)]
 mod mcp_bridge;
+#[cfg(desktop)]
+mod single_instance;
 mod note_agent;
 mod runtime_status;
 mod platform;
@@ -1697,17 +1700,28 @@ async fn gemini_account_modes(
   app: tauri::AppHandle,
   uuid: String,
   select: Option<String>,
+  allow_probe: Option<bool>,
+  force_refresh: Option<bool>,
 ) -> Result<serde_json::Value, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以切换 Gemini 模式".into());
   }
   #[cfg(desktop)]
   {
-    session_manager::muse_mcp::gemini::account_modes(&mgr, &app, uuid, select).await.map_err(String::from)
+    session_manager::muse_mcp::gemini::account_modes(
+      &mgr,
+      &app,
+      uuid,
+      select,
+      allow_probe.unwrap_or(true),
+      force_refresh.unwrap_or(false),
+    )
+    .await
+    .map_err(String::from)
   }
   #[cfg(not(desktop))]
   {
-    let _ = (mgr, app, uuid, select);
+    let _ = (mgr, app, uuid, select, allow_probe, force_refresh);
     Err("Gemini 网页模式仅支持桌面端".into())
   }
 }
@@ -2384,74 +2398,6 @@ async fn self_hosted_sync_logout(
 }
 
 #[tauri::command]
-async fn account_auth(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  server_url: Option<String>,
-  username: String,
-  password: String,
-  invite_code: Option<String>,
-  is_register: bool,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以登录叠境账号".to_string());
-  }
-  mgr
-    .account_auth(&app, server_url, username, password, invite_code, is_register)
-    .await
-}
-
-#[tauri::command]
-async fn account_refresh_profile(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以刷新账号状态".to_string());
-  }
-  mgr.account_refresh_profile(&app).await
-}
-
-#[tauri::command]
-async fn account_list_devices(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-) -> Result<self_hosted_sync::SelfHostedDevicesResponse, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以查看已登录设备".to_string());
-  }
-  mgr.account_list_devices(&app).await
-}
-
-#[tauri::command]
-async fn account_revoke_device(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  device_id: String,
-) -> Result<Vec<self_hosted_sync::SelfHostedDeviceInfo>, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以踢出登录设备".to_string());
-  }
-  mgr.account_revoke_device(&app, &device_id).await
-}
-
-#[tauri::command]
-async fn account_logout(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以退出叠境账号".to_string());
-  }
-  mgr.account_logout(&app).await
-}
-
-#[tauri::command]
 async fn self_hosted_sync_pull_events_now(
   app: AppHandle,
   mgr: State<'_, Arc<SessionManager>>,
@@ -2833,6 +2779,7 @@ async fn upsert_external_agent(
   provider_preset: Option<String>,
   supports_vision: Option<bool>,
   enable_computer_use: Option<bool>,
+  reasoning_effort: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以管理 API / CLI 成员".to_string());
@@ -2851,7 +2798,40 @@ async fn upsert_external_agent(
       provider_preset,
       supports_vision,
       enable_computer_use,
+      reasoning_effort,
     )
+    .await?;
+  mgr.push_local_host_presence(&app).await;
+  Ok(res)
+}
+
+#[tauri::command]
+async fn list_local_cli_models(
+  webview: tauri::Webview,
+  command: String,
+  workdir: Option<String>,
+  refresh: Option<bool>,
+) -> Result<Vec<cli_runtime::CliModelInfo>, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以查询本地 CLI 模型".to_string());
+  }
+  cli_runtime::list_local_cli_models(&command, workdir.as_deref(), refresh.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn update_external_agent_model(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  id: String,
+  model: String,
+  reasoning_effort: Option<String>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以切换模型".to_string());
+  }
+  let res = mgr
+    .update_external_agent_model(&id, &model, reasoning_effort)
     .await?;
   mgr.push_local_host_presence(&app).await;
   Ok(res)
@@ -3213,6 +3193,14 @@ pub fn run() {
       let _ = win.show();
       let _ = win.set_focus();
     }
+    if let Some(mgr) = app.try_state::<Arc<SessionManager>>() {
+      mgr.set_main_window_focused(true);
+      let app_inner = app.clone();
+      let mgr_inner = Arc::clone(&mgr);
+      tauri::async_runtime::spawn(async move {
+        mgr_inner.recompute_desktop_bounds(&app_inner).await;
+      });
+    }
   }));
 
   let builder = builder.plugin(tauri_plugin_notification::init());
@@ -3230,6 +3218,20 @@ pub fn run() {
   builder
     .setup(|app| {
       let app_data_dir = app.path().app_data_dir()?;
+      #[cfg(desktop)]
+      {
+        match single_instance::SingleInstanceLock::acquire(&app_data_dir, &app.config().identifier) {
+          Ok(guard) => {
+            app.manage(guard);
+          }
+          Err(single_instance::LockError::AlreadyRunning) => {
+            #[cfg(windows)]
+            single_instance::focus_existing_window_windows(&app_data_dir, &app.config().identifier);
+            app.cleanup_before_exit();
+            std::process::exit(0);
+          }
+        }
+      }
       #[cfg(desktop)]
       app.manage(agent_runtime::Runtime::new(app_data_dir.join("agent-runtime.sqlite3")));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
@@ -3295,6 +3297,8 @@ pub fn run() {
                 || url.domain() == Some("tauri.localhost")
                 || (cfg!(dev) && url.host_str() == Some("localhost"))
             });
+        #[cfg(windows)]
+        let manager_builder = manager_builder.additional_browser_args(platform::windows_manager_browser_args());
 
         let _manager_wv = main_window.add_child(
           manager_builder,
@@ -3302,7 +3306,14 @@ pub fn run() {
           tauri::LogicalSize::new(1240.0, 800.0),
         )?;
         #[cfg(windows)]
-        platform::lock_windows_manager_webview_zoom(&_manager_wv, initial_zoom);
+        {
+          platform::lock_windows_manager_webview_zoom(&_manager_wv, initial_zoom);
+          let mgr_wv_boot = _manager_wv.clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+            platform::pulse_windows_webview_low_memory(&mgr_wv_boot);
+          });
+        }
         #[cfg(not(windows))]
         let _ = _manager_wv.set_zoom(initial_zoom);
 
@@ -3312,6 +3323,17 @@ pub fn run() {
           tauri::WindowEvent::Resized(_)
           | tauri::WindowEvent::Moved(_)
           | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+            #[cfg(windows)]
+            if app_for_resize
+              .get_window("main")
+              .is_some_and(|win| win.is_minimized().unwrap_or(false))
+            {
+              if let Some(mgr_wv) = app_for_resize.get_webview("manager") {
+                platform::set_windows_webview_low_memory(&mgr_wv, true);
+              }
+              std::thread::spawn(platform::trim_windows_process_tree_working_set);
+              return;
+            }
             let app_inner = app_for_resize.clone();
             let mgr_inner = Arc::clone(&mgr_for_resize);
             tauri::async_runtime::spawn(async move {
@@ -3327,6 +3349,11 @@ pub fn run() {
                 mgr_inner.trigger_silent_sync(&app_inner, false).await;
                 mgr_inner.trigger_cloud_pull_on_resume(&app_inner, 60_000);
               });
+            } else {
+              #[cfg(windows)]
+              if let Some(mgr_wv) = app_for_resize.get_webview("manager") {
+                platform::pulse_windows_webview_low_memory(&mgr_wv);
+              }
             }
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -3335,6 +3362,13 @@ pub fn run() {
               mgr_for_resize.set_main_window_focused(false);
               if let Some(win) = app_for_resize.get_window("main") {
                 let _ = win.hide();
+              }
+              #[cfg(windows)]
+              {
+                if let Some(mgr_wv) = app_for_resize.get_webview("manager") {
+                  platform::set_windows_webview_low_memory(&mgr_wv, true);
+                }
+                std::thread::spawn(platform::trim_windows_process_tree_working_set);
               }
             }
           }
@@ -3519,8 +3553,10 @@ pub fn run() {
       update_group_knowledge,
       append_group_shared_context,
       upsert_external_agent,
+      update_external_agent_model,
       delete_external_agent,
       fetch_openai_models,
+      list_local_cli_models,
       check_desktop_control_permissions,
       open_desktop_permission_settings,
       update_computer_use_settings,
@@ -3570,11 +3606,6 @@ pub fn run() {
       self_hosted_sync_revoke_device,
       self_hosted_sync_logout,
       self_hosted_sync_pull_events_now,
-      account_auth,
-      account_refresh_profile,
-      account_list_devices,
-      account_revoke_device,
-      account_logout,
       get_browser_bridge_status,
       update_browser_bridge_config,
       open_browser_extension_dir,

@@ -193,7 +193,6 @@ impl Writer<'_> {
   fn write(mut self, store: &AccountsStoreFile) -> DbResult<Index> {
     self.put("state", "", "settings", 0, &store.settings)?;
     self.put("state", "", "session", 1, &(store.version, &store.last_committed, &store.pending_cleanup))?;
-    self.put("state", "", "cloud_account", 2, &store.cloud_account)?;
     self.collection("accounts", "", &store.accounts, |account| account_id(&account.provider_id, &account.uuid))?;
     self.collection("external_agents", "", &store.external_agents, |agent| agent.id.clone())?;
     self.collection("custom_providers", "", &store.custom_providers, |provider| provider.id.clone())?;
@@ -331,11 +330,9 @@ impl Reader<'_> {
     if state.len() < 2 || state.len() > 3 {
       return Err("数据库缺少应用配置".into());
     }
-    let cloud_account: CloudAccountSession = if state.len() == 3 {
-      serde_json::from_value(state.remove(2))?
-    } else {
-      CloudAccountSession::default()
-    };
+    if state.len() == 3 {
+      state.remove(2);
+    }
     let (version, last_committed, pending_cleanup) = serde_json::from_value(state.remove(1))?;
     if version != STORE_VERSION {
       return Err("不支持此账号数据版本".into());
@@ -350,7 +347,6 @@ impl Reader<'_> {
       custom_providers: reader.collection("custom_providers", "")?,
       prompt_templates: reader.collection("prompt_templates", "")?,
       notes: reader.collection("notes", "")?,
-      cloud_account,
     };
     for pool in &mut store.proxy_pools {
       pool.subscription_nodes = reader.collection("proxy_nodes", &pool.id)?;

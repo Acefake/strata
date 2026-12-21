@@ -7895,6 +7895,7 @@ body,
   cursor: pointer;
   position: relative;
   transition: background 0.12s ease;
+  contain: layout style;
 }
 
 .wx-chat-row.pinned {
@@ -7905,7 +7906,8 @@ body,
   background: var(--wx-list-hover);
 }
 
-.wx-chat-row.active {
+.wx-chat-row.active,
+.wx-chat-row.switching {
   background: var(--wx-list-active);
 }
 
@@ -12669,6 +12671,54 @@ body.wx-col-resizing * {
 }
 
 /* Appearance Tab Controls */
+.wx-desktop.is-windows .wx-rail,
+.wx-desktop.is-windows .wx-middle-col,
+.wx-desktop.is-windows .wx-split-social-list-col,
+.wx-desktop.is-windows .wx-stage,
+.wx-desktop.is-windows .wx-split-social-pane,
+.wx-desktop.is-windows .wx-rail.wx-split-right-rail.lg-dock-rail,
+.wx-desktop.is-windows .glass-topbar,
+.wx-desktop.is-windows .glass-split-left-card,
+.wx-desktop.is-windows .wx-plus-menu,
+.wx-desktop.is-windows .wx-toast,
+.wx-desktop.is-windows .wx-floating-bar,
+.wx-desktop.is-windows .message-menu,
+.wx-desktop.is-windows .inline-modal,
+.wx-desktop.is-windows :is(.wx-desktop, .wx-desktop > .contents) > .inline-modal .modal-card,
+:is(.wx-desktop.is-windows) > .inline-modal .modal-card,
+:is(.wx-desktop.is-windows) > .contents > .inline-modal .modal-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.wx-desktop.is-windows .wx-rail,
+.wx-desktop.is-windows .wx-middle-col,
+.wx-desktop.is-windows .wx-split-social-list-col,
+.wx-desktop.is-windows .wx-stage,
+.wx-desktop.is-windows .wx-split-social-pane,
+.wx-desktop.is-windows .glass-topbar,
+.wx-desktop.is-windows .glass-split-left-card {
+  background: var(--wx-panel-bg, #ffffff);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.06);
+}
+
+:root[data-theme="dark"] .wx-desktop.is-windows .wx-rail,
+:root[data-theme="dark"] .wx-desktop.is-windows .wx-middle-col,
+:root[data-theme="dark"] .wx-desktop.is-windows .wx-split-social-list-col,
+:root[data-theme="dark"] .wx-desktop.is-windows .wx-stage,
+:root[data-theme="dark"] .wx-desktop.is-windows .wx-split-social-pane,
+:root[data-theme="dark"] .wx-desktop.is-windows .glass-topbar,
+:root[data-theme="dark"] .wx-desktop.is-windows .glass-split-left-card {
+  background: var(--wx-panel-bg, #161b26);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+}
+
+.wx-desktop.is-windows .wx-left-rail,
+.wx-desktop.is-windows .wx-middle-col,
+.wx-desktop.is-windows .wx-stage {
+  contain: layout style;
+}
+
 .appearance-section {
   display: flex;
   flex-direction: column;
@@ -14530,366 +14580,4 @@ body.wx-split-dragging {
   white-space: nowrap;
 }
 
-.account-pro-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: var(--control-r);
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  color: #fff;
-  flex-shrink: 0;
-}
 
-.account-pro-badge.is-free {
-  background: color-mix(in srgb, var(--wx-text-sub, #64748b) 16%, transparent);
-  color: var(--wx-text-sub, #64748b);
-}
-
-.me-profile-card.is-clickable {
-  width: 100%;
-  text-align: left;
-  cursor: pointer;
-  font: inherit;
-  transition: transform 0.12s ease, border-color 0.14s ease;
-}
-
-.me-profile-card.is-clickable:active {
-  transform: scale(0.99);
-}
-
-.me-profile-avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--primary, #2563eb);
-  color: var(--on-action, #fff);
-  font-size: 18px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.me-profile-meta {
-  flex: 1;
-}
-
-.me-profile-title-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.me-login-cta {
-  padding: 5px 12px;
-  border-radius: var(--control-r);
-  background: var(--primary, #2563eb);
-  color: var(--on-action, #fff);
-  font-size: 12px;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.account-modal-card {
-  width: min(490px, 100%);
-  max-height: min(86vh, 720px);
-  overflow-y: auto;
-}
-
-.account-modal-head {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.account-modal-logo {
-  width: 40px;
-  height: 40px;
-  border-radius: var(--control-r);
-  flex-shrink: 0;
-}
-
-.account-modal-head-meta {
-  min-width: 0;
-  flex: 1;
-}
-
-.account-auth-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  padding: 4px;
-  border-radius: var(--control-r);
-  background: color-mix(in srgb, var(--wx-text-sub, #64748b) 10%, transparent);
-}
-
-.account-auth-tab {
-  border: none;
-  background: transparent;
-  color: var(--wx-text-sub, var(--text-sub));
-  font-size: 13px;
-  font-weight: 600;
-  padding: 8px 10px;
-  border-radius: var(--control-r);
-  cursor: pointer;
-  transition: all 0.14s ease;
-}
-
-.account-auth-tab.active {
-  background: var(--wx-card-bg, var(--list-bg));
-  color: var(--wx-text, var(--text-main));
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.1);
-}
-
-.account-form-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.account-advanced-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-}
-
-.account-profile-banner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px;
-  border-radius: var(--control-r);
-  border: 1px solid var(--wx-border, var(--border));
-  background: var(--lg-item-bg, rgba(127, 127, 127, 0.05));
-}
-
-.account-banner-avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--primary, #2563eb);
-  color: var(--on-action, #fff);
-  font-size: 18px;
-  font-weight: 700;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.account-banner-main {
-  flex: 1;
-  min-width: 0;
-}
-
-.account-banner-title-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-.account-banner-name {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--wx-text, var(--text-main));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-banner-sub {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--wx-text-sub, var(--text-sub));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.account-panel-section {
-  padding: 10px 12px;
-  border-radius: var(--control-r);
-  border: 1px solid var(--wx-border, var(--border));
-  background: var(--lg-item-bg, rgba(127, 127, 127, 0.04));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.account-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.account-section-title {
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--wx-text, var(--text-main));
-}
-
-.account-section-meta {
-  font-size: 11.5px;
-  color: var(--wx-text-sub, var(--text-sub));
-}
-
-.account-section-sub {
-  font-size: 12px;
-  color: var(--wx-text-sub, var(--text-sub));
-  line-height: 1.45;
-}
-
-.account-pro-redeem-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.account-pro-redeem-row .modal-input {
-  flex: 1;
-  min-width: 170px;
-}
-
-.account-device-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-height: 190px;
-  overflow-y: auto;
-}
-
-.account-device-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: var(--control-r);
-  background: var(--wx-card-bg, var(--list-bg));
-  border: 1px solid var(--wx-border, var(--border));
-}
-
-.account-device-info {
-  min-width: 0;
-  flex: 1;
-}
-
-.account-device-name-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.account-device-name {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--wx-text, var(--text-main));
-}
-
-.account-device-plat,
-.account-device-cur-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: var(--control-r);
-  background: color-mix(in srgb, var(--primary, #2563eb) 12%, transparent);
-  color: var(--primary, #2563eb);
-}
-
-.account-device-cur-tag {
-  background: color-mix(in srgb, #16a34a 14%, transparent);
-  color: #16a34a;
-}
-
-.account-device-time {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--wx-text-sub, var(--text-sub));
-}
-
-@media (max-width: 640px) {
-  .account-modal-card {
-    max-height: calc(100vh - 36px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
-  }
-}
-
-
-/* Tool activity belongs to a single assistant reply, outside the Markdown body. */
-.tool-activity {
-  max-width: 100%;
-  margin: 2px 0 9px;
-  color: var(--text-sub);
-  font-size: 13px;
-  line-height: 1.55;
-}
-.tool-activity > summary {
-  max-width: 100%;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 26px;
-  cursor: pointer;
-  list-style: none;
-  border-radius: 5px;
-  user-select: none;
-}
-.tool-activity > summary::-webkit-details-marker { display: none; }
-.tool-activity .activity-title { overflow-wrap: anywhere; }
-.tool-activity > summary svg, .tool-activity > summary::after { flex-shrink: 0; }
-.tool-activity .tool-detail { white-space: pre-wrap; }
-.tool-activity > summary:hover { color: var(--text-main); }
-.tool-activity > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
-.tool-activity > summary::after {
-  content: "";
-  width: 6px;
-  height: 6px;
-  margin: 0 4px 0 2px;
-  border: solid currentColor;
-  border-width: 0 1.4px 1.4px 0;
-  transform: rotate(-45deg);
-}
-.tool-activity[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
-.tool-activity > ol { margin: 4px 0 6px 7px; padding: 0; list-style: none; }
-.tool-activity li {
-  position: relative;
-  display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto;
-  gap: 9px;
-  align-items: start;
-  padding: 5px 0;
-}
-.tool-activity li:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  top: 19px;
-  bottom: -9px;
-  left: 0;
-  border-left: 1px solid var(--border-strong);
-}
-.tool-phase {
-  box-sizing: border-box;
-  width: 8px;
-  height: 8px;
-  margin: 6px 0 0 -3.5px;
-  border: 1.5px solid currentColor;
-  border-radius: 50%;
-}
-.tool-name { color: var(--text-main); overflow-wrap: anywhere; font-weight: 500; }
-.tool-detail { overflow-wrap: anywhere; font-size: 12px; }
-.tool-status { display: grid; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
-.tool-status span { color: var(--text-sub); }
-.tool-activity [data-phase="done"] .tool-phase { color: var(--online); background: currentColor; }
-.tool-activity [data-phase="running"] :is(.tool-phase,.tool-status),
-.tool-activity [data-phase="waiting"] :is(.tool-phase,.tool-status) { color: var(--primary); }
-.tool-activity [data-phase="running"] .tool-phase { box-shadow: 0 0 0 3px var(--primary-soft); }
-.tool-activity [data-phase="failed"] :is(.tool-phase,.tool-status),
-.tool-activity-error { color: var(--danger); }

@@ -63,7 +63,7 @@ fn desktop_webview_top(inset: f64, zoom: f64, scale: f64, height: u32) -> u32 {
 const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
 #[cfg(desktop)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
-#[cfg(desktop)]
+#[cfg(all(desktop, not(windows)))]
 const MAX_CONCURRENT_PREWARMS: usize = 3;
 
 
@@ -165,8 +165,6 @@ pub struct ManagerSnapshot {
   pub remote_hosts: Vec<crate::storage::RemoteHostPresence>,
   #[serde(default)]
   pub remote_control_sync_allowed: bool,
-  #[serde(default)]
-  pub cloud_account: crate::storage::CloudAccountSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -226,6 +224,10 @@ struct WarmDesktopEntry {
   watcher_running: bool,
   probe_notify: Arc<tokio::sync::Notify>,
   last_used_ms: u64,
+  #[cfg(desktop)]
+  visible: AtomicBool,
+  #[cfg(desktop)]
+  frozen: AtomicBool,
   alive_flag: Arc<AtomicBool>,
   suspended: Arc<AtomicBool>,
 }
@@ -493,7 +495,13 @@ pub(crate) struct InnerState {
   #[cfg(desktop)]
   popover_extra_blocked: bool,
   #[cfg(desktop)]
-  local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
+  desktop_layout_initialized: AtomicBool,
+  #[cfg(desktop)]
+  last_manager_bounds: AtomicU64,
+  #[cfg(desktop)]
+  manager_on_top: AtomicBool,
+  #[cfg(desktop)]
+  pub(super) local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
   global_shortcut_active: bool,
   global_shortcut_error: Option<String>,
   active_group_id: Option<String>,
@@ -1028,6 +1036,9 @@ struct RemoteToolExecResult {
 
 pub struct SessionManager {
   current_seq: Arc<AtomicU64>,
+#[cfg(desktop)]
+  pub(super) active_view_id: Arc<AtomicU64>,
+#[cfg(not(desktop))]
   active_view_id: Arc<AtomicU64>,
   #[cfg(desktop)]
   visible_extra_view_ids: Arc<std::sync::Mutex<HashSet<u64>>>,
@@ -1077,7 +1088,7 @@ pub struct SessionManager {
   #[cfg(desktop)]
   browser_bridge: Arc<crate::browser_bridge::BrowserBridgeRuntime>,
   #[cfg(desktop)]
-  local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
+  pub(super) local_mcp: Arc<crate::mcp_bridge::LocalMcpServerRuntime>,
   #[cfg(desktop)]
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   pub(crate) im_channels: Arc<crate::im_channel::ImChannelRuntime>,
@@ -1267,6 +1278,12 @@ impl SessionManager {
         desktop_extra_blocked: false,
         #[cfg(desktop)]
         popover_extra_blocked: false,
+        #[cfg(desktop)]
+        desktop_layout_initialized: AtomicBool::new(false),
+        #[cfg(desktop)]
+        last_manager_bounds: AtomicU64::new(0),
+        #[cfg(desktop)]
+        manager_on_top: AtomicBool::new(false),
         #[cfg(desktop)]
         local_mcp,
         global_shortcut_active: false,
@@ -2271,10 +2288,6 @@ impl SessionManager {
       remote_control_sync_allowed: crate::extensions::is_remote_control_sync_allowed(
         &locked.store.settings.webdav.url,
       ),
-      cloud_account: locked
-        .store
-        .cloud_account
-        .to_snapshot(crate::self_hosted_sync::official_server_url().as_deref()),
       remote_hosts: if crate::extensions::is_remote_control_sync_allowed(
         &locked.store.settings.webdav.url,
       ) {
@@ -2915,7 +2928,7 @@ impl SessionManager {
       let mgr_reclaim = Arc::clone(self);
       let app_reclaim = app.clone();
       tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(30));
+        let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(20));
         interval.tick().await;
         loop {
           interval.tick().await;
@@ -3016,6 +3029,76 @@ impl SessionManager {
       let _ = (app, uuid_str);
       Ok(())
     }
+  }
+
+  #[cfg(desktop)]
+  pub(super) fn spawn_set_main_title(
+    self: &Arc<Self>,
+    app: &AppHandle,
+    expected_seq: u64,
+    title: String,
+  ) {
+    let mgr = Arc::clone(self);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+      if mgr.current_seq.load(Ordering::SeqCst) != expected_seq {
+        return;
+      }
+      if let Some(main_win) = app.get_window("main") {
+        let _ = main_win.set_title(&title);
+      }
+    });
+  }
+
+  #[cfg(desktop)]
+  fn close_warm_entry_deferred(app: &AppHandle, entry: WarmDesktopEntry) {
+    entry.alive_flag.store(false, Ordering::SeqCst);
+    if entry.readiness.borrow().is_ok() {
+      let _ = entry.readiness.send_replace(Err("该账号页面已关闭".to_string()));
+    }
+    entry.probe_notify.notify_one();
+    let app = app.clone();
+    let popup_label = entry.popup_label;
+    let webview_label = entry.webview_label;
+    tauri::async_runtime::spawn(async move {
+      if let Some(popup_label) = popup_label {
+        if let Some(popup_win) = app.get_webview_window(&popup_label) {
+          let _ = popup_win.close();
+        }
+      }
+      if let Some(wv) = app.get_webview(&webview_label) {
+        let _ = wv.hide();
+        let _ = wv.close();
+      }
+    });
+  }
+
+  #[cfg(desktop)]
+  fn cancel_uncommitted_slot_locked(
+    app: &AppHandle,
+    locked: &mut InnerState,
+    slot: &ActiveSessionSlot,
+  ) -> bool {
+    if slot.committed
+      || locked.in_flight_group_members.contains_key(&slot.account_key)
+      || locked
+        .desktop_extra_webviews
+        .iter()
+        .any(|(ek, ..)| ek == &slot.account_key)
+    {
+      return false;
+    }
+    if locked
+      .warm_pool
+      .get(&slot.account_key)
+      .is_some_and(|entry| !entry.paint_ready)
+    {
+      if let Some(entry) = locked.warm_pool.remove(&slot.account_key) {
+        Self::close_warm_entry_deferred(app, entry);
+        return true;
+      }
+    }
+    false
   }
 
   #[cfg(desktop)]
@@ -3248,7 +3331,36 @@ impl SessionManager {
         }
       }
 
+      let mut parked_lw_victims: Vec<AccountKey> = locked
+        .warm_pool
+        .iter()
+        .filter(|(k, entry)| {
+          entry.paint_ready
+            && entry.last_used_ms > 0
+            && now.saturating_sub(entry.last_used_ms) >= 30_000
+            && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
+            && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
+            && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
+            && !needs_auth_members.contains(*k)
+            && locked
+              .store
+              .accounts
+              .iter()
+              .any(|a| a.provider_id == k.provider_id && a.uuid == k.uuid && a.lightweight_chat)
+        })
+        .map(|(k, _)| k.clone())
+        .collect();
+      for victim in parked_lw_victims.drain(..) {
+        if let Some(entry) = locked.warm_pool.remove(&victim) {
+          Self::close_warm_entry(app, entry);
+          closed_any = true;
+        }
+      }
+
       if idle_reclaim_mins > 0 {
+        #[cfg(windows)]
+        let idle_ms = (idle_reclaim_mins.min(3) as u64) * 60_000;
+        #[cfg(not(windows))]
         let idle_ms = (idle_reclaim_mins as u64) * 60_000;
         let mut candidates: Vec<(AccountKey, u64)> = locked
           .warm_pool
@@ -3265,7 +3377,12 @@ impl SessionManager {
           .map(|(k, entry)| (k.clone(), entry.last_used_ms))
           .collect();
         candidates.sort_by_key(|(_, last_used)| *last_used);
+        #[cfg(windows)]
+        let keep_recent = 0usize;
+        #[cfg(not(windows))]
         let keep_recent = (max_warm / 2).clamp(2, 6).min(locked.warm_pool.len());
+        #[cfg(windows)]
+        let _ = max_warm;
         for (victim, _) in candidates {
           if locked.warm_pool.len() <= keep_recent {
             break;
@@ -3301,7 +3418,7 @@ impl SessionManager {
               && entry.paint_ready
               && entry.popup_label.is_none()
               && entry.last_used_ms > 0
-              && now.saturating_sub(entry.last_used_ms) >= 180_000
+              && now.saturating_sub(entry.last_used_ms) >= 25_000
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
               && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3341,19 +3458,25 @@ impl SessionManager {
         }
         let still_idle = {
           let locked = self.inner.lock().await;
-          locked.warm_pool.get(&key).is_some_and(|entry| {
+          let idle = locked.warm_pool.get(&key).is_some_and(|entry| {
             entry.view_instance_id == vid
               && !entry.suspended.load(Ordering::SeqCst)
               && entry.popup_label.is_none()
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
               && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0
-          })
+          });
+          if idle {
+            let _ = wv.hide();
+            if let Some(entry) = locked.warm_pool.get(&key) {
+              entry.visible.store(false, Ordering::Relaxed);
+            }
+          }
+          idle
         };
         if !still_idle {
           continue;
         }
-        let _ = wv.hide();
         if platform::try_suspend_windows_webview(&wv).await {
           let switched_back = {
             let locked = self.inner.lock().await;
@@ -3376,10 +3499,25 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  fn slot_uses_native_stage(locked: &InnerState, slot: &ActiveSessionSlot) -> bool {
+    slot.account_key.provider_id.is_external()
+      || locked
+        .store
+        .accounts
+        .iter()
+        .find(|a| a.provider_id == slot.account_key.provider_id && a.uuid == slot.account_key.uuid)
+        .is_some_and(Self::uses_native_direct_stage)
+  }
+
+  #[cfg(desktop)]
   fn detach_desktop_page(&self, app: &AppHandle, locked: &mut InnerState) -> Option<tauri::Webview> {
     self.active_view_id.store(0, Ordering::SeqCst);
     let old_slot = locked.active_slot.take()?;
+    if Self::cancel_uncommitted_slot_locked(app, locked, &old_slot) {
+      return None;
+    }
     let entry = locked.warm_pool.get_mut(&old_slot.account_key)?;
+    entry.last_used_ms = now_ms();
     if let Some(popup_label) = entry.popup_label.take() {
       if let Some(popup_win) = app.get_webview_window(&popup_label) {
         let _ = popup_win.close();
@@ -3392,8 +3530,13 @@ impl SessionManager {
       }
       return app.get_webview(&entry.webview_label);
     }
-    if let Some(wv) = app.get_webview(&entry.webview_label) {
-      let _ = wv.hide();
+    if entry.visible.swap(false, Ordering::Relaxed) {
+      if let Some(wv) = app.get_webview(&entry.webview_label) {
+        let _ = wv.hide();
+        #[cfg(windows)]
+        platform::set_windows_webview_low_memory(&wv, true);
+      }
+      locked.manager_on_top.store(false, Ordering::Relaxed);
     }
     None
   }
@@ -3631,11 +3774,14 @@ impl SessionManager {
       }
     }
 
-    if let Some(mgr_wv) = app.get_webview("manager") {
-      let _ = mgr_wv.set_bounds(tauri::Rect {
-        position: tauri::PhysicalPosition::new(0, 0).into(),
-        size: tauri::PhysicalSize::new(phys_size.width, phys_size.height).into(),
-      });
+    let mgr_bounds = ((phys_size.width as u64) << 32) | (phys_size.height as u64);
+    if locked.last_manager_bounds.swap(mgr_bounds, Ordering::Relaxed) != mgr_bounds {
+      if let Some(mgr_wv) = app.get_webview("manager") {
+        let _ = mgr_wv.set_bounds(tauri::Rect {
+          position: tauri::PhysicalPosition::new(0, 0).into(),
+          size: tauri::PhysicalSize::new(phys_size.width, phys_size.height).into(),
+        });
+      }
     }
 
     let auto_approve = locked.store.settings.auto_approve;
@@ -3660,6 +3806,9 @@ impl SessionManager {
             size: tauri::PhysicalSize::new(right_phys, wv_height_phys).into(),
           });
           let _ = wv.show();
+          #[cfg(windows)]
+          platform::set_windows_webview_low_memory(&wv, false);
+          entry.visible.store(true, Ordering::Relaxed);
         }
       } else if keep_group_offscreen_win {
         Self::resume_warm_entry_if_needed(
@@ -3676,6 +3825,9 @@ impl SessionManager {
             size: tauri::PhysicalSize::new(park_w, park_h).into(),
           });
           let _ = wv.show();
+          #[cfg(windows)]
+          platform::set_windows_webview_low_memory(&wv, false);
+          entry.visible.store(true, Ordering::Relaxed);
         }
       } else if !keep_visible {
         if let Some(wv) = app.get_webview(&entry.webview_label) {
@@ -3692,7 +3844,11 @@ impl SessionManager {
               continue;
             }
           }
-          let _ = wv.hide();
+          if entry.visible.swap(false, Ordering::Relaxed) {
+            let _ = wv.hide();
+            #[cfg(windows)]
+            platform::set_windows_webview_low_memory(&wv, true);
+          }
         }
       }
     }
@@ -3701,6 +3857,7 @@ impl SessionManager {
     if group_work_behind {
       if let Some(mgr_wv) = app.get_webview("manager") {
         platform::raise_macos_webview_to_front(&mgr_wv);
+        locked.manager_on_top.store(true, Ordering::Relaxed);
       }
     }
 
@@ -3712,27 +3869,44 @@ impl SessionManager {
         .is_some_and(|s| extra_rects.contains_key(&s.account_key));
       if !active_in_extra {
         if let Some(acc_wv) = app.get_webview(&active_label) {
+          let active_entry = locked
+            .active_slot
+            .as_ref()
+            .and_then(|s| locked.warm_pool.get(&s.account_key));
           if locked.modal_active || right_phys <= 1 || wv_height_phys <= 1 {
+            if let Some(entry) = active_entry {
+              entry.visible.store(false, Ordering::Relaxed);
+            }
             let _ = acc_wv.hide();
-            Self::set_right_webview_input_frozen(&acc_wv, locked.modal_active);
+            #[cfg(windows)]
+            platform::set_windows_webview_low_memory(&acc_wv, true);
+            if locked.modal_active {
+              if let Some(entry) = active_entry {
+                entry.frozen.store(true, Ordering::Relaxed);
+              }
+              Self::set_right_webview_input_frozen(&acc_wv, true);
+            } else if active_entry.is_some_and(|entry| entry.frozen.swap(false, Ordering::Relaxed)) {
+              Self::set_right_webview_input_frozen(&acc_wv, false);
+            }
             if locked.modal_active && extra_rects.is_empty() {
               if let Some(mgr_wv) = app.get_webview("manager") {
                 platform::raise_desktop_webview_to_front(&mgr_wv);
+                locked.manager_on_top.store(true, Ordering::Relaxed);
                 let _ = mgr_wv.set_focus();
               }
             }
           } else {
-            if let Some(entry) = locked
-              .active_slot
-              .as_ref()
-              .and_then(|s| locked.warm_pool.get(&s.account_key))
-            {
+            let needs_unfreeze = if let Some(entry) = active_entry {
               Self::resume_warm_entry_if_needed(
                 app,
                 entry,
                 locked.webview_auto_approve_for_key(&entry.account_key, auto_approve),
               );
-            }
+              entry.visible.store(true, Ordering::Relaxed);
+              entry.frozen.swap(false, Ordering::Relaxed)
+            } else {
+              false
+            };
             let _ = acc_wv.set_bounds(tauri::Rect {
               position: tauri::PhysicalPosition::new(left_phys as i32, top_phys as i32).into(),
               size: tauri::PhysicalSize::new(right_phys, wv_height_phys).into(),
@@ -3740,16 +3914,28 @@ impl SessionManager {
             #[cfg(target_os = "macos")]
             platform::apply_macos_webview_bottom_corners(&acc_wv, 19.0);
             let _ = acc_wv.show();
+            #[cfg(windows)]
+            platform::set_windows_webview_low_memory(&acc_wv, false);
             platform::raise_desktop_webview_to_front(&acc_wv);
-            Self::set_right_webview_input_frozen(&acc_wv, false);
+            locked.manager_on_top.store(false, Ordering::Relaxed);
+            if needs_unfreeze {
+              Self::set_right_webview_input_frozen(&acc_wv, false);
+            }
           }
         }
       }
     } else if extra_rects.is_empty() {
       if let Some(mgr_wv) = app.get_webview("manager") {
-        platform::raise_desktop_webview_to_front(&mgr_wv);
+        #[cfg(not(target_os = "macos"))]
+        {
+          if !locked.manager_on_top.swap(true, Ordering::Relaxed) {
+            platform::raise_desktop_webview_to_front(&mgr_wv);
+          }
+        }
         #[cfg(target_os = "macos")]
         {
+          platform::raise_desktop_webview_to_front(&mgr_wv);
+          locked.manager_on_top.store(true, Ordering::Relaxed);
           if let Some(loading_label) =
             active_loading_label.filter(|_| right_phys > 1 && wv_height_phys > 1)
           {
@@ -3760,7 +3946,15 @@ impl SessionManager {
               });
               platform::apply_macos_webview_bottom_corners(&loading_wv, 19.0);
               let _ = loading_wv.show();
+              if let Some(entry) = locked
+                .active_slot
+                .as_ref()
+                .and_then(|s| locked.warm_pool.get(&s.account_key))
+              {
+                entry.visible.store(true, Ordering::Relaxed);
+              }
               platform::raise_desktop_webview_to_front(&mgr_wv);
+              locked.manager_on_top.store(true, Ordering::Relaxed);
             }
           }
         }
@@ -3782,26 +3976,38 @@ impl SessionManager {
           #[cfg(target_os = "macos")]
           platform::apply_macos_webview_bottom_corners(&wv, 14.0);
           let _ = wv.show();
+          #[cfg(windows)]
+          platform::set_windows_webview_low_memory(&wv, false);
+          entry.visible.store(true, Ordering::Relaxed);
           platform::raise_desktop_webview_to_front(&wv);
-          Self::set_right_webview_input_frozen(&wv, false);
+          locked.manager_on_top.store(false, Ordering::Relaxed);
+          if entry.frozen.swap(false, Ordering::Relaxed) {
+            Self::set_right_webview_input_frozen(&wv, false);
+          }
         }
       }
     }
     if extra_blocked {
       for (key, ..) in &locked.desktop_extra_webviews {
         if let Some(entry) = locked.warm_pool.get(key) {
-          if let Some(wv) = app.get_webview(&entry.webview_label) {
-            let _ = wv.hide();
+          if entry.visible.swap(false, Ordering::Relaxed) {
+            if let Some(wv) = app.get_webview(&entry.webview_label) {
+              let _ = wv.hide();
+              #[cfg(windows)]
+              platform::set_windows_webview_low_memory(&wv, true);
+            }
           }
         }
       }
       if extra_rects.is_empty() && (!has_active_committed || locked.modal_active) {
         if let Some(mgr_wv) = app.get_webview("manager") {
           platform::raise_desktop_webview_to_front(&mgr_wv);
+          locked.manager_on_top.store(true, Ordering::Relaxed);
           let _ = mgr_wv.set_focus();
         }
       }
     }
+    locked.desktop_layout_initialized.store(true, Ordering::Relaxed);
     true
   }
 
@@ -3823,6 +4029,8 @@ struct DesktopProbeResult {
   email: String,
   display_name: String,
   avatar: String,
+  avatar_motion_url: String,
+  avatar_working_motion_url: String,
   quota_text: String,
   quota_pct: Option<u8>,
   quota_detail: Option<QuotaDetail>,

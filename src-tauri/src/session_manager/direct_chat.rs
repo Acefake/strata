@@ -835,6 +835,7 @@ impl SessionManager {
   #[cfg(desktop)]
   fn park_direct_page(app: &AppHandle, locked: &mut InnerState, key: &AccountKey) {
     let Some(entry) = locked.warm_pool.get_mut(key) else { return };
+    entry.last_used_ms = now_ms();
     if let Some(popup) = entry.popup_label.take().and_then(|label| app.get_webview_window(&label)) {
       let _ = popup.close();
     }
@@ -945,7 +946,7 @@ impl SessionManager {
       provider_id: provider_id.clone(),
       uuid: uuid.clone(),
     };
-    let (needs_switch, is_authed, snap) = {
+    let (needs_switch, is_authed, title_update, snap) = {
       let mut locked = self.inner.lock().await;
       let idx = locked
         .store
@@ -967,14 +968,51 @@ impl SessionManager {
         .as_ref()
         .is_some_and(|s| s.account_key == key);
       let mut restored = false;
+      let mut title_update: Option<(u64, String)> = None;
       let is_authed = locked.store.accounts[idx].auth_state == AuthState::Authenticated;
       let alias = locked.store.accounts[idx].alias.clone();
       if enabled {
         #[cfg(desktop)]
         {
-          Self::park_direct_page(app, &mut locked, &key);
+          let can_drop_uncommitted = !locked.in_flight_group_members.contains_key(&key)
+            && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key);
           if is_active {
+            let committed_now = if let Some(slot) = locked.active_slot.as_mut() {
+              if !slot.committed {
+                slot.committed = true;
+                self.active_view_id.store(slot.view_instance_id, Ordering::SeqCst);
+                true
+              } else {
+                false
+              }
+            } else {
+              false
+            };
+            if committed_now {
+              let seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
+              let short_name = resolve_provider(&provider_id)
+                .map(|s| s.info.short_name)
+                .unwrap_or_else(|| provider_id.as_str().to_string());
+              title_update = Some((seq, format!("{short_name} · {alias}")));
+            }
+            if can_drop_uncommitted
+              && locked.warm_pool.get(&key).is_some_and(|e| !e.paint_ready)
+            {
+              if let Some(entry) = locked.warm_pool.remove(&key) {
+                Self::close_warm_entry_deferred(app, entry);
+              }
+            } else {
+              Self::park_direct_page(app, &mut locked, &key);
+            }
             Self::apply_desktop_layout_locked(app, &locked);
+          } else if can_drop_uncommitted
+            && locked.warm_pool.get(&key).is_some_and(|e| !e.paint_ready)
+          {
+            if let Some(entry) = locked.warm_pool.remove(&key) {
+              Self::close_warm_entry_deferred(app, entry);
+            }
+          } else {
+            Self::park_direct_page(app, &mut locked, &key);
           }
         }
         locked.pending_open_urls.remove(&key);
@@ -995,8 +1033,14 @@ impl SessionManager {
         locked.persist_metadata()?;
       }
       let snap = Self::snapshot_from_locked(&locked);
-      (is_active && !restored, is_authed, snap)
+      (is_active && !restored, is_authed, title_update, snap)
     };
+    #[cfg(desktop)]
+    if let Some((seq, title)) = title_update {
+      self.spawn_set_main_title(app, seq, title);
+    }
+    #[cfg(not(desktop))]
+    let _ = title_update;
     if provider_id.is_dot() && !enabled {
       self.cancel_pending_dot_oauth_for_uuid(&uuid);
     }

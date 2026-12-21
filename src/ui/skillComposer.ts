@@ -29,13 +29,8 @@ export function orderedSkills(state: ManagerSnapshot) {
     data.recent.includes(s.id) ? data.recent.indexOf(s.id) : 100;
   return skills.sort((a, b) => order(a) - order(b));
 }
-export function skillBar(state: ManagerSnapshot) {
-  const skills = orderedSkills(state);
-  const pins = library()
-    .pins.map((id) => skills.find((s) => s.id === id))
-    .filter((s): s is Skill => !!s);
-  return `<div class="sk-bar"><div class="sk-pins">${pins.map((s) => `<button type="button" data-pick-skill="${escapeHtml(s.id)}" title="${escapeHtml(s.title)}">${skillIcon(s.id)}<span>${escapeHtml(s.title)}</span></button>`).join("")}</div>
-  <button type="button" data-more-skills>${skillIcon("more")}${t("更多技能")} ›</button></div>`;
+export function skillBar(_state: ManagerSnapshot) {
+  return `<div class="sk-bar"><button type="button" data-more-skills title="${t("技能")}">${skillIcon("skill")}<span>${t("技能")}</span></button></div>`;
 }
 export function welcome(state: ManagerSnapshot) {
   const skills = orderedSkills(state);

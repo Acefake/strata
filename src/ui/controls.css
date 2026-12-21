@@ -20,8 +20,8 @@
 }
 [data-density="compact"] #app { --control-h: 30px; --control-small: 26px; }
 #app .wx-mobile { --control-h: 40px; --control-small: 34px; --control-font: 14px; }
-#app .wx-desktop :is(.glass-topbar,.wx-left-rail) { background: var(--chrome); border: 0; }
-#app .wx-desktop .wx-workspace-body { background: var(--canvas); }
+#app .wx-desktop :is(.glass-topbar,.wx-left-rail) { background: var(--sidebar); border: 0; }
+#app .wx-desktop .wx-workspace-body { background: var(--sidebar); }
 #app :is(button, input, select, textarea) { font-family: inherit; letter-spacing: normal; }
 #app button:disabled { cursor: not-allowed; }
 #app :is(.btn,.wx-btn,.wx-pill-btn,.mini-btn,.wx-tool-chip,.wx-toolbar-chip,.wx-drawer-btn,
@@ -83,7 +83,7 @@
 #app :is(.wx-search-box,.wx-mob-search-bar) { gap: var(--control-gap); color: var(--secondary); }
 #app :is(input:not([type]),input[type="text"],input[type="search"],input[type="password"],
   input[type="email"],input[type="url"],input[type="number"],input[type="tel"],textarea,select):not(
-  .wx-search-input,.mobile-search-input,.group-chat-input,:where(#settings-search),.appearance-custom-color-input) {
+  .wx-search-input,.mobile-search-input,.group-chat-input,.sk-search-input,.sk-source-input,:where(#settings-search),.appearance-custom-color-input) {
   background-color: transparent;
   border: 1px solid var(--field-line);
   border-radius: var(--control-r);
@@ -167,7 +167,7 @@
   flex-wrap: wrap;
 }
 /* Only variable-length lists wrap. Fixed choices share the full track equally. */
-#app :is(.sync-tabs,.settings-tabs,.knowledge-tabs,.account-auth-tabs,.pool-source-tabs,
+#app :is(.sync-tabs,.settings-tabs,.knowledge-tabs,.pool-source-tabs,
   .xiaodou-login-tabs,.self-hosted-mode-tabs,.cloud-provider-tabs,.pool-tabs-row) {
   align-items: stretch;
   gap: 3px;
@@ -178,7 +178,7 @@
   margin: 0 0 10px;
   box-shadow: none;
 }
-#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.pool-source-tab,
   .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn) {
   flex: 0 1 auto;
   min-height: var(--control-small);
@@ -192,7 +192,7 @@
   font-weight: 500;
   text-align: center;
 }
-#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+#app :is(.sync-tab-btn,.settings-tab-btn,.knowledge-tab,.pool-source-tab,
   .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn):not(.active):enabled:hover {
   background: var(--hover);
   color: var(--ink);
@@ -231,7 +231,7 @@
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
 }
-#app :is(.sync-tabs,.xiaodou-login-tabs,.account-auth-tabs,.self-hosted-mode-tabs,.cloud-provider-tabs,
+#app :is(.sync-tabs,.xiaodou-login-tabs,.self-hosted-mode-tabs,.cloud-provider-tabs,
   .pool-source-tabs,.settings-shell .appearance-seg,.account-form > .settings-tabs) > button {
   min-width: 0;
   white-space: normal;
@@ -303,7 +303,7 @@
 #app :is(.sync-section,.sync-account-picker,.sync-collapse-box,.cloud-cfg-box,.webdav-auto-box,
   .self-hosted-auth-card,.sync-account-picker-list,.pool-source-box,.pool-account-list,.pool-test-list,
   .relay-proxy-card,.appearance-section,.bridge-settings-card,.cu-settings-box,.mcp-section-box,
-  .account-panel-section,.notify-sound-panel,.wx-drawer-card,.wx-drawer-context-box,.note-preview-box,
+  .notify-sound-panel,.wx-drawer-card,.wx-drawer-context-box,.note-preview-box,
   .skill-card,.skill-editor-box,.ext-agent-card,.group-picker-section,.cookie-import-section,
   .cue-subroles-box,.wx-pool-card,.dash-kpi-card) {
   background: transparent;
@@ -328,7 +328,7 @@
   .wx-toolbar-chip,.wx-drawer-btn,.wx-limit-switch-btn,.preset-chip,.skill-preset-chip,
   .notify-preset-btn,.inline-relogin-btn,.workflow-mode-btn,.workflow-hop-btn,.group-target-chip,
   .wx-chat-filter-pill,.wx-mode-opt,.glass-seg-btn,.appearance-seg-btn,.sync-tab-btn,.settings-tab-btn,
-  .knowledge-tab,.account-auth-tab,.pool-source-tab,.xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn,
+  .knowledge-tab,.pool-source-tab,.xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn,
   .lg-topbar-chip,.download-toast-action,.desktop-control-stop-btn,.md-copy-code-btn,.wx-deliv-pill,
   .cue-agent-pill-btn,.group-task-summary-act,.group-task-summary-manage,.inline-rename-link) {
   display: inline-flex;
@@ -368,43 +368,68 @@
 #app .workspace-nav [data-desktop-tab="agents"] { position: relative; }
 
 /* WorkspaceDialog lifts the title out of the card into its shared caption. */
+#app .workspace-dialog:has(.brain-modal-card) {
+  border-radius: 16px;
+}
 #app .workspace-dialog:has(.brain-modal-card) .dialog-caption {
-  height: 58px;
-  padding-left: 20px;
+  height: 56px;
+  padding: 0 18px 0 24px;
 }
 #app .workspace-dialog:has(.brain-modal-card) .dialog-caption h2 {
-  background: url("/logos/brain.svg") no-repeat left center / 34px 34px;
-  padding-left: 44px;
-  line-height: 38px;
-  font-size: 17px;
+  background: url("/logos/brain.svg") no-repeat left center / 28px 28px;
+  padding-left: 38px;
+  line-height: 32px;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
 }
 #app .wx-desktop .workspace-dialog .brain-modal-card {
-  width: min(660px, calc(100vw - 48px));
-  max-height: calc(100dvh - 108px);
-  padding: 0 22px 16px;
-  gap: 12px;
+  width: min(680px, calc(100vw - 48px));
+  max-height: calc(100dvh - 104px);
+  padding: 0 24px 18px;
+  gap: 14px;
   overflow: hidden;
 }
-#app .brain-modal-card > .modal-desc { margin: 0; color: var(--secondary); }
+#app .brain-modal-card > .modal-desc {
+  margin: -4px 0 0;
+  font-size: 13px;
+  color: var(--secondary);
+}
 #app .brain-modal-card .settings-tabs {
   flex: none;
   align-self: flex-start;
   max-width: 100%;
   margin: 0;
+  padding: 3px;
+  background: var(--wash);
+  border-radius: 10px;
+  gap: 2px;
 }
-#app .brain-modal-card .settings-tab-btn { flex: none; }
-#app .brain-modal-card .settings-tab-btn.active { color: var(--primary); font-weight: 600; }
+#app .brain-modal-card .settings-tab-btn {
+  flex: none;
+  padding: 5px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--secondary);
+}
+#app .brain-modal-card .settings-tab-btn.active {
+  background: var(--canvas);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
 #app .brain-modal-card .settings-tab-body {
   flex: 1 1 auto;
   min-width: 0;
   padding-block: 4px;
-  gap: 12px;
+  gap: 14px;
 }
 #app .brain-modal-card :is(.brain-accounts h3,.brain-api-heading) {
   margin: 0;
   font-size: 13px;
-  line-height: 1.55;
-  font-weight: 600;
+  line-height: 1.5;
+  font-weight: 650;
   color: var(--ink);
 }
 #app .brain-accounts .setting-field-head {
@@ -414,52 +439,94 @@
   gap: 8px;
   flex-wrap: wrap;
 }
-#app .brain-accounts h3 { flex: 1 1 280px; }
+#app .brain-accounts h3 { flex: 1 1 240px; }
 #app .brain-account-actions { display: flex; gap: 6px; }
+#app .brain-accounts .preset-chips {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+}
 #app .brain-accounts .brain-account {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: var(--canvas);
   cursor: pointer;
   max-width: 100%;
+  transition: background 0.14s ease, border-color 0.14s ease;
 }
-#app .brain-account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#app .brain-account input { margin: 0; accent-color: var(--primary); }
-#app .brain-accounts .brain-account:has(:checked),
+#app .brain-accounts .brain-account:hover {
+  background: var(--hover);
+}
+#app .brain-account span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#app .brain-account input { margin: 0; accent-color: var(--primary); flex-shrink: 0; }
+#app .brain-accounts .brain-account:has(:checked) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--primary) 6%, var(--canvas));
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--rule));
+  box-shadow: none;
+}
 #app .brain-modal-card .skill-preset-chip.active {
   color: var(--primary);
-  background: color-mix(in srgb, var(--primary) 10%, var(--canvas));
+  background: color-mix(in srgb, var(--primary) 9%, var(--canvas));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 32%, transparent);
 }
 #app .brain-modal-card .brain-api-heading {
-  padding-top: 15px;
+  padding-top: 16px;
   border-top: 1px solid var(--rule);
 }
 #app .brain-modal-card .skill-presets-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   margin: 0;
 }
-#app .brain-modal-card .skill-presets-label { grid-column: 1 / -1; }
-#app .brain-modal-card .skill-presets-row .skill-preset-chip:not(.icon-only) {
-  padding-inline: 4px;
+#app .brain-modal-card .skill-presets-label {
   font-size: 12px;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  color: var(--secondary);
+  margin-right: 2px;
 }
-#app .brain-field > label { color: var(--ink); margin: 0; font-weight: 500; }
+#app .brain-modal-card .skill-presets-row .skill-preset-chip:not(.icon-only) {
+  padding: 4px 11px;
+  min-height: 28px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--wash);
+  border: 1px solid transparent;
+}
+#app .brain-modal-card .skill-presets-row .skill-preset-chip:not(.icon-only):hover {
+  background: var(--picked);
+}
+#app .brain-field > label { color: var(--secondary); margin: 0; font-size: 13px; font-weight: 500; }
 #app .brain-field > :is(.modal-input,.ext-model-row) { min-width: 0; width: 100%; }
+#app .brain-modal-card .modal-input {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 2.5%, var(--canvas));
+  border-color: var(--rule);
+}
+#app .brain-modal-card .modal-input:focus {
+  background: var(--canvas);
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--rule));
+}
 #app .brain-modal-card .brain-footer {
   flex: none;
   flex-wrap: wrap;
   margin: 0;
   padding-top: 14px;
   border-top: 1px solid var(--rule);
+  align-items: center;
 }
-#app .brain-modal-card .brain-footer-left { flex-wrap: wrap; }
-#app .brain-modal-card .brain-footer-right { margin-left: auto; }
-#app .brain-modal-card .brain-footer-right .btn { min-width: 72px; }
+#app .brain-modal-card .brain-footer-left { flex-wrap: wrap; gap: 6px; }
+#app .brain-modal-card .brain-footer-right { margin-left: auto; gap: 8px; }
+#app .brain-modal-card .brain-footer-right .btn {
+  min-width: 76px;
+  border-radius: 10px;
+}
 @media (max-width: 480px) {
   #app .brain-modal-card .brain-footer { gap: 8px 4px; }
   #app .brain-modal-card .brain-footer-right .btn { min-width: 54px; padding-inline: 10px; }
@@ -468,12 +535,12 @@
 @media (min-width: 620px) {
   #app .wx-desktop .brain-field {
     display: grid;
-    grid-template-columns: 100px minmax(0,1fr);
+    grid-template-columns: 92px minmax(0,1fr);
     align-items: center;
-    gap: 6px 12px;
+    gap: 8px 12px;
   }
   #app .brain-field .ext-model-select { grid-column: 2; }
-  #app .wx-desktop .brain-field + .ext-cap-check { margin-left: 112px; }
+  #app .wx-desktop .brain-field + .ext-cap-check { margin-left: 104px; }
 }
 #app .wx-left-rail .rail-divider,
 #app .wx-left-rail .wx-rail-footer::before {
@@ -665,7 +732,7 @@
 #app :is(.wx-desktop,.wx-mobile) button:is(
   .wx-mode-opt,.appearance-seg-btn,.glass-seg-btn,.workflow-mode-btn,.workflow-hop-btn,
   .wx-toolbar-chip,.wx-chat-filter-pill,.wx-tool-chip,.group-target-chip,.target-category-badge,
-  .sync-tab-btn,.settings-tab-btn,.knowledge-tab,.account-auth-tab,.pool-source-tab,
+  .sync-tab-btn,.settings-tab-btn,.knowledge-tab,.pool-source-tab,
   .xiaodou-login-tab,.cloud-provider-tab,.pool-tab-btn,.skill-preset-chip,.notify-preset-btn,
   .mobile-sort-btn,.wx-plus-btn,.wx-drawer-corner-btn,.wx-pane-toggle-btn,.lightweight-toggle-btn,
   .lg-topbar-chip[aria-pressed],.wx-hdr-btn:not([id="group-knowledge-btn"]),.cue-agent-pill-btn

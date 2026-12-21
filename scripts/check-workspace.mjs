@@ -407,7 +407,7 @@ export async function checkAgentWorkspace(page) {
   await alert.waitFor({state:"hidden",timeout:4000});
   const input = page.locator(".aw-compose textarea");
   await input.fill("read",{timeout:4000});
-  await page.locator(".aw-compose button").click();
+  await page.locator(".aw-compose button.aw-primary").click();
   await page.locator(".aw-tools .aw-primary").click({timeout:4000});
   await page.getByText("Approved result").waitFor({timeout:4000});
   await page.getByRole("button", { name: "存为产物" }).click({timeout:4000});

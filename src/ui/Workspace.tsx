@@ -1,28 +1,30 @@
-import { Operations, type OperationsProps } from "../modules/operations/Operations";
-import { lazy, Suspense, type ReactNode } from "react";
+import type { OperationsProps } from "../modules/operations/Operations";
+import { lazy, memo, Suspense, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { flushSync } from "react-dom";
 import {
-  ChartNoAxesCombined, ArrowLeft, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
-  Bot, Command, Laptop, SlidersVertical, Minus, Plus, Square, UserRound, X,
+  ChartNoAxesCombined, MessagesSquare, NotebookPen, PanelLeft, ChevronLeft, Settings, Blocks,
+  Command, Laptop, SlidersVertical, Minus, Plus, Square, X,
 } from "lucide-react";
 import { t } from "../i18n";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { StatusBar } from "./StatusBar";
 import { HtmlRegion } from "./HtmlRegion";
 import { Notebook, type NotebookProps } from "./Notebook";
-import { SkillCenter, type SkillsProps } from "./SkillCenter";
+import type { SkillsProps } from "./SkillCenter";
 import "./utilities.css";
 
 import { Button, ListColumn, type ColumnProps } from "./Controls";
 
 const AgentWorkspace = lazy(() => import("../agent-workspace/AgentWorkspace").then(m => ({ default: m.AgentWorkspace })));
+const Operations = lazy(() => import("../modules/operations/Operations").then(m => ({ default: m.Operations })));
+const SkillCenter = lazy(() => import("./SkillCenter").then(m => ({ default: m.SkillCenter })));
 
 type Bar = {
   platform: string; logo: string; tab: string; tabs: { id: string; label: string }[];
   split: string; remoteCount: number;
   mcp: React.ComponentProps<typeof StatusBar>;
-  loggedIn: boolean; username: string; pro: boolean; update: boolean;
+  update: boolean;
   onTab: (id: string) => void;
   listVisible: boolean; listToggle: boolean; expandLeft: boolean;
   rail: {
@@ -54,41 +56,45 @@ function ConversationTabs({ bar }: { bar: Bar }) {
   </nav>;
 }
 
-function NavigationRail({ bar, revision }: { bar: Bar; revision: number }) {
+const HtmlSlot = memo(function HtmlSlot({ html, as = "div" }: { html: string; as?: "div" | "span" }) {
+  return as === "span"
+    ? <span className="contents" dangerouslySetInnerHTML={{ __html: html }}/>
+    : <div className="contents" dangerouslySetInnerHTML={{ __html: html }}/>;
+});
+
+const RailNavHtml = memo(function RailNavHtml({ label, html }: { label: string; html: string }) {
+  return <nav className="wx-rail-nav" aria-label={label} dangerouslySetInnerHTML={{ __html: html }}/>;
+});
+
+function NavigationRail({ bar }: { bar: Bar }) {
   const { rail, tab, onTab } = bar;
-  const account = bar.loggedIn ? t("管理叠境账号：{0}", bar.username) : t("登录或注册叠境账号");
+  const messagesActive = tab === "contacts" || (tab === "chats" && (rail.filter === "all" || rail.filter === "group"));
   const shortcut = bar.platform === "macos" ? "⌘K" : "Ctrl K";
   return <aside className="wx-rail wx-left-rail lg-dock-rail" data-wx-drag="1">
     <nav className="workspace-nav" aria-label={t("主导航")}>
       <Button id="glass-cmd-palette-btn" className="wx-rail-btn" icon={Command}
         label={t("打开快速命令与搜索") + " · " + shortcut}/>
-      {(!bar.listToggle || (tab !== "chats" && tab !== "contacts")) &&
-        <Button data-chat-filter="all" icon={ArrowLeft} className="wx-rail-btn" label={t("返回消息列表")}/>}
-      {([["agents", Bot, rail.computerUse ? t("Agent 工作台 · 电脑控制已开启") : t("Agent 工作台")], ["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
+      <Button data-chat-filter="all" icon={MessagesSquare} label={t("消息")} aria-pressed={messagesActive}
+        className={"wx-rail-btn" + (messagesActive ? " active" : "")}/>
+      {([["notes", NotebookPen, t("笔记本")], ["skills", Blocks, t("技能中心")], ["operations", ChartNoAxesCombined, t("运营中心")]] as const).map(([id, icon, label]) =>
         <Button key={id} icon={icon} label={label} data-desktop-tab={id} aria-pressed={tab === id}
-          className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)}>
-          {id === "agents" && rail.computerUse && <span className="brain-rail-dot" aria-hidden="true"/>}
-        </Button>)}
+          className={"wx-rail-btn" + (tab === id ? " active" : "")} onClick={() => onTab(id)} />)}
       <span className="rail-divider" aria-hidden="true"/>
     </nav>
-    {rail.domainSwitchHtml && <div key={"domain-" + revision} className="contents" dangerouslySetInnerHTML={{__html: rail.domainSwitchHtml}}/>}
-    <nav key={revision} className="wx-rail-nav" aria-label={rail.navAriaLabel} dangerouslySetInnerHTML={{__html: rail.navItemsHtml}}/>
-    {rail.pagerHtml && <div key={"pager-" + revision} className="contents" dangerouslySetInnerHTML={{__html: rail.pagerHtml}}/>}
+    {rail.domainSwitchHtml && <HtmlSlot html={rail.domainSwitchHtml}/>}
+    <RailNavHtml label={rail.navAriaLabel} html={rail.navItemsHtml}/>
+    {rail.pagerHtml && <HtmlSlot html={rail.pagerHtml}/>}
     <div className="wx-rail-footer">
       {rail.configurable && <Button id="chat-filter-config-btn" icon={SlidersVertical}
         label={t("自定义分类显示与排序")} className="wx-rail-util-btn"/>}
       <Button id="settings-btn" icon={Settings} label={rail.settingsTitle} className="wx-rail-util-btn">
         {rail.warn && <span className="warn-dot" aria-hidden="true"/>}
       </Button>
-      <Button id="open-account-btn" className="wx-rail-util-btn rail-account" label={account} icon={UserRound}>
-        {bar.loggedIn && <span className="rail-initial">{bar.username[0]?.toUpperCase() || "U"}</span>}
-        {bar.pro && bar.loggedIn && <span className="rail-online" aria-hidden="true"/>}
-      </Button>
     </div>
   </aside>;
 }
 
-function TitleBar({ bar, revision }: { bar: Bar; revision: number }) {
+function TitleBar({ bar }: { bar: Bar }) {
   return <header className="glass-topbar" data-wx-drag="1">
     <div className="glass-topbar-left" data-wx-drag="1">
       <span className="inline-flex" role="img" aria-label={t("叠境")} dangerouslySetInnerHTML={{__html: bar.logo}} />
@@ -98,7 +104,7 @@ function TitleBar({ bar, revision }: { bar: Bar; revision: number }) {
         {bar.tabs.map(tab => <Button key={tab.id} data-desktop-tab={tab.id}
           className={bar.tab === tab.id ? "lg-topbar-chip active" : "lg-topbar-chip"}
           aria-pressed={bar.tab === tab.id} onClick={() => bar.onTab(tab.id)}>{tab.label}</Button>)}
-        {bar.split && <span key={revision} className="contents" dangerouslySetInnerHTML={{__html: bar.split}} />}
+        {bar.split && <HtmlSlot as="span" html={bar.split} />}
       </nav>
       {bar.remoteCount > 0 && <span className="inline-flex items-center gap-[4px]"><Laptop size={16}/>{bar.remoteCount}</span>}
     </div>
@@ -160,26 +166,28 @@ function Workspace({ agentSettings, agentMarkdown,bar, column, notebook, operati
   return <div className={shell}>
     {bar && <>
       {bar.platform === "windows" && <div className="wx-top-edge-drag" data-wx-drag="1" aria-hidden="true"/>}
-      {showTitleBar && <TitleBar bar={bar} revision={revision}/>}
+      {showTitleBar && <TitleBar bar={bar}/>}
     </>}
     {bar ? <div className="wx-workspace-body" data-workspace-tab={bar.tab}>
-      <NavigationRail bar={bar} revision={revision}/>
-      {column && <ListColumn {...column} revision={revision} key={bar.tab}
-        navigation={(bar.tab === "chats" || bar.tab === "contacts") && <ConversationTabs bar={bar}/>}/>}
-      {column && bar.listToggle && <div className="list-edge">
-        <Button className="list-toggle" data-toggle-desktop-pane="list" icon={ChevronLeft}
-          label={bar.listVisible ? t("收起左侧列表") : t("展开左侧列表")} aria-expanded={bar.listVisible}/>
-      </div>}
-      {content && stage}
-      {notebook && <Notebook key={"notes-" + revision} {...notebook}/>}
-      {operations && <Operations {...operations}/>}
-      {bar.tab === "agents" && <Suspense fallback={<p>正在加载工作台…</p>}><AgentWorkspace onSettings={agentSettings} markdown={agentMarkdown??(()=> "")}/></Suspense>}
-      {skills && <SkillCenter {...skills}/>}
-      {empty && <AccountEmpty key={revision} provider={empty}/>}
-      {right && fragment("right", right)}
+      <NavigationRail bar={bar}/>
+      <div className="wx-content-frame">
+        {column && <ListColumn {...column} revision={revision} key={bar.tab}
+          navigation={(bar.tab === "chats" || bar.tab === "contacts") && <ConversationTabs bar={bar}/>}/>}
+        {column && bar.listToggle && <div className="list-edge">
+          <Button className="list-toggle" data-toggle-desktop-pane="list" icon={ChevronLeft}
+            label={bar.listVisible ? t("收起左侧列表") : t("展开左侧列表")} aria-expanded={bar.listVisible}/>
+        </div>}
+        {content && stage}
+        {notebook && <Notebook key={"notes-" + revision} {...notebook}/>}
+        {operations && <Suspense fallback={null}><Operations {...operations}/></Suspense>}
+        {bar.tab === "agents" && <Suspense fallback={<p>正在加载工作台…</p>}><AgentWorkspace onSettings={agentSettings} markdown={agentMarkdown??(()=> "")}/></Suspense>}
+        {skills && <Suspense fallback={null}><SkillCenter {...skills}/></Suspense>}
+        {empty && <AccountEmpty key={revision} provider={empty}/>}
+        {right && fragment("right", right)}
+      </div>
     </div> : stage}
     {bar && <StatusBar {...bar.mcp}/>}
-    {overlays && fragment("overlays", overlays)}
+    {overlays && <HtmlSlot html={overlays}/>}
     {dialog && <WorkspaceDialog key={dialogKey} html={dialog} onClose={onClose} blocked={blocked}/>}
   </div>;
 }

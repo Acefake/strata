@@ -1,64 +1,280 @@
-.ops .sk-page {
-  max-width: 980px;
+.operations-host {
+  display: flex;
+  container-type: inline-size;
+  --bg: var(--canvas);
+  --side: var(--control-fill);
+  --ops-surface: var(--control-fill);
+  --fg: var(--ink);
+  --dim: var(--secondary);
+  --line: var(--rule);
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
 }
-.ops section {
-  padding: 18px;
-  border-radius: 14px;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  margin: 14px 0;
+.operations-host > .ops-list-edge {
+  position: relative;
+  flex: 0 0 0;
+  align-self: stretch;
+  z-index: 6;
 }
-.ops .ops-line {
+.operations-host .ops-list-edge::before {
+  content: "";
+  position: absolute;
+  inset: 0 -4px 0 auto;
+  width: 6px;
+}
+.operations-host .ops-sidebar.is-collapsed + .ops-list-edge::before {
+  width: 14px;
+  inset: 0 auto 0 0;
+}
+.operations-host .ops-list-edge .list-toggle {
+  position: absolute;
+  top: 50%;
+  right: -9px;
+  left: auto;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 18px;
+  min-width: 18px;
+  max-width: none;
+  height: 40px;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  box-shadow: 0 1px 6px #0002;
+  cursor: pointer;
+  opacity: 0;
+}
+.operations-host .ops-sidebar.is-collapsed + .ops-list-edge .list-toggle {
+  left: 4px;
+  right: auto;
+  opacity: 1;
+}
+.operations-host .ops-list-edge .list-toggle svg {
+  width: 14px;
+  height: 14px;
+}
+.operations-host .ops-list-edge .list-toggle[aria-expanded="false"] svg {
+  transform: rotate(180deg);
+}
+.operations-host .ops-sidebar:hover + .ops-list-edge .list-toggle,
+.operations-host .ops-list-edge:hover .list-toggle,
+.operations-host .ops-list-edge .list-toggle:focus-visible {
+  opacity: 1;
+}
+.operations-host .ops-list-edge .list-toggle:hover {
+  background: var(--hover);
+  box-shadow: 0 1px 7px #0003;
+}
+@media (hover: none) {
+  .operations-host .ops-list-edge .list-toggle {
+    opacity: 1;
+  }
+}
+
+#app .ops {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.5;
+}
+#app .ops .ops-stage-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  min-height: 54px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--canvas);
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin: 12px 0;
+  gap: 10px;
 }
-.ops .ops-line > :first-child {
+#app .ops .ops-stage-head h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+#app .ops .ops-stage-body {
+  max-width: 960px;
+  padding: 20px 24px 36px;
+}
+#app .ops .ops-card {
+  padding: 16px 20px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: transparent;
+  margin: 0 0 14px;
+}
+#app .ops .ops-workspace-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
+  background: transparent;
+  margin: 0 0 18px;
+}
+#app .ops .ops-workspace-status {
+  color: var(--secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+#app .ops .ops-workspace-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#app .ops .ops-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, #ca5348 30%, transparent);
+  background: color-mix(in srgb, #ca5348 8%, var(--canvas));
+  color: #ca5348;
+  margin: 0 0 14px;
+}
+#app .ops .ops-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 12px;
+}
+#app .ops .ops-line:last-child {
+  margin-bottom: 0;
+}
+#app .ops .ops-line > :first-child {
   margin-right: auto;
 }
-.ops .ops-line b {
+#app .ops .ops-line b {
   font-size: 18px;
   font-weight: 550;
   font-variant-numeric: tabular-nums;
 }
-.ops p,
-.ops .ops-line span {
+#app .ops p,
+#app .ops .ops-line span {
   color: var(--secondary);
   font-size: 13px;
   line-height: 1.6;
-  margin: 6px 0;
+  margin: 6px 0 0;
 }
-.ops p[role="alert"] {
+#app .ops p[role="alert"] {
   color: #ca5348;
 }
-.ops article {
+#app .ops article {
   padding: 16px 0;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-bottom: 1px solid var(--rule);
   overflow-wrap: anywhere;
 }
-.ops :is(textarea, select, input:not([hidden])) {
-  box-sizing: border-box;
-  background: var(--hover);
-  color: inherit;
+#app .ops button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  padding: 5px 12px;
+  border-radius: var(--control-r);
   font: inherit;
-  padding: 8px;
-  border: none;
-  border-radius: 8px;
+  font-size: var(--control-font);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ink);
+  background: var(--control-fill);
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#app .ops button:hover:not(:disabled) {
+  background: var(--picked);
+}
+#app .ops button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+#app .ops .ops-workspace-bar button {
+  background: var(--control-fill);
+  border-color: transparent;
+}
+#app .ops .ops-workspace-bar button:hover:not(:disabled) {
+  background: var(--picked);
+}
+#app .ops button.ops-primary {
+  background: var(--primary);
+  color: var(--on-action);
+  border-color: transparent;
+  padding: 5px 14px;
+}
+#app .ops button.ops-primary:hover:not(:disabled) {
+  background: var(--primary);
+  opacity: 0.86;
+}
+#app .ops button svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  stroke-width: 1.8;
+}
+#app .ops :is(textarea, select, input:not([hidden])) {
+  box-sizing: border-box;
+  min-height: var(--control-h);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--control-font);
+  padding: 6px 10px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-r);
   max-width: 100%;
 }
-.ops textarea {
+#app .ops :is(textarea, select, input:not([hidden])):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--primary) 12%, transparent);
+  border-color: var(--primary);
+}
+#app .ops textarea {
   width: 100%;
-  margin: 14px 0;
-  min-height: 72px;
+  margin: 12px 0;
+  min-height: 76px;
   resize: vertical;
 }
-.ops-frames {
+#app .ops label {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--secondary);
+}
+#app .ops-frames {
   display: flex;
   gap: 6px;
-  margin-top: 16px;
+  margin-top: 14px;
 }
-.ops-frames img {
+#app .ops-frames img {
   min-width: 0;
   flex: 1;
   height: 110px;
@@ -66,41 +282,18 @@
   background: #111;
   border-radius: 6px;
 }
-.ops-chart {
+#app .ops-chart {
   height: 88px;
   display: flex;
   align-items: flex-end;
   gap: 4px;
   margin: 18px 0 8px;
 }
-.ops-chart i {
-  background: #36ac88;
+#app .ops-chart i {
+  background: var(--primary);
   flex: 1;
   max-width: 36px;
   border-radius: 4px 4px 0 0;
-}
-#app .ops button.ops-primary {
-  background: var(--primary);
-  color: var(--on-action);
-  padding: 9px 16px;
-}
-.operations-host {
-  display: flex;
-  container-type: inline-size;
-  --bg: var(--canvas);
-  --side: var(--sidebar);
-  --fg: var(--ink);
-  --dim: var(--secondary);
-  --line: var(--rule);
-  background: var(--canvas);
-  color: var(--ink);
-  font-size: 14px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
 }
 #app #brain-asr-btn {
   flex: none;

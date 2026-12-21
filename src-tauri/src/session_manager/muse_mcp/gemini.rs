@@ -248,6 +248,38 @@ mod tests {
   }
 
   #[test]
+  fn gemini_modes_cache_roundtrip_and_validation() {
+    let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let id = "cache-test-acct";
+    let path = modes_cache_path(&dir, id);
+    assert!(load_cached_modes(&path).is_none());
+
+    let valid = Modes {
+      chat: true,
+      task: true,
+      agent: false,
+      checked_at_ms: now_ms(),
+    };
+    write_config(&path, &valid, true).unwrap();
+    let loaded = load_cached_modes(&path).unwrap();
+    assert!(loaded.chat && loaded.task && !loaded.agent);
+    assert_eq!(loaded.checked_at_ms, valid.checked_at_ms);
+
+    clear_cached_modes(&dir, id);
+    assert!(!path.exists());
+    assert!(load_cached_modes(&path).is_none());
+
+    fs::write(&path, r#"{"chat":false,"task":true,"agent":false,"checkedAtMs":1}"#).unwrap();
+    assert!(load_cached_modes(&path).is_none());
+    fs::write(&path, r#"not-json"#).unwrap();
+    assert!(load_cached_modes(&path).is_none());
+
+    fs::remove_file(&path).unwrap();
+    fs::remove_dir(&dir).unwrap();
+  }
+
+  #[test]
   fn gemini_arguments_and_origin() {
     assert!(is_gemini("https://gemini.google.com/app"));
     assert!(!is_gemini("https://gemini.google.com.example.org"));
@@ -569,7 +601,10 @@ impl Service {
         let page = Page::open(mgr, app, &key).await?;
         page.wait(json!({"op":"bootstrap"}), 20, "session_not_ready").await?;
         let (reply, modes) = tokio::join!(page.wait(json!({"op":"usage"}), 12, "usage_timeout"), page.modes());
-        self.pool.lock().await.entry(key.uuid.clone()).or_default().modes = modes.ok();
+        if let Ok(ref m) = modes {
+          let dir = mgr.app_data_dir().await;
+          store_cached_modes(mgr, &dir, &key.uuid, m).await;
+        }
         Quota::parse(&reply?, now_ms())
       };
       let result = tokio::time::timeout(Duration::from_secs(35), read)
@@ -732,7 +767,7 @@ impl Dispatch {
   }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Modes {
   chat: bool,
@@ -780,10 +815,109 @@ pub(crate) async fn drawer_quota(mgr: &SessionManager, app: &AppHandle, uuid: St
   }).await.map_err(|_| "usage_timeout")?
 }
 
-async fn probe_modes(mgr: &SessionManager, app: &AppHandle, key: &AccountKey) -> Result<Modes> {
+static MODES_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Modes>>> =
+  std::sync::OnceLock::new();
+static MODES_PROBE_LOCKS: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+  std::sync::OnceLock::new();
+
+fn modes_cache_map() -> &'static std::sync::Mutex<HashMap<String, Modes>> {
+  MODES_CACHE.get_or_init(Default::default)
+}
+
+fn modes_probe_lock(uuid: &str) -> Arc<Mutex<()>> {
+  let mut map = MODES_PROBE_LOCKS
+    .get_or_init(Default::default)
+    .lock()
+    .unwrap();
+  map.entry(uuid.to_string()).or_default().clone()
+}
+
+fn modes_cache_path(dir: &Path, uuid: &str) -> PathBuf {
+  dir.join(format!("gemini-modes-cache-{uuid}.json"))
+}
+
+fn load_cached_modes(path: &Path) -> Option<Modes> {
+  fs::read(path)
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<Modes>(&bytes).ok())
+    .filter(|modes| modes.chat)
+}
+
+async fn read_cached_modes(mgr: &SessionManager, dir: &Path, uuid: &str) -> Option<Modes> {
+  if let Some(modes) = modes_cache_map().lock().ok().and_then(|m| m.get(uuid).cloned()) {
+    return Some(modes);
+  }
+  if let Some(service) = mgr.local_mcp.gemini_service() {
+    let from_pool = service.pool.lock().await.get(uuid).and_then(|d| d.modes.clone());
+    if let Some(modes) = from_pool {
+      if let Ok(mut map) = modes_cache_map().lock() {
+        map.insert(uuid.to_string(), modes.clone());
+      }
+      return Some(modes);
+    }
+  }
+  if let Some(modes) = load_cached_modes(&modes_cache_path(dir, uuid)) {
+    if let Ok(mut map) = modes_cache_map().lock() {
+      map.insert(uuid.to_string(), modes.clone());
+    }
+    return Some(modes);
+  }
+  None
+}
+
+async fn store_cached_modes(mgr: &SessionManager, dir: &Path, uuid: &str, modes: &Modes) {
+  if let Ok(mut map) = modes_cache_map().lock() {
+    map.insert(uuid.to_string(), modes.clone());
+  }
+  if let Some(service) = mgr.local_mcp.gemini_service() {
+    service
+      .pool
+      .lock()
+      .await
+      .entry(uuid.to_string())
+      .or_default()
+      .modes = Some(modes.clone());
+  }
+  let path = modes_cache_path(dir, uuid);
+  let _ = write_config(&path, modes, !path.exists());
+}
+
+pub(crate) fn clear_cached_modes(dir: &Path, uuid: &str) {
+  if let Ok(mut map) = modes_cache_map().lock() {
+    map.remove(uuid);
+  }
+  let _ = fs::remove_file(modes_cache_path(dir, uuid));
+}
+
+fn is_view_stale(active_view: Option<(&std::sync::atomic::AtomicU64, u64)>) -> bool {
+  active_view.is_some_and(|(atom, id)| atom.load(Ordering::SeqCst) != id)
+}
+
+async fn probe_modes(
+  mgr: &SessionManager,
+  app: &AppHandle,
+  key: &AccountKey,
+  active_view: Option<(&std::sync::atomic::AtomicU64, u64)>,
+) -> Result<Modes> {
+  if is_view_stale(active_view) {
+    return Err("inactive_account");
+  }
   let page = Page::open(mgr, app, key).await?;
-  page.wait(json!({"op":"bootstrap"}), 20, "session_not_ready").await?;
-  page.modes().await
+  page
+    .wait_with_progress(json!({"op":"bootstrap"}), 20, "session_not_ready", None, active_view)
+    .await?;
+  if is_view_stale(active_view) {
+    return Err("inactive_account");
+  }
+  let data = page
+    .wait_with_progress(json!({"op":"modes"}), 10, "modes_timeout", None, active_view)
+    .await?;
+  Ok(Modes {
+    chat: true,
+    task: data["task"].as_bool().ok_or("protocol_changed")?,
+    agent: data["agent"].as_bool().ok_or("protocol_changed")?,
+    checked_at_ms: now_ms(),
+  })
 }
 
 fn preference(dir: &Path, key: &AccountKey) -> PathBuf {
@@ -798,11 +932,39 @@ fn saved_mode(path: &Path) -> String {
     .unwrap_or_else(|| "chat".into())
 }
 
+fn resolve_and_persist_mode(
+  mgr: &SessionManager,
+  key: &AccountKey,
+  pref_path: &Path,
+  saved: &str,
+  modes: &Modes,
+  select: Option<&str>,
+  cached: bool,
+) -> Result<Value> {
+  let preferred = select.unwrap_or_else(|| if modes.supports(saved) { saved } else { "chat" });
+  if !modes.supports(preferred) {
+    return Err("unsupported_mode");
+  }
+  if preferred != saved {
+    let pending = mgr.direct_inflight_cancels.lock().map_err(|_| "account_busy")?;
+    if pending
+      .keys()
+      .any(|(provider, id, _)| provider == &key.provider_id && id == &key.uuid)
+    {
+      return Err("account_busy");
+    }
+    write_config(pref_path, &preferred, !pref_path.exists())?;
+  }
+  Ok(json!({"modes":modes,"preferred":preferred,"cached":cached}))
+}
+
 pub(crate) async fn account_modes(
   mgr: &SessionManager,
   app: &AppHandle,
   uuid: String,
   select: Option<String>,
+  allow_probe: bool,
+  force_refresh: bool,
 ) -> Result<Value> {
   let key = AccountKey {
     provider_id: crate::providers::ProviderId::parse("gemini").ok_or("invalid_provider")?,
@@ -824,31 +986,38 @@ pub(crate) async fn account_modes(
     {
       return Err("inactive_account");
     }
-    Ok((slot.view_instance_id, preference(&locked.app_data_dir, &key)))
+    Ok((
+      slot.view_instance_id,
+      locked.app_data_dir.clone(),
+      preference(&locked.app_data_dir, &key),
+    ))
   };
-  let (instance, path) = active().await?;
-  let modes = probe_modes(mgr, app, &key).await?;
+  let (instance, dir, pref_path) = active().await?;
+  let saved = saved_mode(&pref_path);
+  if !force_refresh {
+    if let Some(modes) = read_cached_modes(mgr, &dir, &key.uuid).await {
+      return resolve_and_persist_mode(mgr, &key, &pref_path, &saved, &modes, select.as_deref(), true);
+    }
+    if !allow_probe {
+      return Ok(json!({"modes":Value::Null,"preferred":saved,"cached":false}));
+    }
+  }
+  let lock = modes_probe_lock(&key.uuid);
+  let _guard = lock.lock().await;
   if active().await?.0 != instance {
     return Err("inactive_account");
   }
-  let saved = saved_mode(&path);
-  let preferred = select
-    .as_deref()
-    .unwrap_or_else(|| if modes.supports(&saved) { &saved } else { "chat" });
-  if !modes.supports(preferred) {
-    return Err("unsupported_mode");
-  }
-  if preferred != saved {
-    let pending = mgr.direct_inflight_cancels.lock().map_err(|_| "account_busy")?;
-    if pending
-      .keys()
-      .any(|(provider, id, _)| provider == &key.provider_id && id == &key.uuid)
-    {
-      return Err("account_busy");
+  if !force_refresh {
+    if let Some(modes) = read_cached_modes(mgr, &dir, &key.uuid).await {
+      return resolve_and_persist_mode(mgr, &key, &pref_path, &saved, &modes, select.as_deref(), true);
     }
-    write_config(&path, &preferred, !path.exists())?;
   }
-  Ok(json!({"modes":modes,"preferred":preferred}))
+  let modes = probe_modes(mgr, app, &key, Some((&mgr.active_view_id, instance))).await?;
+  store_cached_modes(mgr, &dir, &key.uuid, &modes).await;
+  if active().await?.0 != instance {
+    return Err("inactive_account");
+  }
+  resolve_and_persist_mode(mgr, &key, &pref_path, &saved, &modes, select.as_deref(), false)
 }
 
 struct Page {
@@ -990,7 +1159,7 @@ impl Page {
   }
 
   async fn wait(&self, action: Value, seconds: u64, timeout: &'static str) -> Result<Value> {
-    self.wait_with_progress(action, seconds, timeout, None).await
+    self.wait_with_progress(action, seconds, timeout, None, None).await
   }
 
   async fn wait_with_progress(
@@ -999,9 +1168,13 @@ impl Page {
     seconds: u64,
     timeout: &'static str,
     progress: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    active_view: Option<(&std::sync::atomic::AtomicU64, u64)>,
   ) -> Result<Value> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
     loop {
+      if is_view_stale(active_view) {
+        return Err("inactive_account");
+      }
       // The first navigation can replace about:blank while the probe is executing.
       let value = match self.step(action.clone()).await {
         Err("page_unresponsive") if action["op"] == "bootstrap" => json!({}),
@@ -1071,7 +1244,7 @@ impl Page {
       dispatch?;
     }
     let result = self
-      .wait_with_progress(json!({"op":"poll"}), 1200, "timeout_uncertain", progress)
+      .wait_with_progress(json!({"op":"poll"}), 1200, "timeout_uncertain", progress, None)
       .await;
     if matches!(result, Err("upload_failed" | "session_changed_before_send")) {
       submitted.store(false, Ordering::Release);
@@ -1147,6 +1320,10 @@ pub(crate) async fn check_session(
   page
     .wait(json!({"op":"bootstrap"}), 45, "请在 Gemini 网页检查登录状态")
     .await?;
+  if let Ok(m) = page.modes().await {
+    let dir = mgr.app_data_dir().await;
+    store_cached_modes(mgr, &dir, &key.uuid, &m).await;
+  }
   Ok(())
 }
 

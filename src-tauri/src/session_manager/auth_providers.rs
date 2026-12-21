@@ -2256,12 +2256,13 @@ impl SessionManager {
       }
 
       #[cfg(windows)]
-      if let Some(ref upstream) = proxy_url {
-        let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
-        builder = if effective.port().is_some() {
-          builder.proxy_url(effective)
-        } else {
+      {
+        builder = if let Some(ref upstream) = proxy_url {
+          let effective = crate::proxy_bridge::resolve_local_http_proxy(upstream)?;
+          // Wry ignores `.proxy_url()` on Windows whenever `additional_browser_args` is set.
           builder.additional_browser_args(&platform::windows_proxy_browser_args(&effective))
+        } else {
+          builder.additional_browser_args(platform::windows_account_base_browser_args())
         };
       }
 

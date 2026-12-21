@@ -323,31 +323,47 @@ pub mod studio {
     Ok(worker)
   }
   pub fn call(view: tauri::Webview, op: String, data: Option<Value>) -> Result<Value, String> {
-    let (tx, rx) = mpsc::channel();
-    {
-      let mut slot = WORKER.lock().unwrap();
-      if slot
-        .as_ref()
-        .is_none_or(|w| w.input.lock().unwrap().is_none())
-      {
-        *slot = Some(start(view)?);
-      }
-      let worker = slot.as_mut().unwrap();
-      worker.next += 1;
-      let id = worker.next;
-      worker.pending.lock().unwrap().insert(id, tx);
-      if let Err(e) = send(&worker.input, &json!({"id":id,"op":op,"data":data})) {
-        worker.pending.lock().unwrap().remove(&id);
-        return Err(e);
+    let can_retry_after_exit = matches!(op.as_str(), "load" | "services" | "thumbnail");
+    for attempt in 0..2 {
+      let (tx, rx) = mpsc::channel();
+      let reused = {
+        let mut slot = WORKER.lock().unwrap();
+        let needs_spawn = slot
+          .as_ref()
+          .is_none_or(|w| w.input.lock().unwrap().is_none());
+        if needs_spawn {
+          *slot = Some(start(view.clone())?);
+        }
+        let worker = slot.as_mut().unwrap();
+        worker.next += 1;
+        let id = worker.next;
+        worker.pending.lock().unwrap().insert(id, tx);
+        if let Err(e) = send(&worker.input, &json!({"id":id,"op":op,"data":data})) {
+          worker.pending.lock().unwrap().remove(&id);
+          if !needs_spawn && attempt == 0 {
+            *slot = None;
+            continue;
+          }
+          return Err(e);
+        }
+        !needs_spawn
+      };
+      match rx.recv() {
+        Ok(reply) => {
+          return match reply.get("error").and_then(Value::as_str) {
+            Some(e) => Err(e.to_string()),
+            None => Ok(reply["value"].clone()),
+          };
+        }
+        Err(_) if reused && can_retry_after_exit && attempt == 0 => {
+          let mut slot = WORKER.lock().unwrap();
+          *slot = None;
+          continue;
+        }
+        Err(_) => return Err("运营后台已退出，提交状态请先到平台核实".to_string()),
       }
     }
-    let reply = rx
-      .recv()
-      .map_err(|_| "运营后台已退出，提交状态请先到平台核实")?;
-    match reply.get("error").and_then(Value::as_str) {
-      Some(e) => Err(e.to_string()),
-      None => Ok(reply["value"].clone()),
-    }
+    Err("运营后台已退出，提交状态请先到平台核实".to_string())
   }
 }
 

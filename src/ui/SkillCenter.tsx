@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowLeft,
   Search,
   Plus,
   X,
@@ -190,30 +189,10 @@ export function SkillCenter(props: SkillsProps) {
   return (
     <main className="skill-center">
       <div className="sk-page">
-        <button className="sk-back" onClick={props.back}>
-          <ArrowLeft /> 返回对话
-        </button>
-        <h1>技能中心</h1>
-        <div className="sk-tools">
-          <label className="sk-search">
-            <Search />
-            <input
-              type="search"
-              placeholder="搜索名称、指令或描述"
-              value={query}
-              onChange={(e) => search(e.target.value)}
-            />
-          </label>
-          <div className="sk-tabs">
-            {["全部", "内置", "我的技能", "已固定"].map((f) => (
-              <button
-                key={f}
-                aria-pressed={filter === f}
-                onClick={() => setFilter(f)}
-              >
-                {f}
-              </button>
-            ))}
+        <div className="sk-head">
+          <div className="sk-heading">
+            <h1>技能中心</h1>
+            <span className="sk-count">{visible.length} 个技能</span>
           </div>
           <div className="sk-add">
             <button className="sk-primary" onClick={() => showMenu(!menu)}>
@@ -252,6 +231,29 @@ export function SkillCenter(props: SkillsProps) {
                 </button>
               </div>
             )}
+          </div>
+        </div>
+        <div className="sk-tools">
+          <label className="sk-search">
+            <Search />
+            <input
+              type="search"
+              className="sk-search-input"
+              placeholder="搜索名称、指令或描述"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <div className="sk-tabs">
+            {["全部", "内置", "我的技能", "已固定"].map((f) => (
+              <button
+                key={f}
+                aria-pressed={filter === f}
+                onClick={() => setFilter(f)}
+              >
+                {f}
+              </button>
+            ))}
           </div>
           <input
             type="file"
@@ -301,11 +303,8 @@ export function SkillCenter(props: SkillsProps) {
           </form>
         )}
         {error && !editor && <p role="alert">{error}</p>}
-        <h3>
-          {query ? "搜索结果" : "最近使用的排在前面"} · {visible.length}
-        </h3>
         <div className="sk-grid">
-          {visible.map((s, i) => {
+          {visible.map((s) => {
             const off = data.disabled.includes(s.id),
               pinned = data.pins.includes(s.id);
             const open = () => {
@@ -325,13 +324,7 @@ export function SkillCenter(props: SkillsProps) {
             return (
               <article key={s.id} className={off ? "sk-muted" : ""}>
                 <button className="sk-item" onClick={open}>
-                  <Layers
-                    style={{
-                      color: ["#7767dc", "#248a80", "#d77939", "#3c79df"][
-                        i % 4
-                      ],
-                    }}
-                  />
+                  <Layers />
                   <span>
                     <strong>{s.title}</strong>
                     <small>{s.description || s.content}</small>
@@ -382,7 +375,20 @@ export function SkillCenter(props: SkillsProps) {
             );
           })}
         </div>
-        {!visible.length && <p>没有匹配的技能</p>}
+        {!visible.length && (
+          <div className="sk-empty">
+            <Layers />
+            <p>{query ? "没有匹配的技能" : "当前分类下还没有技能"}</p>
+            {query ? (
+              <button onClick={() => search("")}>清除搜索</button>
+            ) : (
+              <button className="sk-primary" onClick={() => edit(initial())}>
+                <Plus />
+                创建技能
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {remove && (
         <div className="sk-mask">
@@ -622,6 +628,7 @@ function SkillEditor({
                 </pre>
                 <textarea
                   key={active}
+                  className="sk-source-input"
                   wrap="off"
                   spellCheck={false}
                   aria-label="文件内容"

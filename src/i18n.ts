@@ -1,9 +1,25 @@
-import { english } from "./locales/en";
-
 export type AppLanguage = "zh-CN" | "en";
 
 const LANGUAGE_STORAGE_KEY = "maam_language";
-const translations: Readonly<Record<string, string>> = english;
+let translations: Readonly<Record<string, string>> = {};
+let englishLoaded = false;
+let englishLoadPromise: Promise<boolean> | null = null;
+
+export async function ensureLanguageResources(lang: AppLanguage = language): Promise<boolean> {
+  if (lang !== "en" || englishLoaded) return false;
+  if (!englishLoadPromise) {
+    englishLoadPromise = import("./locales/en")
+      .then((mod) => {
+        translations = mod.english;
+        englishLoaded = true;
+        return true;
+      })
+      .finally(() => {
+        englishLoadPromise = null;
+      });
+  }
+  return englishLoadPromise;
+}
 
 function loadLanguage(): AppLanguage {
   try {
@@ -29,6 +45,9 @@ export function setLanguage(next: AppLanguage): void {
   try {
     localStorage.setItem(LANGUAGE_STORAGE_KEY, next);
   } catch {
+  }
+  if (next === "en" && !englishLoaded) {
+    void ensureLanguageResources("en");
   }
 }
 

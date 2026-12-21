@@ -2396,6 +2396,136 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       return window.__maamApiAvatar || window.__maamAvatarData || '';
     };
 
+    const extractAvatarMotion = () => {
+      const videoSelectors = [
+        '[data-hatch-avatar-host]:not([data-hatch-avatar-host-hidden="true"]) video',
+        '[data-hatch-media-owner="avatar-layer"] video',
+        'video[data-hatch-media-owner="avatar-layer"]',
+        '[data-hatch-avatar-host] video',
+        '[data-hatch-avatar-media-static] video',
+        '[class*="hatch-avatar"] video'
+      ];
+      const workHintRe = /(?:work|busy|typing|laptop|computer|think|active|coding|task|running|search|effort|努力工作|工作中|思考中|搜索中|正在)/i;
+      const idleHintRe = /(?:idle|stand|blink|rest|wait|default|空闲)/i;
+      const resolveBlobAsync = (src, prefix) => {
+        const keyProp = '__maam' + prefix + 'Key';
+        const dataProp = '__maam' + prefix + 'Data';
+        const pendProp = '__maam' + prefix + 'PendingKey';
+        if (window[keyProp] === src && window[dataProp]) {
+          return window[dataProp];
+        }
+        if (window[pendProp] !== src) {
+          window[pendProp] = src;
+          fetch(src)
+            .then((r) => (r.ok ? r.blob() : null))
+            .then((blob) => {
+              if (!blob || blob.size === 0 || blob.size > 6 * 1024 * 1024) {
+                if (window[pendProp] === src) window[pendProp] = '';
+                return;
+              }
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                const res = typeof reader.result === 'string' ? reader.result : '';
+                if (res.startsWith('data:video/')) {
+                  window[keyProp] = src;
+                  window[dataProp] = res;
+                } else if (window[pendProp] === src) {
+                  window[pendProp] = '';
+                }
+              };
+              reader.onerror = () => {
+                if (window[pendProp] === src) window[pendProp] = '';
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(() => {
+              if (window[pendProp] === src) window[pendProp] = '';
+            });
+        }
+        return window[dataProp] || '';
+      };
+      const normalizeVideoSrc = (src, prefix) => {
+        if (!src) return '';
+        if (/^https?:\/\//i.test(src)) return src;
+        if (src.startsWith('blob:')) return resolveBlobAsync(src, prefix);
+        return '';
+      };
+
+      const found = [];
+      const seen = new Set();
+      for (const sel of videoSelectors) {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (el.tagName !== 'VIDEO') continue;
+          if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width > 520) continue;
+          const src = String(el.currentSrc || el.src || (el.querySelector('source') && el.querySelector('source').src) || '').trim();
+          if (!src || seen.has(src)) continue;
+          seen.add(src);
+          const host = el.closest ? el.closest('[data-hatch-avatar-host], [data-hatch-media-owner], [class*="hatch-avatar"]') : null;
+          const metaText = [
+            src,
+            el.className || '',
+            el.getAttribute('data-state') || '',
+            el.getAttribute('aria-label') || '',
+            host ? (host.className || '') : '',
+            host ? (host.getAttribute('data-state') || host.getAttribute('data-avatar-state') || host.getAttribute('data-activity') || '') : '',
+            host ? String(host.textContent || '').slice(0, 80) : ''
+          ].join(' ');
+          const hidden = Boolean(host && host.getAttribute('data-hatch-avatar-host-hidden') === 'true') || (r.width === 0 && r.height === 0);
+          found.push({ src, metaText, hidden });
+        }
+      }
+
+      const pageIsWorking = Boolean(
+        document.querySelector('button[aria-label*="Stop" i], button[aria-label*="停止"]') ||
+        found.some((f) => !f.hidden && workHintRe.test(f.metaText))
+      );
+
+      let idleSrc = '';
+      let workSrc = '';
+      for (const item of found) {
+        if (workHintRe.test(item.metaText) && !workSrc) {
+          workSrc = item.src;
+        } else if (idleHintRe.test(item.metaText) && !idleSrc) {
+          idleSrc = item.src;
+        }
+      }
+      const primaryVisible = found.find((f) => !f.hidden) || found[0];
+      if (primaryVisible) {
+        if (pageIsWorking) {
+          if (!workSrc) workSrc = primaryVisible.src;
+        } else {
+          if (!idleSrc) idleSrc = primaryVisible.src;
+        }
+      }
+
+      if (!workSrc && typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+        try {
+          const entries = performance.getEntriesByType('resource') || [];
+          for (const ent of entries) {
+            const name = String(ent.name || '').trim();
+            if (!/^https?:\/\//i.test(name)) continue;
+            if (!/\.(?:mp4|webm)(?:[?#]|$)/i.test(name)) continue;
+            if (name === idleSrc) continue;
+            if (workHintRe.test(name) || /avatar/i.test(name)) {
+              workSrc = name;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (idleSrc && /^https?:\/\//i.test(idleSrc)) window.__maamAvatarIdleHttp = idleSrc;
+      if (workSrc && /^https?:\/\//i.test(workSrc)) window.__maamAvatarWorkHttp = workSrc;
+
+      return {
+        idle: normalizeVideoSrc(idleSrc, 'AvatarMotion') || window.__maamAvatarIdleHttp || window.__maamAvatarMotionData || '',
+        working: normalizeVideoSrc(workSrc, 'AvatarWorkMotion') || window.__maamAvatarWorkHttp || window.__maamAvatarWorkMotionData || ''
+      };
+    };
+
     const extractQuota = () => {
       if (isPrimary) {
         if (typeof window.__maamRefreshBackendQuota === 'function') {
@@ -2492,6 +2622,9 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
     };
 
     const avatar = extractAvatar();
+    const avatarMotion = extractAvatarMotion();
+    const avatarMotionUrl = avatarMotion.idle || '';
+    const avatarWorkingMotionUrl = avatarMotion.working || '';
     const quota = extractQuota();
     if (isPrimary) {
       if (!window.__maamApiEmail && typeof window.__maamRefreshIdentity === 'function') {
@@ -2634,13 +2767,15 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       email: foundEmail,
       displayName,
       avatar,
+      avatarMotionUrl,
+      avatarWorkingMotionUrl,
       quotaText: quota.text || '',
       quotaPct: quota.pct,
       quotaDetail: quota.detail || null,
       pendingHotkey
     });
   } catch (_) {
-    return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', typed: '', email: '', displayName: '', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null });
+    return JSON.stringify({ auth: false, loggedOut: false, staleSession: false, pageError: '', typed: '', email: '', displayName: '', avatar: '', avatarMotionUrl: '', avatarWorkingMotionUrl: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey: null });
   }
 })()"#;
 

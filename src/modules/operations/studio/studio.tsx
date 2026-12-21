@@ -75,6 +75,7 @@ const pages = [
   "赛道对比",
 ];
 const analysisPages = [4, 5, 11];
+const worksPages = [2, 8];
 const workAnalysisTool = 3;
 const icons = [
   LayoutDashboard,
@@ -253,10 +254,20 @@ function SampleDetails({ data, start, end, metric, works }) {
   );
 }
 
-export function Studio({ init, back, onOverview, children }) {
+export function Studio({
+  init,
+  onOverview,
+  children,
+}: {
+  init: any;
+  back?: () => void;
+  onOverview: () => void;
+  children?: React.ReactNode;
+}) {
   const main = useRef<HTMLElement>(null);
   const [manualMode, setManualMode] = useState(false);
   const [overview, setOverview] = useState(true);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const [db, set] = useState(init),
     ref = useRef(init),
@@ -731,7 +742,7 @@ export function Studio({ init, back, onOverview, children }) {
   const empty = (t, n, i) => (
     <div className="empty">
       <div className="brand">
-        <Clapperboard size={28} />
+        <Clapperboard size={24} />
       </div>
       <p>{t}</p>
       {btn(n, () => nav(i), true)}
@@ -1084,12 +1095,16 @@ export function Studio({ init, back, onOverview, children }) {
         ))}
     </ToolDialog>
   );
-  const parentPage = analysisPages.includes(page) ? 4 : page;
+  const parentPage = analysisPages.includes(page)
+    ? 4
+    : worksPages.includes(page)
+      ? 2
+      : page;
   const tabs =
     parentPage === 4
       ? analysisPages
-      : [2, 8].includes(parentPage)
-        ? [2, 8]
+      : parentPage === 2
+        ? worksPages
         : [];
   const menuItem = (i: number) => {
     const Icon = icons[i];
@@ -1102,53 +1117,52 @@ export function Studio({ init, back, onOverview, children }) {
         aria-haspopup={i === 9 ? "dialog" : undefined}
         onClick={() => (i === 9 ? openTool(9) : nav(i))}
       >
-        <Icon size={18} strokeWidth={1.8} />
-        {i === 4 ? "视频分析" : pages[i]}
+        <Icon size={17} strokeWidth={1.8} />
+        <span>{i === 4 ? "视频分析" : pages[i]}</span>
       </Button>
     );
   };
+  const showEmptyWorks =
+    page === 2 && !accounts.length && !works.length && !q && !status && !kind && !day;
+  const showEmptyCalendar =
+    page === 8 && !works.length && !q && !status && !kind && !day;
   return (
     <div className="operations-host">
-      <aside aria-label="运营中心">
-        <h2 className="sidebarBrand">运营中心</h2>
-        <Button
-          className={overview ? "active" : ""}
-          aria-current={overview ? "page" : undefined}
-          onClick={() => {
-            setOverview(true);
-            onOverview();
-          }}
-        >
-          <Sparkles size={18} />
-          大脑分析
-        </Button>
-        {[0, 1, 2, 4].map(menuItem)}
-        <Button onClick={() => openTool(6)}>
-          <Library size={18} />
-          选题素材
-        </Button>
-        <Button onClick={() => openEditor()}>
-          <PenLine size={18} />
-          发布编辑
-        </Button>
-        <Button
-          className={!overview && page === 8 ? "active" : ""}
-          onClick={() => nav(8)}
-        >
-          <CalendarDays size={18} />
-          发布日历
-        </Button>
-        <div className="sideSettings">
-          {menuItem(9)}
-          <Button onClick={back}>
-            <ChevronLeft size={18} />
-            返回消息
-          </Button>
+      <aside
+        aria-label="运营中心"
+        className={"ops-sidebar" + (sidebarCollapsed ? " is-collapsed" : "")}
+      >
+        <div className="ops-sidebar-head">
+          <h2 className="sidebarBrand">运营中心</h2>
         </div>
+        <nav className="ops-sidebar-nav" aria-label="运营中心页面">
+          <Button
+            className={overview ? "active" : ""}
+            aria-current={overview ? "page" : undefined}
+            onClick={() => {
+              setOverview(true);
+              onOverview();
+            }}
+          >
+            <Sparkles size={17} />
+            <span>大脑分析</span>
+          </Button>
+          {[0, 1, 2, 4].map(menuItem)}
+        </nav>
+        <div className="sideSettings">{menuItem(9)}</div>
       </aside>
+      <div className="ops-list-edge">
+        <Button
+          className="list-toggle"
+          icon={ChevronLeft}
+          label={sidebarCollapsed ? "展开运营导航" : "收起运营导航"}
+          aria-expanded={!sidebarCollapsed}
+          onClick={() => setSidebarCollapsed((v) => !v)}
+        />
+      </div>
       {overview && children}
       <main hidden={overview} ref={main}>
-        <header>
+        <header className="ops-stage-head">
           <h1>{parentPage === 4 ? "视频分析" : pages[parentPage]}</h1>
           {parentPage === 2 && (
             <>
@@ -1203,14 +1217,6 @@ export function Studio({ init, back, onOverview, children }) {
                   </>
                 )}
               </DialogAction>
-              <button
-                aria-haspopup="dialog"
-                data-tool="6"
-                onClick={() => openTool(6)}
-              >
-                <Library size={16} />
-                选题素材
-              </button>
             </>
           )}
           {parentPage !== 4 && (
@@ -1226,57 +1232,96 @@ export function Studio({ init, back, onOverview, children }) {
         </header>
         {tabs.length > 0 && (
           <nav className="sectionTabs" aria-label={pages[parentPage] + "视图"}>
-            {tabs.map((i) => (
-              <button
-                key={i}
-                data-view={i}
-                aria-current={page === i ? "page" : undefined}
-                onClick={() => {
-                  if (i !== page) nav(i);
-                }}
-              >
-                {i === 2 ? "作品列表" : pages[i]}
-              </button>
-            ))}
+            {parentPage === 2 ? (
+              <>
+                <button
+                  data-view={2}
+                  aria-current={page === 2 ? "page" : undefined}
+                  onClick={() => {
+                    if (page !== 2) nav(2);
+                  }}
+                >
+                  作品列表
+                </button>
+                <button
+                  data-tool="6"
+                  aria-haspopup="dialog"
+                  onClick={() => openTool(6)}
+                >
+                  选题素材
+                </button>
+                <button
+                  data-tool="7"
+                  aria-haspopup="dialog"
+                  onClick={() => openEditor()}
+                >
+                  发布编辑
+                </button>
+                <button
+                  data-view={8}
+                  aria-current={page === 8 ? "page" : undefined}
+                  onClick={() => {
+                    if (page !== 8) nav(8);
+                  }}
+                >
+                  发布日历
+                </button>
+              </>
+            ) : (
+              tabs.map((i) => (
+                <button
+                  key={i}
+                  data-view={i}
+                  aria-current={page === i ? "page" : undefined}
+                  onClick={() => {
+                    if (i !== page) nav(i);
+                  }}
+                >
+                  {pages[i]}
+                </button>
+              ))
+            )}
           </nav>
         )}
-        {!tool &&
-          !editorOpen &&
-          msg &&
-          !([0, 5].includes(page) && msg === "已完成") && (
-            <p role="status">{msg}</p>
-          )}
-        {page === 1 && (
-          <>
-            <AddAccount
-              platform={platform}
-              picker={select(
-                platform,
-                (value) => {
-                  P(value);
-                  setManualMode(false);
-                },
-                platforms,
-                names,
-              )}
-              manualMode={manualMode}
-              setManualMode={setManualMode}
-              migrate={() =>
-                task(async () => {
-                  Legacy(await box("legacy"));
-                })
-              }
-              refresh={async (binding) => {
-                const next = await box("load");
-                ref.current = next;
-                set(next);
-                if (binding)
-                  openWorks(next.accounts.find((x) => x.binding === binding));
-              }}
-              notify={say}
-              accounts={accounts}
-              bind={openWorks}
-              manual={
+        <div className="ops-stage-body">
+          {!tool &&
+            !editorOpen &&
+            msg &&
+            !([0, 5].includes(page) && msg === "已完成") && (
+              <p role="status">{msg}</p>
+            )}
+          {page === 1 && (
+            <>
+              <section className="ops-card ops-add-card">
+                <AddAccount
+                  platform={platform}
+                  picker={select(
+                    platform,
+                    (value) => {
+                      P(value);
+                      setManualMode(false);
+                    },
+                    platforms,
+                    names,
+                  )}
+                  manualMode={manualMode}
+                  setManualMode={setManualMode}
+                  migrate={() =>
+                    task(async () => {
+                      Legacy(await box("legacy"));
+                    })
+                  }
+                  refresh={async (binding) => {
+                    const next = await box("load");
+                    ref.current = next;
+                    set(next);
+                    if (binding)
+                      openWorks(next.accounts.find((x) => x.binding === binding));
+                  }}
+                  notify={say}
+                  accounts={accounts}
+                  bind={openWorks}
+                  manual={
                 <>
                   <input
                     placeholder="SAU 账号标识"
@@ -1355,8 +1400,19 @@ export function Studio({ init, back, onOverview, children }) {
                 )}
               </section>
             )}
-            <p>自动巡检仅在应用运行时每小时执行，失效后需重新授权。</p>{" "}
-            {accounts.map((x) => (
+                <p className="ops-add-note">
+                  自动巡检仅在应用运行时每小时执行，失效后需重新授权。
+                </p>
+              </section>
+              {!accounts.length && !legacy && (
+                <div className="empty empty-subtle">
+                  <div className="brand">
+                    <Users size={24} />
+                  </div>
+                  <p>选择平台并扫码登录，或切换手动添加以绑定已有账号。</p>
+                </div>
+              )}
+              {accounts.map((x) => (
               <article className="accountRow" key={key(x)}>
                 <div className="row accountInfo">
                   <b>{key(x)}</b>
@@ -1457,35 +1513,49 @@ export function Studio({ init, back, onOverview, children }) {
         )}
         {(page === 2 || page === 8) && (
           <>
-            <div className="row workFilters">
-              {filters}
-              <input
-                type="search"
-                aria-label="搜索作品"
-                placeholder="搜索作品"
-                value={q}
-                onChange={(e) => Q(e.target.value)}
-              />
-              {select(
-                kind,
-                Kind,
-                ["", "upload-video", "upload-note", "upload-article"],
-                ["全部类型", "视频", "图文", "文章"],
-              )}
-              <input
-                type="month"
-                value={day.slice(0, 7)}
-                onChange={(e) => Day(e.target.value)}
-              />
-              <input
-                type="date"
-                value={day.length === 10 ? day : ""}
-                onChange={(e) => Day(e.target.value)}
-              />
-              {day && iconBtn(CalendarX2, "清除日期", () => Day(""))}
-              {select(status, H, ["", ...states], ["全部状态", ...states])}
-            </div>
-            {page === 2 && (
+            {!showEmptyWorks && !showEmptyCalendar && (
+              <div className="row workFilters">
+                {filters}
+                <input
+                  type="search"
+                  aria-label="搜索作品"
+                  placeholder="搜索作品"
+                  value={q}
+                  onChange={(e) => Q(e.target.value)}
+                />
+                {select(
+                  kind,
+                  Kind,
+                  ["", "upload-video", "upload-note", "upload-article"],
+                  ["全部类型", "视频", "图文", "文章"],
+                )}
+                <input
+                  type="month"
+                  value={day.slice(0, 7)}
+                  onChange={(e) => Day(e.target.value)}
+                />
+                <input
+                  type="date"
+                  value={day.length === 10 ? day : ""}
+                  onChange={(e) => Day(e.target.value)}
+                />
+                {day && iconBtn(CalendarX2, "清除日期", () => Day(""))}
+                {select(status, H, ["", ...states], ["全部状态", ...states])}
+              </div>
+            )}
+            {showEmptyWorks ? (
+              <div className="empty">
+                <div className="brand">
+                  <Clapperboard size={24} />
+                </div>
+                <strong>还没有关联的运营账号</strong>
+                <p>
+                  扫码登录后即可读取抖音或视频号作品，也可以直接导入作品 JSON
+                  或新建本地草稿。
+                </p>
+                {btn("添加账号", () => nav(1), true)}
+              </div>
+            ) : page === 2 && (
               <section className="workSource">
                 {!accounts.length ? (
                   <>
@@ -2061,6 +2131,7 @@ export function Studio({ init, back, onOverview, children }) {
           </button>
         )}
         {!tool && !editorOpen && output}
+        </div>
       </main>
       {editorOpen && (
         <ToolDialog

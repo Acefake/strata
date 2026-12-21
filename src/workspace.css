@@ -10,14 +10,14 @@ html, body, body * {
 /* Paper and Moss share the existing theme switch and user-selected accent. */
 #app {
   --canvas: #fff;
-  --sidebar: #fff;
+  --sidebar: #f4f5f6;
   --ink: #1b1b1c;
-  --secondary: #646467;
-  --quiet: #6b6b70;
-  --rule: #e6e6e5;
-  --wash: #f1f1f0;
-  --hover: #0000000a;
-  --picked: #00000010;
+  --secondary: #5f6064;
+  --quiet: #71717a;
+  --rule: rgba(0, 0, 0, 0.08);
+  --wash: #efefef;
+  --hover: rgba(0, 0, 0, 0.04);
+  --picked: rgba(0, 0, 0, 0.07);
   --action: #171718;
   --on-action: white;
   --float: #ffffffed;
@@ -118,9 +118,16 @@ html, body, body * {
 #app :is(input,textarea) { caret-color: var(--primary); }
 #app :is(.wx-chat-time,.wx-quota-text,.chat-time-divider) { font-variant-numeric: tabular-nums; }
 
-/* One continuous workspace, including the area around native webviews. */
-#app .wx-desktop { gap: 0; padding: 0; }
-#app .wx-workspace-body { gap: 0; }
+/* Soft minimalist outer frame with a crisp rounded workspace canvas. */
+#app .wx-desktop {
+  gap: 0;
+  padding: 0;
+  background: var(--sidebar);
+}
+#app .wx-desktop .wx-workspace-body {
+  gap: 0;
+  background: var(--sidebar);
+}
 #app .wx-desktop :is(.wx-rail,.wx-middle-col,.wx-stage,.glass-topbar,.glass-split-left-card,
     .wx-split-social-list-col,.wx-split-social-pane) {
   border: 0;
@@ -130,13 +137,53 @@ html, body, body * {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-
+#app .wx-desktop .glass-topbar {
+  background: var(--sidebar);
+  padding-inline: 10px 0;
+}
 #app .wx-desktop :is(.wx-rail,.wx-middle-col,.wx-split-social-list-col) {
   background: var(--sidebar);
-
 }
-#app .wx-workspace-body { background: var(--sidebar); }
-#app .wx-desktop :is(.wx-left-rail,.wx-middle-col) { background: transparent; }
+#app .wx-desktop :is(.wx-left-rail,.wx-middle-col) {
+  background: transparent;
+}
+#app .wx-desktop .wx-left-rail {
+  background: transparent;
+  border-right: 0;
+}
+#app .wx-desktop .wx-content-frame {
+  --sidebar: var(--canvas);
+  --wx-list-bg: var(--canvas);
+  --panel-bg: var(--canvas);
+  --rail-bg: var(--canvas);
+  --wx-drawer-bg: var(--canvas);
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  margin: 0 8px 0 0;
+  background: var(--canvas);
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  overflow: hidden;
+}
+#app .wx-desktop .wx-content-frame > .wx-middle-col {
+  background: var(--canvas);
+  border-right: 1px solid var(--rule);
+}
+#app .wx-desktop .wx-content-frame > .wx-stage {
+  background: var(--canvas);
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+}
+#app .wx-desktop .wx-middle-col.is-collapsed ~ .wx-stage {
+  border-left: 0;
+}
+#app .wx-desktop .wx-stage-webview {
+  border-top-left-radius: 0;
+}
 #app .wx-seam-toggle-slot { margin: 0 -7px; }
 #app .wx-seam-toggle-btn {
   background: var(--sidebar);
@@ -176,19 +223,23 @@ html, body, body * {
   color: var(--primary);
   font-weight: 600;
 }
-#app :is(.wx-chat-row,.wx-contact-row,.wx-note-card,.social-list-row,.account-row):not(.drag-over-top,.drag-over-bottom) {
+#app .wx-desktop :is(.wx-chat-row,.wx-contact-row,.wx-note-card,.social-list-row,.account-row):not(.drag-over-top,.drag-over-bottom,.active,.switching,:hover) {
   border: 0;
-  border-radius: var(--control-r);
+  border-radius: 8px;
   background: transparent;
   box-shadow: none;
 }
 #app .wx-desktop :is(.wx-chat-list,.wx-note-list) { padding: 4px 8px 16px; }
-#app .wx-desktop .wx-chat-row { padding: 8px 10px; gap: 10px; min-height: 58px; }
+#app .wx-desktop .wx-chat-row { padding: 8px 10px; gap: 10px; min-height: 58px; border-radius: 8px; }
 #app .wx-desktop .wx-chat-avatar { width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px; }
-#app :is(.wx-chat-row,.wx-contact-row,.wx-note-card,.social-list-row,.account-row):hover { background: var(--hover); }
-#app :is(.wx-chat-row,.wx-contact-row,.social-list-row,.account-row).active {
+#app :is(.wx-desktop,.wx-mobile) :is(.wx-chat-row,.wx-contact-row,.wx-note-card,.social-list-row,.account-row):hover {
+  background: var(--hover);
+  border-radius: 8px;
+}
+#app :is(.wx-desktop,.wx-mobile) :is(.wx-chat-row,.wx-contact-row,.social-list-row,.account-row):is(.active,.switching) {
   background: var(--picked);
   color: var(--ink);
+  border-radius: 8px;
 }
 #app :is(.wx-chat-name,.wx-note-title,.group-msg-name,.group-chat-title) { color: var(--ink); font-weight: 600; }
 #app :is(.wx-chat-preview,.wx-chat-time,.wx-contact-sub,.wx-note-preview,.group-msg-head) { color: var(--secondary); }
@@ -434,8 +485,8 @@ html, body, body * {
 #app .stage-card .placeholder-desc { font-size: 14px; color: var(--secondary); line-height: 1.65; }
 #app .stage-logo-tile, #app .lg-dock-app-tile { box-shadow: none; background: transparent; border: none; }
 #app .wx-desktop .wx-library {
-  padding-inline: max(18px, (100% - 900px) / 2);
-  padding-block: 16px;
+  padding-inline: 24px;
+  padding-block: 24px 40px;
   min-height: 0;
 }
 #app .wx-library .wx-search-bar { padding-inline: 0; border: none; }
@@ -445,13 +496,30 @@ html, body, body * {
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  padding: 12px 0 20px;
+  padding: 0 0 20px;
 }
-#app .wx-library .wx-pools-title { font-size: 20px; font-weight: 600; line-height: 1.4; }
+#app .wx-library .wx-library-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#app .wx-library .wx-pools-title { font-size: 24px; font-weight: 650; line-height: 1.35; letter-spacing: -0.4px; }
 #app .wx-library .wx-pools-head-card { flex-wrap: wrap; gap: 12px; }
 #app .wx-library .ai-note-toggle-text small { font-size: 13px; line-height: 1.55; color: var(--secondary); }
 #app .wx-desktop .wx-empty-col { color: var(--secondary); font-size: 14px; line-height: 1.6; }
-#app .wx-library .wx-pools-sub { font-size: 13px; margin-top: 5px; }
+#app .wx-library .wx-note-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 56px 16px;
+  text-align: center;
+}
+#app .wx-library .wx-note-empty p { margin: 0; color: var(--secondary); font-size: 14px; }
+#app .wx-library .wx-note-empty svg { color: var(--quiet); }
+#app .wx-library .wx-pools-sub { font-size: 13px; font-weight: 400; color: var(--secondary); margin: 0; }
 #app .wx-library .wx-pools-head-card .wx-pill-btn { align-self: center; width: auto; }
 #app .wx-library .wx-note-card { padding: 14px 10px; }
 #app .wx-library .wx-note-title { font-size: 16px; }
@@ -481,19 +549,32 @@ html, body, body * {
 }
 #app .glass-topbar .glass-cmd-kbd { background: transparent; color: var(--secondary); }
 #app .glass-topbar button:hover { background: var(--hover); }
-#app .wx-win-controls { gap: 0; }
+#app .glass-topbar-right { height: 100%; }
+#app .wx-win-controls {
+  height: 100%;
+  display: inline-flex;
+  align-items: stretch;
+  gap: 0;
+  margin-left: 0;
+}
 #app .wx-win-btn, #app .dialog-close {
   width: 46px;
   height: 44px;
+  padding: 0;
   border: none;
   border-radius: 0;
-  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--secondary);
   background: transparent;
   cursor: pointer;
 }
+#app .wx-win-controls .wx-win-btn { height: 100%; }
+#app .wx-win-btn:hover { background: var(--hover); color: var(--ink); }
 #app .wx-win-btn svg { width: 14px; height: 14px; }
 #app .is-windows .glass-topbar .wx-win-btn.close:hover, #app .dialog-close:hover { color: white; background: #c42b1c; }
-#app .wx-top-edge-drag { height: 5px; }
+#app .wx-top-edge-drag { height: 5px; right: 138px; }
 #app .inline-modal:not(.direct-fullscreen-overlay) > :is(.workspace-dialog, .modal-card) {
   min-width: min(460px, 100%);
   min-height: min(280px, 100%, 80dvh);
@@ -631,7 +712,7 @@ html, body, body * {
 }
 /* Desktop interactions are immediate even with a legacy motion preference. */
 #app .wx-desktop :is(.rail-brand-img:hover, .rail-btn:active, .appearance-swatch:hover,
-  .lg-pink-pill-btn:hover, .me-profile-card.is-clickable:active) { transform: none; }
+  .lg-pink-pill-btn:hover) { transform: none; }
 #app .wx-desktop,
 #app .wx-desktop *:not(.stage-orbit-ring,.progress-bar,.avatar-spinner,.spinning svg,.is-spinning svg,.update-progress-fill.indeterminate),
 #app .wx-desktop *::before,
@@ -682,7 +763,7 @@ html, body, body * {
   z-index: 5;
 }
 #app .wx-list-resizer:hover:not(.dragging)::after { background: transparent; }
-#app .wx-workspace-body > .list-edge {
+#app .wx-desktop .wx-content-frame > .list-edge {
   position: relative;
   flex: 0 0 0;
   align-self: stretch;
@@ -708,12 +789,12 @@ html, body, body * {
 }
 #app .list-edge .list-toggle svg { width: 14px; height: 14px; }
 /* Keep the toggle on the list side of the native WebView without reserving a gutter. */
-#app .wx-workspace-body:has(.wx-stage-webview) > .list-edge .list-toggle { right: 0; }
-#app .wx-workspace-body:has(.wx-stage-webview) > .wx-middle-col.is-collapsed + .list-edge::before {
+#app .wx-desktop .wx-content-frame:has(.wx-stage-webview) > .list-edge .list-toggle { right: 0; }
+#app .wx-desktop .wx-content-frame:has(.wx-stage-webview) > .wx-middle-col.is-collapsed + .list-edge::before {
   right: 0;
 }
 /* With both columns hidden, the header is the only space outside the native view. */
-#app .wx-workspace-body:has(.wx-stage-webview) > .wx-rail.is-collapsed + .wx-middle-col.is-collapsed + .list-edge .list-toggle {
+#app .wx-desktop .wx-left-rail.is-collapsed + .wx-content-frame:has(.wx-stage-webview) > .wx-middle-col.is-collapsed + .list-edge .list-toggle {
   top: 26px;
   right: -18px;
   opacity: 1;
@@ -741,10 +822,6 @@ html, body, body * {
 }
 
 #app .wx-rail-footer .wx-rail-util-btn { position: relative; width: 36px; height: 36px; }
-#app .rail-account { background: var(--wash); border-radius: 50%; }
-#app .rail-account:has(.rail-initial) svg { display: none; }
-#app .rail-initial { font-size: 14px; font-weight: 600; }
-#app .rail-online { position: absolute; right: 3px; bottom: 3px; width: 6px; height: 6px; border-radius: 50%; background: #16a34a; }
 #app .wx-left-rail .workspace-nav .wx-rail-btn { width: 38px; height: 38px; }
 #app .wx-left-rail .wx-rail-nav { min-height: 40px; }
 #app .wx-rail-btn, #app .wx-rail-util-btn { cursor: pointer; }

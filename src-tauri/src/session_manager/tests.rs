@@ -81,6 +81,8 @@
       proxy_session_nonce: None,
       timezone: None,
       avatar_url: None,
+      avatar_motion_cache_file: None,
+      avatar_working_motion_cache_file: None,
       quota_text: None,
       quota_percent: None,
       quota_detail: None,
@@ -124,7 +126,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -220,7 +221,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -518,7 +518,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -676,6 +675,7 @@
         Some("deepseek".to_string()),
         Some(false),
         Some(false),
+        None,
       )
       .await
       .expect("create api agent");
@@ -692,6 +692,7 @@
         String::new(),
         "claude".to_string(),
         vec!["-p".to_string()],
+        None,
         None,
         None,
         None,
@@ -1219,7 +1220,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -1246,6 +1246,10 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        #[cfg(desktop)]
+        visible: AtomicBool::new(false),
+        #[cfg(desktop)]
+        frozen: AtomicBool::new(false),
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -1363,7 +1367,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -1390,6 +1393,10 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        #[cfg(desktop)]
+        visible: AtomicBool::new(false),
+        #[cfg(desktop)]
+        frozen: AtomicBool::new(false),
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -1576,7 +1583,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -1603,6 +1609,10 @@
         watcher_running: false,
         probe_notify: Arc::new(tokio::sync::Notify::new()),
         last_used_ms: 1,
+        #[cfg(desktop)]
+        visible: AtomicBool::new(false),
+        #[cfg(desktop)]
+        frozen: AtomicBool::new(false),
         alive_flag: Arc::new(AtomicBool::new(true)),
         suspended: Arc::new(AtomicBool::new(false)),
       },
@@ -2261,7 +2271,6 @@
       custom_providers: Vec::new(),
       prompt_templates: Vec::new(),
       notes: Vec::new(),
-      cloud_account: crate::storage::CloudAccountSession::default(),
       settings: AppSettings::default(),
     };
     save_store_atomic(&store_path, &initial).unwrap();
@@ -2601,4 +2610,50 @@
     assert_eq!(macos_title_inset(628.0, 750.0, 0.8), Some(28.0));
     assert_eq!(macos_title_inset(800.0, 640.0, 1.25), Some(0.0));
     assert_eq!(macos_title_inset(800.0, 520.0, 1.0), None);
+  }
+
+  #[test]
+  fn avatar_motion_cache_saves_replaces_and_survives_prune() {
+    let tmp = std::env::temp_dir().join(format!("diehao-avatar-motion-{}", uuid::Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&tmp);
+
+    let mp4_a = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomAAAA";
+    let mp4_b = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isomBBBB";
+    let webm = b"\x1A\x45\xDF\xA3\x9F\x42\x86\x81\x01\x42\xF7\x81\x01";
+
+    assert_eq!(SessionManager::detect_avatar_video_ext(None, mp4_a), Some("mp4"));
+    assert_eq!(SessionManager::detect_avatar_video_ext(None, webm), Some("webm"));
+    assert_eq!(SessionManager::detect_avatar_video_ext(None, b"not-a-video"), None);
+
+    let file_a = SessionManager::save_avatar_motion_bytes(&tmp, "acc-1", None, mp4_a).expect("save a");
+    assert!(file_a.starts_with("avatar_acc-1_"));
+    assert!(file_a.ends_with(".mp4"));
+    assert!(tmp.join("media_cache").join(&file_a).exists());
+
+    let file_b = SessionManager::save_avatar_motion_bytes(&tmp, "acc-1", None, mp4_b).expect("save b");
+    assert_ne!(file_a, file_b);
+    assert!(!tmp.join("media_cache").join(&file_a).exists());
+    assert!(tmp.join("media_cache").join(&file_b).exists());
+
+    let work_file = SessionManager::save_avatar_motion_bytes_with_slot(&tmp, "acc-1", true, None, webm).expect("save work");
+    assert!(work_file.starts_with("avatar_work_acc-1_"));
+    assert!(work_file.ends_with(".webm"));
+    assert!(tmp.join("media_cache").join(&file_b).exists());
+    assert!(tmp.join("media_cache").join(&work_file).exists());
+
+    SessionManager::prune_media_cache_dir(&tmp.join("media_cache"));
+    assert!(tmp.join("media_cache").join(&file_b).exists());
+    assert!(tmp.join("media_cache").join(&work_file).exists());
+
+    let raw_json = serde_json::json!({
+      "providerId": "muse",
+      "uuid": "acc-1",
+      "alias": "001",
+      "createdAtMs": 1
+    });
+    let parsed: AccountRecord = serde_json::from_value(raw_json).expect("backward compat AccountRecord");
+    assert_eq!(parsed.avatar_motion_cache_file, None);
+    assert_eq!(parsed.avatar_working_motion_cache_file, None);
+
+    let _ = std::fs::remove_dir_all(&tmp);
   }

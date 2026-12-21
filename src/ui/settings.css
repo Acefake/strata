@@ -64,7 +64,7 @@
   min-width: 0;
   border: 1px solid var(--rule);
   border-radius: 16px;
-  box-shadow: 0 18px 52px #0003;
+  box-shadow: var(--lift);
 }
 #app .workspace-dialog:has(.settings-shell) .dialog-caption {
   position: absolute;
@@ -207,7 +207,7 @@
   border: 1px solid var(--field-line);
   box-shadow: none;
 }
-#app :is(.settings-shell,.about-dialog) .setting-checkbox {
+#app :is(.settings-shell,.about-dialog,.wx-library) .setting-checkbox {
   appearance: none;
   width: 30px;
   height: 18px;
@@ -217,7 +217,7 @@
   background: color-mix(in srgb, var(--secondary) 32%, var(--canvas));
   border-radius: 12px;
 }
-#app :is(.settings-shell,.about-dialog) .setting-checkbox::before {
+#app :is(.settings-shell,.about-dialog,.wx-library) .setting-checkbox::before {
   content: "";
   display: block;
   width: 14px;
@@ -226,9 +226,9 @@
   border-radius: 50%;
   box-shadow: 0 1px 2px #0002;
 }
-#app :is(.settings-shell,.about-dialog) .setting-checkbox:checked { background: var(--ink); }
-#app :is(.settings-shell,.about-dialog) .setting-checkbox:checked::before { transform: translateX(12px); }
-#app :is(.settings-shell,.about-dialog) .setting-checkbox:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+#app :is(.settings-shell,.about-dialog,.wx-library) .setting-checkbox:checked { background: var(--ink); }
+#app :is(.settings-shell,.about-dialog,.wx-library) .setting-checkbox:checked::before { transform: translateX(12px); }
+#app :is(.settings-shell,.about-dialog,.wx-library) .setting-checkbox:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
 @media (max-width: 800px) {
   #app .settings-shell .settings-nav-col { flex-basis: 150px; padding-inline: 8px; }
   #app .settings-shell .settings-tab-body { padding: 18px 14px; }
@@ -258,8 +258,7 @@
   font-weight: 700;
 }
 #app .about-page .settings-group-title { font-size: 15px; font-weight: 600; }
-#app .about-page .about-option input:checked { background-color: #000; }
-:root[data-theme="dark"] #app .about-page .about-option input:checked { background-color: #fff; }
+#app .about-page .about-option input:checked { background-color: var(--ink); }
 #app .about-page {
   container-type: inline-size;
   min-width: 0;
@@ -288,17 +287,17 @@
 #app .about-identity [role=status] { font-size: 13px; margin-top: 3px; }
 #app .about-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 #app .about-actions .btn.primary {
-  background: #000;
-  color: #fff;
+  background: var(--primary);
+  color: var(--on-action);
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--control-r);
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--control-font);
   font-weight: 600;
   padding: 0 16px;
-  min-height: 37px;
+  min-height: 36px;
   white-space: nowrap;
 }
 #app .about-actions .btn.primary:hover { opacity: .82; }
@@ -338,7 +337,6 @@
 #app .about-page :is(a,summary):hover { color: var(--ink); text-decoration: underline; }
 #app .about-info footer { border-top: 1px solid var(--rule); padding: 12px 0 10px; font-size: 13px; line-height: 1.65; }
 #app .about-dialog { width: min(754px, 100%); overflow-y: auto; }
-:root[data-theme="dark"] #app .about-actions .btn.primary { background: #fff; color: #111; }
 @container (max-width: 490px) {
   #app .about-links { grid-template-columns: 1fr; }
   #app .about-product { gap: 10px; flex-wrap: wrap; }

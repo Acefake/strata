@@ -676,6 +676,8 @@ impl SessionManager {
           updated_accounts += 1;
         } else {
           let mut rec = incoming;
+          rec.avatar_motion_cache_file = None;
+          rec.avatar_working_motion_cache_file = None;
           accepted_cookie_ts.insert(
             (rec.provider_id.clone(), rec.uuid.clone()),
             rec.auth_updated_at_ms,
@@ -804,6 +806,10 @@ impl SessionManager {
             },
             api_key: String::new(),
             model: ext.model.trim().chars().take(120).collect(),
+            reasoning_effort: ext
+              .reasoning_effort
+              .map(|s| s.trim().chars().take(32).collect::<String>())
+              .filter(|s| !s.is_empty()),
             command: String::new(),
             args: Vec::new(),
             workdir: None,
@@ -1716,7 +1722,7 @@ impl SessionManager {
   pub async fn update_cloud_sync_config(
     self: &Arc<Self>,
     app: &AppHandle,
-    mut cfg: crate::sync_bundle::CloudSyncRequestConfig,
+    cfg: crate::sync_bundle::CloudSyncRequestConfig,
     sync_passphrase: &str,
     auto_sync_enabled: bool,
     auto_pull_on_startup: bool,
@@ -1725,24 +1731,6 @@ impl SessionManager {
     auto_push_interval_mins: u16,
     auto_include_proxy: bool,
   ) -> Result<ManagerSnapshot, String> {
-    let official_acct = {
-      let locked = self.inner.lock().await;
-      let acct = &locked.store.cloud_account;
-      let is_official = crate::self_hosted_sync::official_server_url()
-        .is_some_and(|u| crate::self_hosted_sync::same_server_origin(&u, &acct.server_url));
-      (acct.is_logged_in() && is_official).then(|| acct.clone())
-    };
-    if let Some(ref acct) = official_acct {
-      if cfg.provider == CloudSyncProvider::SelfHosted
-        && (cfg.auth_token.trim().is_empty()
-          || cfg.url.trim().is_empty()
-          || crate::self_hosted_sync::same_server_origin(&cfg.url, &acct.server_url))
-      {
-        cfg.url = acct.server_url.clone();
-        cfg.username = acct.username.clone();
-        cfg.auth_token = acct.access_token.clone();
-      }
-    }
     if auto_sync_enabled {
       crate::sync_bundle::validate_cloud_sync_request_config(&cfg, false)?;
       let _ = crate::sync_bundle::validate_sync_passphrase(sync_passphrase)?;
@@ -1764,14 +1752,6 @@ impl SessionManager {
       next.auth_token = cfg.auth_token.trim().to_string();
       next.gist_id = cfg.gist_id.trim().to_string();
       next.slot_id = clean_slot;
-      if let Some(ref acct) = official_acct {
-        if next.provider == CloudSyncProvider::SelfHosted
-          && crate::self_hosted_sync::same_server_origin(&next.url, &acct.server_url)
-          && !acct.device_id.trim().is_empty()
-        {
-          next.sync_device_id = acct.device_id.clone();
-        }
-      }
       next.sync_passphrase = sync_passphrase.to_string();
       next.auto_sync_enabled = auto_sync_enabled;
       next.auto_pull_on_startup = auto_pull_on_startup;
@@ -3636,7 +3616,6 @@ impl SessionManager {
         || !locked.store.notes.is_empty()
         || !locked.store.external_agents.is_empty();
       let previous = locked.store.settings.webdav.clone();
-      let previous_account = locked.store.cloud_account.clone();
       let mut next = previous.clone();
       let identity_changed = previous.provider != CloudSyncProvider::SelfHosted
         || previous.url.trim() != clean_url
@@ -3661,25 +3640,9 @@ impl SessionManager {
       } else {
         format!("已登录自建账号 {}", auth.username)
       };
-      locked.store.cloud_account = crate::storage::CloudAccountSession {
-        server_url: clean_url,
-        user_id: auth.user_id,
-        username: auth.username,
-        access_token: auth.access_token,
-        device_id: auth.device_id,
-        plan: if auth.plan.trim().is_empty() {
-          "free".to_string()
-        } else {
-          auth.plan
-        },
-        plan_expires_at_ms: auth.plan_expires_at_ms,
-        max_devices: 0,
-        logged_in_at_ms: now_ms(),
-      };
       locked.store.settings.webdav = next.clone();
       if let Err(err) = locked.persist_metadata() {
         locked.store.settings.webdav = previous;
-        locked.store.cloud_account = previous_account;
         return Err(err);
       }
       (next, has_data)
@@ -3760,11 +3723,6 @@ impl SessionManager {
       let mut locked = self.inner.lock().await;
       locked.store.settings.webdav.auth_token.clear();
       locked.store.settings.webdav.last_sync_status = "已退出自建同步账号".to_string();
-      if !url.trim().is_empty()
-        && crate::self_hosted_sync::same_server_origin(&locked.store.cloud_account.server_url, &url)
-      {
-        locked.store.cloud_account = crate::storage::CloudAccountSession::default();
-      }
       locked.remote_hosts.clear();
       locked.persist_metadata()?;
       locked.self_hosted_sync_status = self.self_hosted_rt.status();
@@ -3799,12 +3757,6 @@ impl SessionManager {
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
   pub async fn self_hosted_auth_token_for_server(&self, server_url: &str) -> Option<String> {
     let locked = self.inner.lock().await;
-    let acct = &locked.store.cloud_account;
-    if acct.is_logged_in()
-      && crate::self_hosted_sync::same_server_origin(&acct.server_url, server_url)
-    {
-      return Some(acct.access_token.trim().to_string());
-    }
     let w = &locked.store.settings.webdav;
     if w.provider != CloudSyncProvider::SelfHosted || w.auth_token.trim().is_empty() {
       return None;
@@ -3814,280 +3766,5 @@ impl SessionManager {
     } else {
       None
     }
-  }
-
-  async fn resolve_logged_account_credentials(&self) -> Result<(String, String, String), String> {
-    let locked = self.inner.lock().await;
-    let acct = &locked.store.cloud_account;
-    if acct.is_logged_in() {
-      return Ok((
-        acct.server_url.clone(),
-        acct.access_token.clone(),
-        acct.device_id.clone(),
-      ));
-    }
-    let w = &locked.store.settings.webdav;
-    if w.provider == CloudSyncProvider::SelfHosted
-      && !w.url.trim().is_empty()
-      && !w.auth_token.trim().is_empty()
-    {
-      return Ok((
-        w.url.clone(),
-        w.auth_token.clone(),
-        w.sync_device_id.clone(),
-      ));
-    }
-    Err("请先登录叠境账号".to_string())
-  }
-
-  pub async fn account_auth(
-    self: &Arc<Self>,
-    app: &AppHandle,
-    server_url: Option<String>,
-    username: String,
-    password: String,
-    invite_code: Option<String>,
-    is_register: bool,
-  ) -> Result<ManagerSnapshot, String> {
-    let (resolved_url, initial_dev_id) = {
-      let mut locked = self.inner.lock().await;
-      let prev = locked.store.settings.webdav.sync_device_id.clone();
-      let dev_id = locked.store.settings.webdav.ensure_device_id();
-      if locked.store.settings.webdav.sync_device_id != prev {
-        locked.persist_or_notify(MessageWrites::Unchanged);
-      }
-      let explicit = server_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-      let url = explicit
-        .or_else(crate::self_hosted_sync::official_server_url)
-        .or_else(|| {
-          let u = locked.store.cloud_account.server_url.trim();
-          (!u.is_empty()).then(|| u.to_string())
-        })
-        .or_else(|| {
-          let w = &locked.store.settings.webdav;
-          (w.provider == CloudSyncProvider::SelfHosted && !w.url.trim().is_empty())
-            .then(|| w.url.trim().to_string())
-        })
-        .ok_or_else(|| "未配置服务器地址，请填写服务地址".to_string())?;
-      (url, dev_id)
-    };
-    let (local_dev_id, _) =
-      crate::self_hosted_sync::resolve_stable_device_identity(app, &initial_dev_id).await;
-    if local_dev_id != initial_dev_id {
-      let mut locked = self.inner.lock().await;
-      locked.store.settings.webdav.sync_device_id = local_dev_id.clone();
-      locked.persist_or_notify(MessageWrites::Unchanged);
-    }
-
-    let (clean_url, auth) = crate::self_hosted_sync::auth_register_or_login(
-      app,
-      &resolved_url,
-      &username,
-      &password,
-      invite_code.as_deref(),
-      Some(&local_dev_id),
-      is_register,
-    )
-    .await?;
-
-    let (rt_cfg, should_pull) = {
-      let mut locked = self.inner.lock().await;
-      let previous_account = locked.store.cloud_account.clone();
-      let previous_webdav = locked.store.settings.webdav.clone();
-      locked.store.cloud_account = crate::storage::CloudAccountSession {
-        server_url: clean_url.clone(),
-        user_id: auth.user_id,
-        username: auth.username.clone(),
-        access_token: auth.access_token.clone(),
-        device_id: auth.device_id.clone(),
-        plan: if auth.plan.trim().is_empty() {
-          "free".to_string()
-        } else {
-          auth.plan
-        },
-        plan_expires_at_ms: auth.plan_expires_at_ms,
-        max_devices: 0,
-        logged_in_at_ms: now_ms(),
-      };
-
-      let (can_link_webdav, identity_changed) = {
-        let w = &locked.store.settings.webdav;
-        let same_origin = w.provider == CloudSyncProvider::SelfHosted
-          && crate::self_hosted_sync::same_server_origin(&w.url, &clean_url);
-        let has_active_other_sync = !w.url.trim().is_empty()
-          && !same_origin
-          && (!w.auth_token.trim().is_empty()
-            || !w.password.trim().is_empty()
-            || w.auto_sync_enabled);
-        let can_link = !has_active_other_sync;
-        let changed = w.provider != CloudSyncProvider::SelfHosted
-          || !same_origin
-          || w.username.trim() != auth.username;
-        (can_link, changed)
-      };
-      let mut synced_cfg = None;
-      let mut pull = false;
-      if can_link_webdav {
-        if identity_changed {
-          locked.remote_hosts.clear();
-        }
-        let w = &mut locked.store.settings.webdav;
-        w.provider = CloudSyncProvider::SelfHosted;
-        w.url = clean_url.clone();
-        w.username = auth.username.clone();
-        w.password.clear();
-        w.auth_token = auth.access_token.clone();
-        w.sync_device_id = auth.device_id.clone();
-        if identity_changed {
-          w.auto_sync_enabled = false;
-          w.sync_passphrase.clear();
-          w.sync_events_cursor = 0;
-          w.last_remote_exported_at_ms = 0;
-        }
-        w.last_sync_status = if is_register {
-          format!("已注册并登录账号 {}", auth.username)
-        } else {
-          format!("已登录账号 {}", auth.username)
-        };
-        if w.auto_sync_enabled && w.sync_passphrase.trim().chars().count() >= 4 {
-          synced_cfg = Some(w.clone());
-          pull = true;
-        }
-      }
-
-      if let Err(err) = locked.persist_metadata() {
-        locked.store.cloud_account = previous_account;
-        locked.store.settings.webdav = previous_webdav;
-        return Err(err);
-      }
-      (synced_cfg, pull)
-    };
-
-    if should_pull {
-      self.run_cloud_auto_pull(app, false).await;
-      let _ = self.self_hosted_sync_pull_events_internal(app).await;
-    }
-    if let Some(cfg) = rt_cfg {
-      self
-        .self_hosted_rt
-        .sync_with_config(Arc::clone(self), app.clone(), cfg);
-    }
-
-    let snap = self.get_snapshot().await;
-    self.emit_snapshot(app, &snap);
-    Ok(snap)
-  }
-
-  pub async fn account_list_devices(
-    &self,
-    app: &AppHandle,
-  ) -> Result<crate::self_hosted_sync::SelfHostedDevicesResponse, String> {
-    let (url, token, dev_id) = self.resolve_logged_account_credentials().await?;
-    let resp = match crate::self_hosted_sync::list_devices_with_profile(app, &url, &token).await {
-      Ok(r) => r,
-      Err(err) => {
-        if err.contains("已失效") {
-          let mut locked = self.inner.lock().await;
-          locked.store.cloud_account = crate::storage::CloudAccountSession::default();
-          locked.store.settings.webdav.auth_token.clear();
-          let _ = locked.persist_metadata();
-          let snap = Self::snapshot_from_locked(&locked);
-          drop(locked);
-          self.emit_snapshot(app, &snap);
-        }
-        return Err(err);
-      }
-    };
-    let snap = {
-      let mut locked = self.inner.lock().await;
-      if !locked.store.cloud_account.is_logged_in() {
-        locked.store.cloud_account.server_url = url;
-        locked.store.cloud_account.access_token = token;
-        locked.store.cloud_account.device_id = dev_id;
-        locked.store.cloud_account.logged_in_at_ms = now_ms();
-      }
-      if !resp.username.trim().is_empty() {
-        locked.store.cloud_account.username = resp.username.clone();
-      }
-      if !resp.plan.trim().is_empty() {
-        locked.store.cloud_account.plan = resp.plan.clone();
-      }
-      locked.store.cloud_account.plan_expires_at_ms = resp.plan_expires_at_ms;
-      locked.store.cloud_account.max_devices = resp.max_devices;
-      let _ = locked.persist_metadata();
-      Self::snapshot_from_locked(&locked)
-    };
-    self.emit_snapshot(app, &snap);
-    Ok(resp)
-  }
-
-  pub async fn account_refresh_profile(
-    &self,
-    app: &AppHandle,
-  ) -> Result<ManagerSnapshot, String> {
-    let is_logged = {
-      let locked = self.inner.lock().await;
-      locked.store.cloud_account.is_logged_in()
-        || (locked.store.settings.webdav.provider == CloudSyncProvider::SelfHosted
-          && !locked.store.settings.webdav.url.trim().is_empty()
-          && !locked.store.settings.webdav.auth_token.trim().is_empty())
-    };
-    if !is_logged {
-      return Ok(self.get_snapshot().await);
-    }
-    let _ = self.account_list_devices(app).await?;
-    Ok(self.get_snapshot().await)
-  }
-
-  pub async fn account_revoke_device(
-    self: &Arc<Self>,
-    app: &AppHandle,
-    device_id: &str,
-  ) -> Result<Vec<crate::self_hosted_sync::SelfHostedDeviceInfo>, String> {
-    let (url, token, local_device_id) = self.resolve_logged_account_credentials().await?;
-    crate::self_hosted_sync::revoke_device(app, &url, &token, device_id).await?;
-    if !local_device_id.is_empty() && device_id.trim() == local_device_id {
-      let _ = self.account_logout(app).await;
-      return Ok(Vec::new());
-    }
-    Ok(self.account_list_devices(app).await?.devices)
-  }
-
-  pub async fn account_logout(&self, app: &AppHandle) -> Result<ManagerSnapshot, String> {
-    let (url, token) = {
-      let locked = self.inner.lock().await;
-      let acct = &locked.store.cloud_account;
-      if acct.is_logged_in() {
-        (acct.server_url.clone(), acct.access_token.clone())
-      } else {
-        let w = &locked.store.settings.webdav;
-        (w.url.clone(), w.auth_token.clone())
-      }
-    };
-    if !url.trim().is_empty() && !token.trim().is_empty() {
-      let _ = crate::self_hosted_sync::logout(app, &url, &token).await;
-    }
-    let snap = {
-      let mut locked = self.inner.lock().await;
-      locked.store.cloud_account = crate::storage::CloudAccountSession::default();
-      let link_matches = !url.trim().is_empty()
-        && locked.store.settings.webdav.provider == CloudSyncProvider::SelfHosted
-        && crate::self_hosted_sync::same_server_origin(&locked.store.settings.webdav.url, &url);
-      if link_matches {
-        self.self_hosted_rt.stop();
-        locked.store.settings.webdav.auth_token.clear();
-        locked.store.settings.webdav.last_sync_status = "已退出账号登录".to_string();
-        locked.remote_hosts.clear();
-      }
-      locked.persist_metadata()?;
-      locked.self_hosted_sync_status = self.self_hosted_rt.status();
-      Self::snapshot_from_locked(&locked)
-    };
-    self.emit_snapshot(app, &snap);
-    Ok(snap)
   }
 }

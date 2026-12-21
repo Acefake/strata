@@ -2916,6 +2916,12 @@ impl SessionManager {
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&dot_profile_dir);
     }
+    #[cfg(desktop)]
+    if provider_id.is_gemini() {
+      if let Some(dir) = dot_profile_dir.parent().and_then(|p| p.parent()) {
+        super::muse_mcp::gemini::clear_cached_modes(dir, &uuid);
+      }
+    }
 
     if closed_desktop_view {
       tokio::time::sleep(std::time::Duration::from_millis(150)).await;

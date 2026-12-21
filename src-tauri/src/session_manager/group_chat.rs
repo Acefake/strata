@@ -1198,6 +1198,7 @@ impl SessionManager {
     provider_preset: Option<String>,
     supports_vision: Option<bool>,
     enable_computer_use: Option<bool>,
+    reasoning_effort: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
     let mut locked = self.inner.lock().await;
     let existing_pos = id
@@ -1221,6 +1222,9 @@ impl SessionManager {
       enable_computer_use.unwrap_or(false),
       created_at,
     )?;
+    record.reasoning_effort = reasoning_effort
+      .map(|s| s.trim().chars().take(32).collect::<String>())
+      .filter(|s| !s.is_empty());
 
     let local_dev_id = locked.store.settings.webdav.ensure_device_id();
     let existing_remote = existing_pos.and_then(|pos| {
@@ -1282,6 +1286,33 @@ impl SessionManager {
     }
     self.mark_store_dirty();
 
+    Ok(Self::snapshot_from_locked(&locked))
+  }
+
+  pub async fn update_external_agent_model(
+    &self,
+    id: &str,
+    model: &str,
+    reasoning_effort: Option<String>,
+  ) -> Result<ManagerSnapshot, String> {
+    let norm_id = normalize_uuid(id).ok_or_else(|| "外部成员 ID 格式非法".to_string())?;
+    let mut locked = self.inner.lock().await;
+    let pos = locked
+      .store
+      .external_agents
+      .iter()
+      .position(|e| e.id == norm_id)
+      .ok_or_else(|| "未找到对应的外部成员".to_string())?;
+    let prev = locked.store.external_agents[pos].clone();
+    locked.store.external_agents[pos].model = model.trim().chars().take(120).collect();
+    locked.store.external_agents[pos].reasoning_effort = reasoning_effort
+      .map(|s| s.trim().chars().take(32).collect::<String>())
+      .filter(|s| !s.is_empty());
+    if let Err(err) = locked.persist_metadata() {
+      locked.store.external_agents[pos] = prev;
+      return Err(err);
+    }
+    self.mark_store_dirty();
     Ok(Self::snapshot_from_locked(&locked))
   }
 

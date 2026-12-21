@@ -442,6 +442,8 @@ export interface AccountRecord {
   proxySessionNonce?: string | null;
   timezone: string | null;
   avatarUrl: string | null;
+  avatarMotionCacheFile?: string | null;
+  avatarWorkingMotionCacheFile?: string | null;
   quotaText: string | null;
   quotaPercent: number | null;
   quotaDetail: QuotaDetail | null;
@@ -553,6 +555,13 @@ export interface GroupThreadBinding {
 
 export type ExternalAgentKind = "openai_api" | "local_cli";
 
+export interface CliModelInfo {
+  id: string;
+  displayName: string;
+  isDefault: boolean;
+  supportedEfforts: string[];
+}
+
 export interface ExternalAgentRecord {
   id: string;
   kind: ExternalAgentKind;
@@ -560,6 +569,7 @@ export interface ExternalAgentRecord {
   baseUrl: string;
   apiKey: string;
   model: string;
+  reasoningEffort?: string | null;
   command: string;
   args: string[];
   workdir: string | null;
@@ -759,40 +769,6 @@ export interface CueDirectChatRecord {
   messages: GroupChatMessage[];
 }
 
-export interface CloudAccountSnapshot {
-  loggedIn: boolean;
-  serverUrl: string;
-  userId: string;
-  username: string;
-  deviceId: string;
-  plan: string;
-  planExpiresAtMs: number;
-  maxDevices: number;
-  loggedInAtMs: number;
-  isOfficial: boolean;
-}
-
-export interface CloudAccountDevicesResponse {
-  username: string;
-  plan: string;
-  planExpiresAtMs: number;
-  maxDevices: number;
-  devices: SelfHostedDeviceInfo[];
-}
-
-export interface ProLicenseStatusSnapshot {
-  enforced: boolean;
-  active: boolean;
-  mode: "licensed" | "preview" | "locked" | string;
-  deviceId: string;
-  plan?: string | null;
-  subject?: string | null;
-  expiresAtMs?: number | null;
-  features: string[];
-  error?: string | null;
-  policyNotice?: string | null;
-}
-
 export interface AccountPageError {
   providerId: ProviderId;
   uuid: string;
@@ -837,7 +813,6 @@ export interface ManagerSnapshot {
   localDeviceName?: string;
   remoteHosts?: RemoteHostPresence[];
   remoteControlSyncAllowed?: boolean;
-  cloudAccount?: CloudAccountSnapshot;
 }
 
 export interface UpdateCheckResult {

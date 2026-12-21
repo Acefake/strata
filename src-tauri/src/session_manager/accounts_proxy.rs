@@ -218,6 +218,8 @@ impl SessionManager {
         proxy_session_nonce: None,
         timezone,
         avatar_url: None,
+        avatar_motion_cache_file: None,
+        avatar_working_motion_cache_file: None,
         quota_text: None,
         quota_percent: None,
         quota_detail: None,
@@ -2384,6 +2386,12 @@ impl SessionManager {
 
     if provider_id.is_dot() {
       crate::protocol_dot::clear_oauth_credentials(&profile_dir_for_dot);
+    }
+    #[cfg(desktop)]
+    if provider_id.is_gemini() {
+      if let Some(dir) = profile_dir_for_dot.parent().and_then(|p| p.parent()) {
+        super::muse_mcp::gemini::clear_cached_modes(dir, &uuid);
+      }
     }
 
     if closed_desktop_view {

@@ -2256,6 +2256,12 @@ mod desktop_runtime {
       const CREATE_NO_WINDOW: u32 = 0x0800_0000;
       cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    if std::env::var_os("GOGC").is_none() {
+      cmd.env("GOGC", "20");
+    }
+    if std::env::var_os("GOMEMLIMIT").is_none() {
+      cmd.env("GOMEMLIMIT", "14MiB");
+    }
     let child = cmd
       .spawn()
       .map_err(|e| format!("启动 sing-box 内核失败: {e}"))?;
@@ -3693,6 +3699,8 @@ default            192.168.1.1        UGScIg                en0
       proxy_session_nonce: None,
       timezone: None,
       avatar_url: None,
+      avatar_motion_cache_file: None,
+      avatar_working_motion_cache_file: None,
       quota_text: None,
       quota_percent: None,
       quota_detail: None,

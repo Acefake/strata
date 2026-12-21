@@ -58,7 +58,8 @@ try {
     if (mobile) await page.click('[data-mobile-tab="me"]');
     else {
       assert.equal(await page.locator("#rail-brain-btn").count(), 0);
-      await page.waitForSelector('[data-desktop-tab="agents"] .brain-rail-dot');
+      assert.equal(await page.locator('[data-desktop-tab="agents"]').count(), 0);
+      assert.equal(await page.locator("#direct-agent-btn").count(), 0);
       await page.click("#settings-btn");
     }
     if (!mobile) await page.fill("#settings-search", "MCP");
@@ -94,21 +95,10 @@ try {
       await page.waitForSelector("#settings-agent-btn");
       assert.equal(await page.inputValue("#settings-search"), "MCP");
       await page.keyboard.press("Escape");
-      await page.fill("#cue-direct-input", "草稿测试");
-      await page.click("#direct-agent-btn");
-      assert.equal(await page.inputValue(".aw-task"), "草稿测试");
-      assert.equal(await page.inputValue('.aw select[name="agent"]'), "brain");
-      await page.click('.aw button[aria-label="模型与调度"]');
-      await page.waitForSelector("#brain-key-input");
-      await page.keyboard.press("Escape");
-      assert.equal(await page.inputValue(".aw-task"), "草稿测试");
-      assert.deepEqual(await page.evaluate(() => [...new Set(window.workspaceOps)]), ["list"]);
-      await page.click('.workspace-nav [data-chat-filter="all"]');
-      assert.equal(await page.inputValue("#cue-direct-input"), "草稿测试");
     }
     await page.close();
   }
-  console.log("Desktop and mobile settings, Agent draft handoff and return passed");
+  console.log("Desktop and mobile settings passed");
 } finally {
   await browser.close();
 }

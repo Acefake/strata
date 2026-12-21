@@ -121,7 +121,7 @@ console.log("schema + metrics OK");
         }
         const parent = ["视频解析", "作者分析", "赛道对比"].includes(t)
           ? "视频分析"
-          : ["选题素材", "发布日历"].includes(t)
+          : ["选题素材", "发布编辑", "发布日历"].includes(t)
             ? "作品管理"
             : null;
         if (
@@ -153,11 +153,7 @@ console.log("schema + metrics OK");
       "账号管理",
       "作品管理",
       "视频分析",
-      "选题素材",
-      "发布编辑",
-      "发布日历",
       "服务设置",
-      "返回消息",
     ]);
     await click("账号管理");
     const hover = async () => {

@@ -1024,6 +1024,29 @@ if (!testing && process.platform !== "darwin") {
   tick(new Date());
 }
 
+let inFlight = 0;
+let lastActivity = Date.now();
+const hasAutoSync = () =>
+  workspace.accounts.some(
+    (a) => a.autoSync && !a.off && a.platform === "tencent" && a.remote,
+  );
+if (!testing) {
+  setInterval(() => {
+    if (
+      Date.now() - lastActivity >= 60000 &&
+      inFlight === 0 &&
+      dialogs.size === 0 &&
+      busy.size === 0 &&
+      children.size === 0 &&
+      studios.size === 0 &&
+      !collector &&
+      !hasAutoSync()
+    ) {
+      stop();
+    }
+  }, 15000).unref();
+}
+
 function stop() {
   collector?.kill();
   for (const child of [
@@ -1039,12 +1062,14 @@ require("node:readline")
   .createInterface({ input: process.stdin })
   .on("close", stop)
   .on("line", async (line) => {
+    lastActivity = Date.now();
     const { id, op, data, dialog, result } = JSON.parse(line);
     if (dialog) {
       dialogs.get(dialog)?.(result);
       dialogs.delete(dialog);
       return;
     }
+    inFlight += 1;
     try {
       if (
         !testing &&
@@ -1065,5 +1090,8 @@ require("node:readline")
       write({ id, value: value ?? null });
     } catch (error) {
       write({ id, error: error.message || "运营操作失败" });
+    } finally {
+      inFlight = Math.max(0, inFlight - 1);
+      lastActivity = Date.now();
     }
   });

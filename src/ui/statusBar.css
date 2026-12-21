@@ -5,7 +5,7 @@
   background: var(--sidebar);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  border-top: 1px solid var(--rule);
+  border-top: 0;
 }
 .runtime-line, .runtime-panel header, .runtime-memory, #app .runtime-bar button {
   display: flex;
@@ -13,7 +13,7 @@
   gap: 5px;
   white-space: nowrap;
 }
-.runtime-line { height: 25px; padding: 0 8px; gap: 12px; }
+.runtime-line { height: 28px; padding: 0 12px; gap: 12px; }
 #app .runtime-bar button {
   color: inherit;
   font: inherit;

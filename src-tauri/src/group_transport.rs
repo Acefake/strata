@@ -84,6 +84,7 @@ pub fn normalize_external_agent_input(
         base_url: parsed.to_string().trim_end_matches('/').to_string(),
         api_key: api_key.trim().chars().take(512).collect(),
         model: clean_model,
+        reasoning_effort: None,
         command: String::new(),
         args: Vec::new(),
         workdir: None,
@@ -122,7 +123,8 @@ pub fn normalize_external_agent_input(
         name: clean_name,
         base_url: String::new(),
         api_key: String::new(),
-        model: String::new(),
+        model: model.trim().chars().take(120).collect(),
+        reasoning_effort: None,
         command: clean_cmd.to_string(),
         args: clean_args,
         workdir: clean_workdir,
@@ -1044,7 +1046,7 @@ where
 }
 
 #[cfg(desktop)]
-fn build_augmented_path() -> Option<String> {
+pub(crate) fn build_augmented_path() -> Option<String> {
   #[cfg(unix)]
   {
     let cur = std::env::var("PATH").unwrap_or_default();
@@ -1132,7 +1134,30 @@ pub async fn execute_local_cli_turn<F>(
 where
   F: FnMut(String),
 {
-  let (final_args, stdin_payload) = build_cli_args_and_stdin(&agent.args, full_prompt);
+  if crate::cli_runtime::should_use_codex_app_server(agent) {
+    return crate::cli_runtime::codex_pool()
+      .execute_turn(agent, full_prompt, on_progress)
+      .await;
+  }
+
+  let (mut final_args, stdin_payload) = build_cli_args_and_stdin(&agent.args, full_prompt);
+  let clean_model = agent.model.trim();
+  if !clean_model.is_empty() {
+    let mut replaced = false;
+    for arg in &mut final_args {
+      if arg.contains("{model}") {
+        *arg = arg.replace("{model}", clean_model);
+        replaced = true;
+      }
+    }
+    if !replaced
+      && crate::cli_runtime::is_claude_cli_command(&agent.command)
+      && !final_args.iter().any(|a| a == "--model" || a == "-m")
+    {
+      final_args.insert(0, clean_model.to_string());
+      final_args.insert(0, "--model".to_string());
+    }
+  }
   let mut cmd = Command::new(&agent.command);
   cmd.args(&final_args);
   if let Some(dir) = agent.workdir.as_deref().filter(|d| !d.trim().is_empty()) {

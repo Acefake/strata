@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pin, Plus } from "lucide-react";
+import { NotebookText, Pin, Plus } from "lucide-react";
 import type { NoteRecord } from "../types";
 import { Button, Pill, SearchField } from "./Controls";
 import { t } from "../i18n";
@@ -26,9 +26,9 @@ export function Notebook({ notes, enabled, query, onQuery, conflicts, onEdit, fo
   }
   return <main className="wx-library wx-stage">
     <div className="wx-pools-head-card">
-      <div>
+      <div className="wx-library-heading">
         <h1 className="wx-pools-title">{t("全局笔记本")}</h1>
-        <div className="wx-pools-sub">{t("{0} 篇笔记", notes.length)}</div>
+        <span className="wx-pools-sub">{t("{0} 篇笔记", notes.length)}</span>
       </div>
       <Button icon={Plus} className="wx-pill-btn primary" onClick={() => onEdit()}>{t("新建笔记")}</Button>
     </div>
@@ -44,8 +44,12 @@ export function Notebook({ notes, enabled, query, onQuery, conflicts, onEdit, fo
       <SearchField id="notebook-search" value={search} onQuery={update} placeholder={t("搜索标题、正文或标签")}/>
     </div>
     <div className="wx-list-scroll wx-note-list">
-      {!visible.length && <div className="wx-empty-col">
-        {needle ? t("未找到匹配的笔记") : t("还没有笔记。你也可以把 AI 回复存为笔记。")}
+      {!visible.length && <div className="wx-empty-col wx-note-empty">
+        <NotebookText size={28} strokeWidth={1.6} aria-hidden="true" />
+        <p>{needle ? t("未找到匹配的笔记") : t("还没有笔记。你也可以把 AI 回复存为笔记。")}</p>
+        {needle
+          ? <Button className="wx-btn" onClick={() => update("")}>{t("清除搜索")}</Button>
+          : <Button icon={Plus} className="wx-btn" onClick={() => onEdit()}>{t("新建笔记")}</Button>}
       </div>}
       {visible.map(note => <Button key={note.id} className="wx-note-card" onClick={() => onEdit(note)}>
         <span className="wx-note-card-top">

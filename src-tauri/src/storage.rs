@@ -223,8 +223,8 @@ pub const MIN_UI_ZOOM_PERCENT: u16 = 70;
 pub const MAX_UI_ZOOM_PERCENT: u16 = 150;
 pub const MIN_WARM_DESKTOP_VIEWS: u8 = 2;
 pub const MAX_WARM_DESKTOP_VIEWS_LIMIT: u8 = 24;
-pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 10;
-pub const DEFAULT_IDLE_RECLAIM_MINS: u16 = 30;
+pub const DEFAULT_WARM_DESKTOP_VIEWS: u8 = 2;
+pub const DEFAULT_IDLE_RECLAIM_MINS: u16 = 5;
 pub const MAX_IDLE_RECLAIM_MINS: u16 = 180;
 
 pub fn normalize_max_warm_desktop_views(raw: u8) -> u8 {
@@ -975,6 +975,10 @@ pub struct AccountRecord {
   pub timezone: Option<String>,
   #[serde(default)]
   pub avatar_url: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub avatar_motion_cache_file: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub avatar_working_motion_cache_file: Option<String>,
   #[serde(default)]
   pub quota_text: Option<String>,
   #[serde(default)]
@@ -1235,6 +1239,8 @@ pub struct ExternalAgentRecord {
   pub api_key: String,
   #[serde(default)]
   pub model: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub reasoning_effort: Option<String>,
   #[serde(default)]
   pub command: String,
   #[serde(default)]
@@ -1690,76 +1696,6 @@ pub struct CueDirectChatRecord {
   pub messages: Vec<GroupChatMessage>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudAccountSession {
-  #[serde(default)]
-  pub server_url: String,
-  #[serde(default)]
-  pub user_id: String,
-  #[serde(default)]
-  pub username: String,
-  #[serde(default)]
-  pub access_token: String,
-  #[serde(default)]
-  pub device_id: String,
-  #[serde(default)]
-  pub plan: String,
-  #[serde(default)]
-  pub plan_expires_at_ms: u64,
-  #[serde(default)]
-  pub max_devices: u32,
-  #[serde(default)]
-  pub logged_in_at_ms: u64,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CloudAccountSnapshot {
-  pub logged_in: bool,
-  pub server_url: String,
-  pub user_id: String,
-  pub username: String,
-  pub device_id: String,
-  pub plan: String,
-  pub plan_expires_at_ms: u64,
-  pub max_devices: u32,
-  pub logged_in_at_ms: u64,
-  pub is_official: bool,
-}
-
-impl CloudAccountSession {
-  pub fn is_logged_in(&self) -> bool {
-    !self.server_url.trim().is_empty() && !self.access_token.trim().is_empty()
-  }
-
-  pub fn to_snapshot(&self, official_url: Option<&str>) -> CloudAccountSnapshot {
-    let logged_in = self.is_logged_in();
-    let is_official = logged_in
-      && official_url.is_some_and(|off| crate::self_hosted_sync::same_server_origin(&self.server_url, off));
-    CloudAccountSnapshot {
-      logged_in,
-      server_url: self.server_url.clone(),
-      user_id: self.user_id.clone(),
-      username: self.username.clone(),
-      device_id: self.device_id.clone(),
-      plan: if logged_in {
-        if self.plan.trim().is_empty() {
-          "free".to_string()
-        } else {
-          self.plan.clone()
-        }
-      } else {
-        String::new()
-      },
-      plan_expires_at_ms: if logged_in { self.plan_expires_at_ms } else { 0 },
-      max_devices: if logged_in { self.max_devices } else { 0 },
-      logged_in_at_ms: if logged_in { self.logged_in_at_ms } else { 0 },
-      is_official,
-    }
-  }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountsStoreFile {
@@ -1782,8 +1718,6 @@ pub struct AccountsStoreFile {
   #[serde(default)]
   pub notes: Vec<NoteRecord>,
   #[serde(default)]
-  pub cloud_account: CloudAccountSession,
-  #[serde(default)]
   pub settings: AppSettings,
 }
 
@@ -1801,7 +1735,6 @@ impl Default for AccountsStoreFile {
       custom_providers: Vec::new(),
       prompt_templates: default_prompt_templates(),
       notes: Vec::new(),
-      cloud_account: CloudAccountSession::default(),
       settings: AppSettings::default(),
     }
   }
@@ -2092,6 +2025,18 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .filter(|s| !s.is_empty());
+      let avatar_motion_cache_file = item_obj
+        .get("avatarMotionCacheFile")
+        .or_else(|| item_obj.get("avatar_motion_cache_file"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+      let avatar_working_motion_cache_file = item_obj
+        .get("avatarWorkingMotionCacheFile")
+        .or_else(|| item_obj.get("avatar_working_motion_cache_file"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
       let auth_state = item_obj
         .get("authState")
         .or_else(|| item_obj.get("auth_state"))
@@ -2211,6 +2156,8 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         proxy_session_nonce,
         timezone,
         avatar_url,
+        avatar_motion_cache_file,
+        avatar_working_motion_cache_file,
         quota_text,
         quota_percent,
         quota_detail,
@@ -2886,6 +2833,13 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         base_url,
         api_key,
         model,
+        reasoning_effort: ext_obj
+          .get("reasoningEffort")
+          .or_else(|| ext_obj.get("reasoning_effort"))
+          .and_then(|v| v.as_str())
+          .map(str::trim)
+          .filter(|s| !s.is_empty())
+          .map(|s| s.chars().take(32).collect()),
         command,
         args,
         workdir,
@@ -3513,7 +3467,6 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       custom_providers,
       prompt_templates,
       notes,
-      cloud_account: CloudAccountSession::default(),
       settings,
     },
     dirty,
@@ -4333,8 +4286,8 @@ mod tests {
       "settings": {}
     });
     let (def_store, _) = migrate_from_value(empty_val).expect("migrate defaults");
-    assert_eq!(def_store.settings.max_warm_desktop_views, 10);
-    assert_eq!(def_store.settings.idle_reclaim_mins, 30);
+    assert_eq!(def_store.settings.max_warm_desktop_views, 2);
+    assert_eq!(def_store.settings.idle_reclaim_mins, 5);
 
     let low_val = json!({
       "version": STORE_VERSION,

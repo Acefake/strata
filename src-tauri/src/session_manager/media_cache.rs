@@ -480,6 +480,13 @@ impl SessionManager {
       if !meta.is_file() {
         continue;
       }
+      if path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("avatar_"))
+      {
+        continue;
+      }
       let len = meta.len();
       let modified = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
       total_bytes = total_bytes.saturating_add(len);
@@ -505,6 +512,87 @@ impl SessionManager {
         total_bytes = total_bytes.saturating_sub(len);
       }
     }
+  }
+
+  pub(super) fn detect_avatar_video_ext(_content_type: Option<&str>, bytes: &[u8]) -> Option<&'static str> {
+    const MAX_AVATAR_VIDEO_BYTES: usize = 12 * 1024 * 1024;
+    if bytes.len() < 12 || bytes.len() > MAX_AVATAR_VIDEO_BYTES {
+      return None;
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+      return Some("mp4");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+      return Some("webm");
+    }
+    None
+  }
+
+  #[cfg(test)]
+  pub(super) fn save_avatar_motion_bytes(
+    app_data_dir: &Path,
+    uuid: &str,
+    content_type: Option<&str>,
+    bytes: &[u8],
+  ) -> Option<String> {
+    Self::save_avatar_motion_bytes_with_slot(app_data_dir, uuid, false, content_type, bytes)
+  }
+
+  pub(super) fn save_avatar_motion_bytes_with_slot(
+    app_data_dir: &Path,
+    uuid: &str,
+    is_working: bool,
+    content_type: Option<&str>,
+    bytes: &[u8],
+  ) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let ext = Self::detect_avatar_video_ext(content_type, bytes)?;
+    let safe_uuid: String = uuid
+      .chars()
+      .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+      .take(48)
+      .collect();
+    if safe_uuid.is_empty() {
+      return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let hash_hex = format!(
+      "{:02x}{:02x}{:02x}{:02x}",
+      digest[0], digest[1], digest[2], digest[3]
+    );
+    let prefix = if is_working {
+      format!("avatar_work_{safe_uuid}_")
+    } else {
+      format!("avatar_{safe_uuid}_")
+    };
+    let filename = format!("{prefix}{hash_hex}.{ext}");
+    let cache_dir = app_data_dir.join("media_cache");
+    std::fs::create_dir_all(&cache_dir).ok()?;
+    let target_path = cache_dir.join(&filename);
+    if !target_path.exists() {
+      let tmp_path = cache_dir.join(format!(".{filename}.{}.tmp", uuid::Uuid::new_v4()));
+      if std::fs::write(&tmp_path, bytes).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+      }
+      if std::fs::rename(&tmp_path, &target_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return None;
+      }
+    }
+    if let Ok(rd) = std::fs::read_dir(&cache_dir) {
+      for ent in rd.flatten() {
+        let path = ent.path();
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+          if name.starts_with(&prefix) && name != filename {
+            let _ = std::fs::remove_file(&path);
+          }
+        }
+      }
+    }
+    Some(filename)
   }
 
   pub(super) async fn cache_group_media_attachments(

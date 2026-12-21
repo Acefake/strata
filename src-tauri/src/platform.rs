@@ -596,10 +596,20 @@ pub fn format_account_proxy(proxy: &url::Url) -> String {
 }
 
 #[cfg(windows)]
+pub fn windows_manager_browser_args() -> &'static str {
+  "--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --enable-low-end-device-mode --renderer-process-limit=1 --num-raster-threads=1 --js-flags=\"--optimize-for-size --max-old-space-size=64\" --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-gpu-shader-disk-cache --disable-speech-api --no-pings --disk-cache-size=8388608 --media-cache-size=8388608 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
+}
+
+#[cfg(windows)]
+pub fn windows_account_base_browser_args() -> &'static str {
+  "--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --enable-low-end-device-mode --renderer-process-limit=1 --num-raster-threads=1 --autoplay-policy=no-user-gesture-required --js-flags=\"--optimize-for-size --max-old-space-size=160\" --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-gpu-shader-disk-cache --disable-speech-api --no-pings --disk-cache-size=8388608 --media-cache-size=8388608 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
+}
+
+#[cfg(windows)]
 pub fn windows_proxy_browser_args(proxy: &url::Url) -> String {
   format!(
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-     --autoplay-policy=no-user-gesture-required --proxy-server={}",
+    "{} --proxy-server={}",
+    windows_account_base_browser_args(),
     format_account_proxy(proxy)
   )
 }
@@ -611,15 +621,13 @@ pub fn with_windows_account_proxy(
   app_id: &str,
 ) -> Result<tauri::webview::WebviewBuilder<tauri::Wry>, String> {
   let Some(proxy) = proxy else {
-    return Ok(builder);
+    return Ok(builder.additional_browser_args(windows_account_base_browser_args()));
   };
   check_windows_proxy_overrides(app_id)?;
   let effective = crate::proxy_bridge::resolve_local_http_proxy(proxy)?;
-  Ok(if effective.port().is_some() {
-    builder.proxy_url(effective)
-  } else {
-    builder.additional_browser_args(&windows_proxy_browser_args(&effective))
-  })
+  // Wry ignores `.proxy_url()` on Windows whenever `additional_browser_args` is set,
+  // so always embed `--proxy-server=...` directly inside `additional_browser_args`.
+  Ok(builder.additional_browser_args(&windows_proxy_browser_args(&effective)))
 }
 
 #[cfg(windows)]
@@ -4084,6 +4092,102 @@ pub fn lock_windows_manager_webview_zoom(webview: &tauri::Webview, initial_zoom:
       }
     }
   });
+}
+
+#[cfg(windows)]
+pub fn set_windows_webview_low_memory(webview: &tauri::Webview, low: bool) {
+  let _ = webview.with_webview(move |pwv| unsafe {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+      ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+      COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    if let Ok(core) = pwv.controller().CoreWebView2() {
+      if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+        let level = if low {
+          COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+          COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        let _ = core19.SetMemoryUsageTargetLevel(level);
+      }
+    }
+  });
+}
+
+#[cfg(windows)]
+pub fn pulse_windows_webview_low_memory(webview: &tauri::Webview) {
+  let _ = webview.with_webview(|pwv| unsafe {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+      ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+      COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows::core::Interface;
+
+    if let Ok(core) = pwv.controller().CoreWebView2() {
+      if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
+        let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
+        let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+      }
+    }
+  });
+}
+
+#[cfg(windows)]
+pub fn trim_windows_process_tree_working_set() {
+  use std::collections::{HashMap, HashSet, VecDeque};
+  use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+  use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+    TH32CS_SNAPPROCESS,
+  };
+  use windows_sys::Win32::System::ProcessStatus::EmptyWorkingSet;
+  use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+  };
+
+  let root_pid = std::process::id();
+  unsafe {
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+      return;
+    }
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    if Process32FirstW(snap, &mut entry) != 0 {
+      loop {
+        children
+          .entry(entry.th32ParentProcessID)
+          .or_default()
+          .push(entry.th32ProcessID);
+        if Process32NextW(snap, &mut entry) == 0 {
+          break;
+        }
+      }
+    }
+    CloseHandle(snap);
+
+    let mut queue = VecDeque::new();
+    let mut seen = HashSet::new();
+    queue.push_back(root_pid);
+    seen.insert(root_pid);
+    while let Some(pid) = queue.pop_front() {
+      let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA, 0, pid);
+      if !handle.is_null() {
+        let _ = EmptyWorkingSet(handle);
+        CloseHandle(handle);
+      }
+      if let Some(kids) = children.get(&pid) {
+        for &kid in kids {
+          if seen.insert(kid) {
+            queue.push_back(kid);
+          }
+        }
+      }
+    }
+  }
 }
 
 #[cfg(windows)]

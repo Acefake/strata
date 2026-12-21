@@ -10,9 +10,30 @@ it("renders the standalone suggestion from the desktop reply and keeps surroundi
   expect(render(suggestion + "\n<FollowUp query='b' label='a' />")).toMatch(/\]\[a\|b\]$/);
 });
 
+it("renders ElicitationsGroup message and Elicitation buttons", () => {
+  const grouped = [
+    "正文",
+    '<ElicitationsGroup message="可以从这几个方向开始：">',
+    '  <Elicitation label="测试提示词" query="帮我设计提示词"/>',
+    '  <Elicitation query="演示概念" label="交互演示" />',
+    "</ElicitationsGroup>",
+  ].join("\n");
+  expect(render(grouped)).toBe("正文可以从这几个方向开始：[测试提示词|帮我设计提示词][交互演示|演示概念]");
+  expect(render("<ElicitationsGroup>\n<Elicitation label='a' query='b'/>\n</ElicitationsGroup>")).toBe("[a|b]");
+});
+
 it("withholds a streaming tag and leaves examples and unsupported markup alone", () => {
   expect(render('说明\n<FollowUp label="abc', true)).toBe("说明");
-  for (const example of ["示例 " + suggestion, '<FollowUp label="abc"', '<FollowUp label="a" query="b" onclick="alert(1)"/>']) {
+  expect(render('说明\n<ElicitationsGroup message="abc', true)).toBe("说明");
+  expect(render('说明\n<Elicitation label="abc', true)).toBe("说明");
+  expect(render("说明\n</ElicitationsGroup", true)).toBe("说明");
+  for (const example of [
+    "示例 " + suggestion,
+    '<FollowUp label="abc"',
+    '<FollowUp label="a" query="b" onclick="alert(1)"/>',
+    '<ElicitationsGroup message="a" onclick="alert(1)">',
+    '<Elicitation label="a" query="b" onclick="alert(1)"/>',
+  ]) {
     expect(render(example)).toBe(example);
   }
 });

@@ -9,13 +9,49 @@ h2,
 figure {
   margin: 0;
 }
-aside {
-  width: clamp(164px, 17cqw, 224px);
-  background: var(--side);
-  border-inline-end: 1px solid var(--line);
-  padding: 16px 8px;
+aside.ops-sidebar {
+  width: clamp(192px, var(--wx-list-w, 268px), 280px);
+  background: var(--sidebar);
+  border-inline-end: 1px solid var(--rule);
+  padding: 0;
   flex: none;
-  overflow: auto;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+aside.ops-sidebar.is-collapsed {
+  width: 0;
+  min-width: 0;
+  border-inline-end-width: 0;
+  overflow: hidden;
+}
+aside.ops-sidebar.is-collapsed > * {
+  visibility: hidden;
+}
+.ops-sidebar-head {
+  flex: none;
+  min-height: 54px;
+  height: 54px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+}
+.ops-sidebar-nav {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ops-nav-divider {
+  display: block;
+  height: 1px;
+  background: var(--rule);
+  margin: 6px 8px;
+  flex: none;
 }
 button,
 header,
@@ -25,7 +61,13 @@ header,
   gap: 8px;
 }
 .sidebarBrand {
-  margin: 0 8px 14px;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 img {
   width: 36px;
@@ -42,60 +84,115 @@ select {
   color: inherit;
   font: inherit;
   background: transparent;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-r);
   padding: 5px 10px;
   min-width: 0;
   max-width: 100%;
+  font-size: var(--control-font);
+  line-height: 1.4;
+}
+input:not([type="checkbox"]):not([type="radio"]),
+select {
+  min-height: var(--control-h);
+  background: transparent;
+  color: var(--fg);
+}
+textarea {
+  background: transparent;
+  color: var(--fg);
+}
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--primary);
 }
 button {
   cursor: pointer;
   justify-content: center;
-  min-height: 32px;
+  min-height: var(--control-h);
+  padding: 5px 12px;
+  font-weight: 500;
+  background: var(--control-fill);
+  border: 1px solid transparent;
+  color: var(--fg);
 }
 select {
-  background: var(--bg);
+  background: var(--canvas);
 }
 :is(button, input, textarea, select):focus-visible {
-  outline: 2px solid var(--fg);
-  outline-offset: 1px;
+  outline: 2px solid var(--primary);
+  outline-offset: -1px;
 }
 p {
   margin: 6px 0 10px;
 }
 button:hover,
 .active {
-  background: var(--hover);
+  background: var(--picked);
 }
 aside button {
   width: 100%;
   border: 0;
-  justify-content: start;
-  margin-bottom: 2px;
+  background: transparent;
+  color: var(--secondary);
+  justify-content: flex-start;
+  min-height: 36px;
+  padding: 0 10px;
+  gap: 10px;
+  margin: 0;
+  border-radius: var(--control-r);
+  font-size: 14px;
+  font-weight: 500;
+}
+aside button span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 aside button svg {
   flex: none;
+}
+aside button:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 .active {
   font-weight: 600;
 }
 .active svg {
-  color: #409868;
+  color: var(--primary);
 }
 main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
-  padding: 18px 24px;
+  padding: 0;
+  background: var(--canvas);
 }
 header,
 .row {
   flex-wrap: wrap;
   margin-bottom: 8px;
 }
-header {
-  min-height: 36px;
-  margin-bottom: 12px;
+main > header.ops-stage-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  min-height: 54px;
+  padding: 8px 24px;
+  margin: 0;
+  border-bottom: 1px solid var(--rule);
+  background: var(--canvas);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ops-stage-body {
+  padding: 20px 24px 36px;
+  min-width: 0;
 }
 .dateRange {
   display: inline-flex;
@@ -104,8 +201,11 @@ header {
   gap: 8px;
 }
 h1 {
-  font-size: 24px;
+  font-size: 17px;
+  font-weight: 600;
   flex: 1;
+  min-width: 0;
+  color: var(--ink);
 }
 h2 {
   font-size: 18px;
@@ -149,11 +249,29 @@ pre {
   overflow: auto;
 }
 .empty {
+  max-width: 420px;
   text-align: center;
-  margin: clamp(28px, 8vh, 72px) auto;
+  margin: clamp(40px, 12vh, 96px) auto;
+  padding: 16px 24px;
+  border: 0;
+  background: transparent;
+}
+.empty.empty-subtle {
+  border: 1px dashed var(--rule);
+  border-radius: 12px;
+  background: transparent;
+  padding: 24px 20px;
+  margin-top: 28px;
+}
+.empty strong {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 6px;
 }
 .empty button {
-  margin: 10px auto 0;
+  margin: 14px auto 0;
 }
 table {
   width: 100%;
@@ -176,12 +294,17 @@ th:first-child {
   gap: 0 12px;
 }
 @container (max-width: 850px) {
-  aside {
-    width: 128px;
-    padding-inline: 6px;
+  aside.ops-sidebar:not(.is-collapsed) {
+    width: 176px;
   }
-  main {
+  main > header.ops-stage-head {
     padding-inline: 16px;
+  }
+  .sectionTabs {
+    padding-inline: 16px;
+  }
+  .ops-stage-body {
+    padding: 16px;
   }
 }
 .scroll {
@@ -212,21 +335,31 @@ th:first-child {
   height: 18px;
 }
 @container (max-width: 680px) {
-  aside {
-    width: 122px;
+  aside.ops-sidebar:not(.is-collapsed) {
+    width: 148px;
   }
-  main {
-    padding: 12px;
+  .ops-sidebar-head {
+    padding-inline: 12px;
   }
-  h1 {
-    font-size: 22px;
+  .ops-sidebar-nav,
+  .sideSettings {
+    padding-inline: 6px;
+  }
+  main > header.ops-stage-head {
+    padding: 8px 16px;
+  }
+  .sectionTabs {
+    padding: 0 16px;
+  }
+  .ops-stage-body {
+    padding: 14px 16px 28px;
   }
   aside button {
-    padding-inline: 6px;
-    gap: 6px;
+    padding-inline: 8px;
+    gap: 8px;
   }
   .sidebarBrand {
-    margin-inline: 6px;
+    margin: 0;
   }
 }
 .qr {
@@ -289,18 +422,28 @@ th:first-child {
   }
 }
 .empty .brand {
-  width: min(100%, 168px);
-  height: 40px;
-  margin: 0 auto;
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 12px;
+  border-radius: 12px;
+  background: var(--canvas);
+  border: 1px solid var(--rule);
+  display: grid;
+  place-items: center;
+  color: var(--dim);
+}
+button.primary,
+button.primary:hover {
+  background: var(--primary);
+  color: var(--on-action);
+  border-color: transparent;
 }
 button.primary:hover {
-  background: var(--fg);
-  color: var(--bg);
   opacity: 0.86;
 }
 button:disabled {
-  opacity: 0.55;
-  cursor: default;
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 .scan {
   width: 100%;
@@ -316,16 +459,37 @@ button:disabled {
   padding: 8px;
   border-radius: 8px;
 }
+.ops-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: transparent;
+  margin: 0 0 16px;
+  max-width: none;
+}
+.ops-card button:not(.primary):not(.iconButton) {
+  background: var(--control-fill);
+  border-color: transparent;
+}
+.ops-card button:not(.primary):not(.iconButton):hover {
+  background: var(--picked);
+}
+.ops-add-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--dim);
+}
 .workSource {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   max-width: none;
-  background: var(--side);
-  border-radius: 8px;
-  gap: 8px;
-  padding: 8px 10px;
-  margin: 8px 0 12px;
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  gap: 10px;
+  padding: 12px 16px;
+  margin: 10px 0 16px;
 }
 .workSource .grow {
   min-width: min(100%, 230px);
@@ -358,10 +522,13 @@ button:disabled {
 }
 .iconButton {
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--control-h);
+  height: var(--control-h);
+  min-height: var(--control-h);
   padding: 0;
   border: 0;
+  background: transparent;
+  border-radius: var(--control-r);
   anchor-name: --action;
   anchor-scope: --action;
 }
@@ -369,6 +536,7 @@ button:disabled {
   color: var(--dim);
 }
 .iconButton:not(.primary):is(:hover, :focus-visible) {
+  background: var(--hover);
   color: var(--fg);
 }
 .iconHint {
@@ -435,17 +603,17 @@ button:disabled {
   justify-items: start;
   text-align: left;
   gap: 3px;
-  background: var(--side);
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
+  background: transparent;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--rule);
 }
 .statGrid button:hover {
   background: var(--hover);
 }
 .statGrid button[aria-pressed="true"] {
-  border-color: #259780;
-  background: rgba(35, 153, 129, 0.09);
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 9%, var(--canvas));
 }
 .statGrid b {
   font-size: 22px;
@@ -535,23 +703,14 @@ button:disabled {
     grid-template-columns: 1fr;
   }
 }
-aside {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
 aside > * {
   flex-shrink: 0;
 }
-aside button {
-  min-height: 38px;
-  padding: 7px 12px;
-  gap: 10px;
-}
 .sideSettings {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  flex: none;
+  margin-top: 0;
+  padding: 8px;
+  border-top: 1px solid var(--rule);
 }
 .periodSummary {
   display: flex;
@@ -567,15 +726,20 @@ aside button {
 .sectionTabs {
   display: flex;
   gap: 20px;
-  border-bottom: 1px solid var(--line);
-  margin: 0 0 16px;
-  overflow: auto;
+  border-bottom: 1px solid var(--rule);
+  padding: 0 24px;
+  margin: 0;
+  background: var(--canvas);
+  overflow-x: auto;
 }
 .sectionTabs button {
   border: 0;
   border-bottom: 2px solid transparent;
   border-radius: 0;
-  padding: 6px 1px 10px;
+  background: transparent;
+  min-height: 40px;
+  padding: 8px 2px;
+  font-size: 13px;
   white-space: nowrap;
   color: var(--dim);
 }
@@ -584,45 +748,64 @@ aside button {
   color: var(--fg);
 }
 .sectionTabs button[aria-current] {
-  color: var(--fg);
-  border-color: #219579;
+  color: var(--primary);
+  border-color: var(--primary);
   font-weight: 600;
 }
 .toolDialog {
+  margin: auto;
   padding: 0;
   color: var(--fg);
-  background: var(--bg);
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  width: min(780px, calc(100vw - 48px));
-  max-width: none;
-  max-height: calc(100dvh - 64px);
-  box-shadow: 0 16px 64px #0003;
+  background: var(--canvas);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  width: min(760px, calc(100vw - 40px));
+  max-width: calc(100vw - 32px);
+  max-height: calc(100dvh - 56px);
+  box-shadow: var(--lift);
+  overflow: auto;
   overscroll-behavior: contain;
 }
 .toolDialog::backdrop {
-  background: rgb(8 17 20 / 38%);
+  background: rgba(15, 23, 42, 0.36);
 }
 .dialogBar {
   position: sticky;
   top: 0;
   z-index: 4;
-  background: var(--bg);
+  min-height: 52px;
+  background: var(--canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid var(--line);
-  padding: 12px 20px;
+  border-bottom: 1px solid var(--rule);
+  padding: 10px 18px;
 }
 .dialogBar h2 {
+  font-size: 16px;
+  font-weight: 600;
   margin: 0;
 }
 .dialogBar button {
   border: 0;
-  padding: 6px;
+  background: transparent;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: var(--control-r);
+  color: var(--dim);
+}
+.dialogBar button:hover {
+  background: var(--hover);
+  color: var(--fg);
 }
 .dialogContent {
-  padding: 18px 22px 22px;
+  padding: 18px 22px 24px;
+}
+.dialogContent label {
+  gap: 6px;
+  margin-bottom: 12px;
 }
 .dialogContent section {
   max-width: none;
@@ -667,7 +850,7 @@ aside button {
 .analysisPanel input[type="checkbox"] {
   width: 16px;
   height: 16px;
-  accent-color: #18896c;
+  accent-color: var(--primary);
 }
 .analysisPanel .grow {
   min-width: min(210px, 100%);
@@ -680,9 +863,11 @@ aside button {
   margin-bottom: 10px;
 }
 .videoSummary {
-  padding: 14px;
-  background: var(--side);
-  border-radius: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  border-radius: 0;
   margin: 10px 0 16px;
 }
 .workReport {
@@ -703,9 +888,10 @@ aside button {
   margin: 10px 0;
 }
 .videoMetrics > div {
-  padding: 10px;
+  padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg);
+  border: 1px solid var(--rule);
+  background: transparent;
 }
 .videoMetrics b {
   display: block;
@@ -735,22 +921,24 @@ aside button {
 .periodOptions {
   display: flex;
   flex-wrap: wrap;
-  padding: 2px;
-  background: var(--side);
-  border-radius: 8px;
+  gap: 2px;
+  padding: 3px;
+  background: var(--choice-track);
+  border-radius: var(--control-r);
 }
 .periodOptions button {
   border: 0;
+  background: transparent;
   font-size: 13px;
-  min-height: 28px;
+  min-height: var(--control-small);
   padding: 3px 11px;
   color: var(--dim);
-  border-radius: 6px;
+  border-radius: var(--control-r);
 }
 .periodOptions button[aria-pressed="true"] {
-  background: var(--bg);
-  box-shadow: 0 1px 3px #0002;
-  color: var(--fg);
+  background: var(--choice-face);
+  box-shadow: inset 0 0 0 1px var(--choice-edge), 0 1px 2px #0000000d;
+  color: var(--choice-text);
   font-weight: 600;
 }
 .boardTotal,
@@ -881,25 +1069,23 @@ aside button {
   white-space: nowrap;
 }
 .historyBar strong small {
-  font-weight: 500;
+  font-weight: 400;
   color: var(--dim);
-  background: var(--side);
-  padding: 2px 6px;
-  border-radius: 6px;
-  margin-left: 3px;
+  padding: 0;
+  margin-left: 6px;
 }
 .historyBar select,
 .historySearch {
-  height: 29px;
-  min-height: 0;
-  font-size: 12px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--bg);
-  padding: 0 7px;
+  height: var(--control-h);
+  min-height: var(--control-h);
+  font-size: var(--control-font);
+  border: 1px solid var(--field-line);
+  border-radius: var(--control-r);
+  background: transparent;
+  padding: 0 8px;
 }
 .historyBar select {
-  max-width: 115px;
+  max-width: 140px;
 }
 .historySearch {
   gap: 6px;
@@ -908,7 +1094,7 @@ aside button {
   color: var(--dim);
 }
 .historySearch:focus-within {
-  border-color: #229975;
+  border-color: var(--primary);
 }
 .historySearch input {
   font-size: 12px;
@@ -928,7 +1114,7 @@ aside button {
   padding: 6px 2px;
 }
 .historyRow:hover {
-  background: var(--side);
+  background: var(--hover);
 }
 .historyIdentity {
   justify-content: flex-start;
@@ -962,8 +1148,8 @@ aside button {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  color: #209676;
-  background: #2ca58014;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
 }
 .historyCopy {
   display: block;
@@ -1004,11 +1190,11 @@ aside button {
   white-space: nowrap;
 }
 .historyActions button:first-child {
-  color: #189572;
+  color: var(--primary);
 }
 .historyActions button:hover {
-  background: #20a57c15;
-  color: #189572;
+  background: var(--hover);
+  color: var(--primary);
 }
 .historyBlock .iconButton {
   width: 27px;
@@ -1093,7 +1279,7 @@ button.historyCopy {
   border: 0;
 }
 .historyCopy:hover b {
-  color: #189572;
+  color: var(--primary);
 }
 button.framePlay {
   padding: 0;
@@ -1174,11 +1360,11 @@ button.framePlay {
 .previewPane nav button[aria-pressed="true"] {
   font-weight: 600;
   color: var(--fg);
-  box-shadow: inset 0 -2px #209676;
+  box-shadow: inset 0 -2px var(--primary);
 }
 .previewPane nav button:has(svg) {
   margin-left: auto;
-  color: #209676;
+  color: var(--primary);
 }
 .previewTools {
   margin: 12px 0;
@@ -1188,7 +1374,7 @@ button.framePlay {
   display: none;
 }
 .previewTools span {
-  color: #209676;
+  color: var(--primary);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -1226,7 +1412,8 @@ button.framePlay {
 .previewInfo button,
 .previewCue button {
   border: 0;
-  color: #209676;
+  background: transparent;
+  color: var(--primary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
@@ -1249,9 +1436,9 @@ button.framePlay {
 }
 
 .sidebarBrand {
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
-  margin: 8px 12px 20px;
+  margin: 0;
 }
 aside button.active {
   color: var(--fg);
@@ -1260,20 +1447,43 @@ aside button.active {
 aside button.active svg {
   color: var(--primary);
 }
-main {
-  padding: clamp(16px, 3cqw, 36px);
-}
-h1 {
-  font-size: 23px;
-  font-weight: 600;
-}
 button.primary,
 button.primary:hover {
   background: var(--primary);
   color: var(--on-action);
   border-color: transparent;
 }
+button.primary:hover {
+  opacity: 0.86;
+}
 [hidden] {
   display: none !important;
 }
+}
+
+/* Specificity overrides against controls.css (#app :is(input, textarea, select)) */
+#app .operations-host dialog.toolDialog {
+  margin: auto;
+}
+#app .operations-host :is(input:not([type="checkbox"]):not([type="radio"]), select) {
+  min-height: var(--control-h);
+}
+#app .operations-host .ops-card :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  background: transparent;
+}
+#app .operations-host .historySearch input {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 0;
+  box-shadow: none;
+  outline: none;
+}
+#app .operations-host .historyBar select {
+  min-height: var(--control-h);
+  height: var(--control-h);
+}
+#app .operations-host .historySearch {
+  min-height: var(--control-h);
+  height: var(--control-h);
 }
