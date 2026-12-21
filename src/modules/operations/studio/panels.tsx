@@ -20,6 +20,7 @@ export const canScan = (p) =>
     "weibo",
     "baijiahao",
     "alipay",
+    "bilibili",
     "hupu",
   ].includes(p);
 const ended = (q) =>
@@ -527,12 +528,7 @@ export function Output({ raw, detail, choose, ids, retry }) {
   }
   return <section className="output">{view(data)}</section>;
 }
-export function Services({ rpc }) {
-  const windows = /Windows/.test(navigator.userAgent);
-  const tools = windows ? "C:/tools" : "/path/to";
-  const python = windows ? "python" : "python3";
-  const sauPython = tools + "/social-auto-upload/.venv-mcp/" +
-    (windows ? "Scripts/python.exe" : "bin/python");
+export function Services({ rpc, toggleWeb }) {
   const [info, I] = useState<any>({ online: [], logs: [], tools: {} });
   useEffect(() => {
     const refresh = () => call("services").then(I);
@@ -542,6 +538,11 @@ export function Services({ rpc }) {
   }, []);
   return (
     <>
+      <div className="row">
+        <button onClick={toggleWeb}>{info.webManager ? "关闭本机管理页" : "打开本机管理页"}</button>
+        <small>仅本机访问，关闭浏览器窗口后自动停止。</small>
+      </div>
+      {info.browser === false && <p>未检测到 Chrome 或 Edge，扫码授权和浏览器解析需要安装浏览器。</p>}
       {["sau", "parser"].map((s, i) => (
         <article key={s}>
           <div className="row">
@@ -570,8 +571,9 @@ export function Services({ rpc }) {
                 {
                   mcpServers: {
                     [s]: {
-                      command: i ? python : sauPython,
-                      args: [tools + (i ? "/video-parser/mcp_server.py" : "/social-auto-upload/sau_mcp.py")],
+                      command: info[s]?.command,
+                      args: info[s]?.args,
+                      env: info[s]?.env,
                     },
                   },
                 },
@@ -581,8 +583,8 @@ export function Services({ rpc }) {
             </pre>
             <p>
               {i
-                ? "HTTP 使用原 Web 服务 http://127.0.0.1:8787/mcp"
-                : "通过环境注入 SAU_MCP_TOKEN。HTTP 启动追加 --http --host 127.0.0.1 --port 8790，使用 Bearer 认证。"}
+                ? (info.parser?.bundled ? "使用内置解析器，通过标准输入输出连接。" : "使用 YYBOX_ROOT 指定的外部解析器。")
+                : (info.sau?.bundled ? "内置账号服务通过标准输入输出连接，仅提供查询和校验。" : "使用外部账号服务。")}
             </p>
           </DialogAction>
         </article>

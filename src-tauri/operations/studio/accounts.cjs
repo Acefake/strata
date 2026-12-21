@@ -9,6 +9,7 @@ const supported = [
   "weibo",
   "baijiahao",
   "alipay",
+  "bilibili",
   "hupu",
 ];
 function discover(dir, accounts) {

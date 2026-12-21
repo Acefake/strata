@@ -13,7 +13,14 @@ function workspaceDir(platform = process.platform, env = process.env, home = os.
 
 function pythonFor(service, script, cwd, platform = process.platform, env = process.env) {
   const windows = platform === "win32";
-  if (service !== "sau") return env.YYBOX_PYTHON || (windows ? "python" : "python3");
+  if (service !== "sau") {
+    if (env.YYBOX_PYTHON) return env.YYBOX_PYTHON;
+    const local = windows
+      ? path.win32.join(cwd, ".venv", "Scripts", "python.exe")
+      : path.posix.join(cwd, ".venv", "bin", "python");
+    if (require("node:fs").statSync(local, { throwIfNoEntry: false })?.isFile()) return local;
+    return windows ? "python" : "python3";
+  }
   const venv = script === "sau_mcp.py" ? ".venv-mcp" : ".venv";
   return windows
     ? path.win32.join(cwd, venv, "Scripts", "python.exe")

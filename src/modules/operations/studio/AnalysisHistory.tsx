@@ -189,7 +189,7 @@ export function AnalysisHistory({
         notify(
           kind === "audio"
             ? "正在提取音频…"
-            : "正在用 AudioSmith 生成字幕和文案…",
+            : "正在本机生成字幕和文案…",
         );
         const r = await api("prepareMedia", { id: x.id, kind });
         if (!r.ok) throw Error(r.error || "生成失败");

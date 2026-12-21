@@ -11,3 +11,6 @@ const license = ["LICENSE", "LICENSE.txt"]
 if (!license) throw Error("Use the official Windows Node.js distribution including its LICENSE");
 copyFileSync(license, join(dir, "LICENSE"));
 copyFileSync(process.execPath, join(dir, "node.exe"));
+
+const { stageRuntime } = await import("./studio-runtime.mjs");
+await stageRuntime(dir);

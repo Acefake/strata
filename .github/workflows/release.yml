@@ -5,10 +5,6 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
-      use_intel_mac:
-        description: Cross-compile for Apple Silicon on an Intel Mac when ARM runners are busy
-        type: boolean
-        default: false
       publish_release:
         description: Publish GitHub Release
         type: boolean
@@ -54,7 +50,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            runner: ${{ inputs.use_intel_mac && 'macos-15-intel' || 'macos-15' }}
+            runner: macos-15
             targets: aarch64-apple-darwin
             build: --target aarch64-apple-darwin --bundles app
             artifact: macos-arm64-pkg
@@ -103,6 +99,7 @@ jobs:
           token: ${{ secrets.PRO_REPO_TOKEN }}
           path: .pro-overlay
           persist-credentials: false
+      - uses: astral-sh/setup-uv@v7
       - uses: actions/setup-node@v6
         with:
           node-version: 22

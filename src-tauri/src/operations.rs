@@ -34,21 +34,45 @@ pub async fn read_yybox_workspace(webview: tauri::Webview) -> Result<serde_json:
 }
 
 #[cfg(desktop)]
-fn background(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+fn operations_dir(view: &tauri::Webview) -> Result<std::path::PathBuf, String> {
+  #[cfg(debug_assertions)]
+  {
+    let _ = view;
+    Ok(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("operations"))
+  }
+  #[cfg(not(debug_assertions))]
+  view
+    .path()
+    .resource_dir()
+    .map(|p| p.join("operations"))
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(desktop)]
+fn background(
+  root: &std::path::Path,
+  program: impl AsRef<std::ffi::OsStr>,
+) -> std::process::Command {
   let mut cmd = std::process::Command::new(program);
   #[cfg(windows)]
   {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
   }
-  cmd.env("PATH", media_path());
+  cmd
+    .env("STRATA_OPERATIONS", root)
+    .env("PATH", media_path(root));
   cmd
 }
 
 #[cfg(desktop)]
-fn media_path() -> std::ffi::OsString {
+fn media_path(root: &std::path::Path) -> std::ffi::OsString {
   let mut dirs: Vec<_> =
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
+  let runtime = root.join("runtime");
+  if runtime.join("node.exe").is_file() || runtime.join("node").is_file() {
+    dirs.insert(0, runtime);
+  }
   #[cfg(target_os = "macos")]
   dirs.extend(
     [
@@ -111,24 +135,36 @@ pub async fn analyze_operations_media(
       }
       ("local", path.to_string_lossy().to_string())
     };
+    let root = operations_dir(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
-      let mut child = background(
-        std::env::var_os("YYBOX_PYTHON")
-          .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into()),
-      )
-      .args([
-        "-I",
-        "-X",
-        "utf8",
-        "-c",
-        include_str!("../operations/media.py"),
-        mode,
-      ])
-      .stdin(Stdio::piped())
-      .stdout(Stdio::piped())
-      .stderr(Stdio::piped())
-      .spawn()
-      .map_err(|_| "无法启动 Python 3")?;
+      let python = std::env::var_os("YYBOX_PYTHON").unwrap_or_else(|| {
+        let embedded = root.join(if cfg!(windows) {
+          "runtime/python/python.exe"
+        } else {
+          "runtime/python/bin/python3.12"
+        });
+        if embedded.is_file() {
+          embedded.into_os_string()
+        } else if cfg!(windows) {
+          "python".into()
+        } else {
+          "python3".into()
+        }
+      });
+      let mut child = background(&root, python)
+        .args([
+          "-I",
+          "-X",
+          "utf8",
+          "-c",
+          include_str!("../operations/media.py"),
+          mode,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| "无法启动 Python 3")?;
       let sent = child
         .stdin
         .take()
@@ -261,24 +297,20 @@ pub mod studio {
       .data_dir()
       .map_err(|e| e.to_string())?
       .join("yybox");
-    #[cfg(debug_assertions)]
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("operations/studio");
-    #[cfg(not(debug_assertions))]
-    let dir = {
-      view
-        .path()
-        .resource_dir()
-        .map_err(|e| e.to_string())?
-        .join("operations/studio")
-    };
+    let root = super::operations_dir(&view)?;
+    let dir = root.join("studio");
     if !dir.join("main.cjs").is_file() {
       return Err("安装包缺少运营后台资源，请重新安装完整桌面版".into());
     }
-    #[cfg(all(windows, not(debug_assertions)))]
-    let node = dir.with_file_name("runtime").join("node.exe");
-    #[cfg(not(all(windows, not(debug_assertions))))]
-    let node = std::path::PathBuf::from("node");
-    let mut child = super::background(node)
+    let node = root
+      .join("runtime")
+      .join(if cfg!(windows) { "node.exe" } else { "node" });
+    let node = if cfg!(debug_assertions) && !node.is_file() {
+      std::path::PathBuf::from("node")
+    } else {
+      node
+    };
+    let mut child = super::background(&root, node)
       .env("STRATA_YYBOX_DIR", data)
       .current_dir(dir)
       .arg("main.cjs")

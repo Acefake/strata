@@ -1,16 +1,18 @@
 {
   "build": {
     "beforeBundleCommand": "node scripts/fetch-sing-box.mjs",
-    "beforeBuildCommand": "npm run build && node scripts/prepare-studio-windows.mjs && node scripts/check-studio-platform.cjs src-tauri/operations/runtime/node.exe"
+    "beforeBuildCommand": "npm run build && node scripts/prepare-studio.mjs && node scripts/check-studio-platform.cjs src-tauri/operations/runtime/node.exe && node scripts/check-bundled-sau.mjs && node scripts/check-bundled-parser.mjs"
   },
   "bundle": {
     "externalBin": [
       "binaries/sing-box"
     ],
     "resources": {
+      "operations/video-parser/": "operations/video-parser/",
       "operations/studio/": "operations/studio/",
       "../node_modules/playwright-core/": "operations/node_modules/playwright-core/",
-      "operations/runtime/": "operations/runtime/"
+      "operations/runtime/": "operations/runtime/",
+      "operations/social-auto-upload/": "operations/social-auto-upload/"
     }
   }
 }

@@ -490,7 +490,7 @@ export function Studio({
         );
       return r;
     } catch (e) {
-      say(String(e));
+      say(e instanceof Error ? e.message : String(e));
       return null;
     }
   };
@@ -537,7 +537,7 @@ export function Studio({
       ref.current = next;
       set(next);
     } catch (e) {
-      say(String(e));
+      say(e instanceof Error ? e.message : String(e));
     }
   };
   const update = (x, patch) => mutate("edit", { binding: x.binding, patch });
@@ -958,19 +958,48 @@ export function Studio({
                 try {
                   say("正在解析第 " + (out.length + 1) + " 条");
                   out.push(await parseLink(url));
-                } catch {
-                  out.push({ url, error: "解析失败，请单条重试" });
+                } catch (e) {
+                  if (links.length === 1) throw e;
+                  out.push({ url, error: e instanceof Error ? e.message : String(e) });
                 }
               return out.some((row) => row?.error) ? out : null;
             }),
           true,
         )}
+        {btn("登录元宝", () => task(() => box("yuanbaoLogin", {}), "视频号解析授权"))}
         {iconBtn(FolderOpen, "查看本地视频元数据", () =>
           task(() => box("inspect", {})),
         )}
-        {iconBtn(ActivityIcon, "服务状态", () => api("status"))}
+        {iconBtn(ActivityIcon, "服务状态", () =>
+          task(async () => {
+            const { audio, missing, models } = await box("api", ["status", {}]);
+            if (missing?.length) return "已连接 video-parser。媒体处理缺少 " + missing.join("、") + "。";
+            return audio?.online
+              ? "已连接 video-parser 和 AudioSmith。"
+              : models?.speech || models?.stems
+                ? "已连接 video-parser。本地转写" + (models.speech ? "已就绪" : "未下载") + "，人声分离" + (models.stems ? "已就绪" : "未下载") + "。"
+                : "已连接 video-parser。AudioSmith 未连接，可下载本地音频模型。";
+          }, "视频解析服务状态"),
+        )}
+        <DialogAction title="本地音频模型">
+          {(close) => (
+            <>
+              <p>未连接 AudioSmith 时，可使用本地模型生成分段字幕，或将人声与背景音分成两轨。</p>
+              <div className="row">
+                {btn("下载转写模型 · 163 MB", () => {
+                  close();
+                  return task(() => box("api", ["install-model", "speech"]));
+                })}
+                {btn("下载分轨模型 · 35 MB", () => {
+                  close();
+                  return task(() => box("api", ["install-model", "stems"]));
+                })}
+              </div>
+            </>
+          )}
+        </DialogAction>
       </div>
-      <p>视频号链接需使用 sph，口播转写使用 AudioSmith。</p>
+      <p>抖音解析需要 Chrome 或 Edge，视频号下载需登录元宝。</p>
       <div className="row inlineTools">
         <strong>分镜提示词</strong>
         {select(
@@ -2474,7 +2503,7 @@ export function Studio({
           {tool === 9 && (
             <section>
               <h2>本地 MCP 服务</h2>
-              <Services rpc={rpc} />{" "}
+              <Services rpc={rpc} toggleWeb={() => task(() => box("webManager", {}))} />{" "}
               <p>
                 通过 stdio 调用本机 Python。TikTok
                 尚未注册统一账号入口，暂不开放提交。

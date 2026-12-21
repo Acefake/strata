@@ -198,7 +198,7 @@ export function Operations({ draft }: OperationsProps) {
             </button>
           </form>
           <p>
-            AudioSmith 在本机生成字幕。视频最多抽取 6
+            使用 AudioSmith 或已下载的本地转写模型生成字幕。视频最多抽取 6
             帧，发送时模型会收到保留的字幕、图片和问题。
           </p>
           {warning && <p role="alert">{warning}</p>}

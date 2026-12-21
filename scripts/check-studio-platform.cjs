@@ -32,22 +32,34 @@ const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "运营 测试
 async function session(write) {
   const child = spawn(path.resolve(process.argv[2] || process.execPath), ["main.cjs"], {
     cwd: path.resolve(__dirname, "../src-tauri/operations/studio"),
-    env: { ...process.env, STRATA_YYBOX_DIR: dir, YYBOX_TEST: "" },
+    env: { ...process.env, STRATA_YYBOX_DIR: dir, YYBOX_ROOT: dir, YYBOX_PYTHON: path.join(dir, "missing-python.exe"), YYBOX_TEST: "" },
     stdio: ["pipe", "pipe", "inherit"], timeout: 15000,
   });
   const done = once(child, "close");
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   let id = 0;
-  async function request(op, data) {
+  async function request(op, data, expectedError) {
     child.stdin.write(JSON.stringify({ id: ++id, op, data }) + "\n");
     const reply = JSON.parse((await lines.next()).value);
     assert.equal(reply.id, id);
+    if (expectedError) {
+      assert.match(reply.error, expectedError);
+      assert.doesNotMatch(reply.error, /涉及提交|后台异常/);
+      return;
+    }
     assert.equal(reply.error, undefined);
     return reply.value;
   }
   try {
     if (write) {
       assert.deepEqual((await request("load")).accounts, []);
+      const parser = path.join(dir, "video-parser");
+      fs.mkdirSync(parser);
+      await request("api", ["status", {}], /mcp_server\.py.*YYBOX_ROOT/);
+      await request("rpc", ["parser", "parse_video", {}], /YYBOX_ROOT/);
+      for (const file of ["mcp_server.py", "web_server.py", "video_parse.py"])
+        fs.writeFileSync(path.join(parser, file), "");
+      await request("api", ["status", {}], /YYBOX_PYTHON/);
       await request("add", { platform: "douyin", id: "sample" });
       await request("save", { assets: [{ title: "中文素材" }] });
     }

@@ -26,11 +26,15 @@ def share_url(text):
 
 
 def resolve(text, folder):
-    root = Path(os.getenv('YYBOX_ROOT', Path.home() / 'tools')) / 'video-parser'
+    root = Path(os.getenv("STRATA_OPERATIONS", Path.home() / "tools")) / "video-parser"
+    if os.getenv("YYBOX_ROOT"):
+        override = Path(os.environ["YYBOX_ROOT"]) / "video-parser"
+        if override.is_dir():
+            root = override
     script = root / 'video_parse.py'
     if not script.is_file():
         raise ValueError('未安装 video-parser，请检查 YYBOX_ROOT')
-    task = subprocess.run([sys.executable, '-B', str(script), share_url(text),
+    task = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), share_url(text),
                            '--out', str(folder), '--no-audio', '--no-transcribe'],
                           cwd=root, capture_output=True, timeout=360)
     if task.returncode:
@@ -54,6 +58,20 @@ def ffmpeg(path, *args, seek=()):
 
 
 def transcribe(path, folder):
+    try:
+        return transcribe_service(path, folder)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        root = os.getenv("STRATA_OPERATIONS")
+        if root and (Path(root) / "video-parser/local_audio.py").is_file():
+            sys.path.insert(0, str(Path(root) / "video-parser"))
+            import local_audio
+            result = local_audio.run("speech", path, folder)
+            if result["status"] == "ok":
+                return (folder / "transcript.srt").read_text(encoding="utf-8")
+        raise ValueError("未能生成字幕")
+
+
+def transcribe_service(path, folder):
     audio = folder / 'speech.wav'
     ffmpeg(path, '-vn', '-ac', '1', '-ar', '16000', str(audio))
     result = subprocess.run(['curl', '--noproxy', '*', '-fsS', '--max-time', '600',
@@ -101,7 +119,7 @@ def analyze(mode, source, folder):
         try:
             subtitle = transcribe(path, folder)
         except (subprocess.SubprocessError, ValueError):
-            warnings.append('转写未完成，请检查语音内容和 AudioSmith 本地 API、转写模型')
+            warnings.append('转写未完成，请在视频解析页下载转写模型，或检查 AudioSmith 和语音内容')
     else:
         warnings.append('未找到音轨')
     if not frames and not subtitle:
