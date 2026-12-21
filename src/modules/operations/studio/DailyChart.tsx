@@ -143,7 +143,7 @@ export function DailyChart({ days, start, end, enabled }) {
     <>
       <div className="dailyHeader">
         <h2>{official ? "视频号日报" : "每日增量"}</h2>
-        <small>{enabled ? (/Macintosh/.test(navigator.userAgent) ? "每日 23:50 自动同步" : "每日 23:50 同步，请保持运营后台运行") : "每日同步未开启"}</small>
+        <small>{enabled ? "每日 23:50 同步，请保持运营后台运行" : "每日同步未开启"}</small>
       </div>
       {official && count > 0 && (
         <div className="periodSummary">

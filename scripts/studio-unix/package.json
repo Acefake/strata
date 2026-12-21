@@ -1,0 +1,14 @@
+{
+  "name": "strata-desktop-runtime",
+  "private": true,
+  "optionalDependencies": {
+    "@ffmpeg-installer/darwin-arm64": "4.1.5",
+    "@ffmpeg-installer/darwin-x64": "4.1.0",
+    "@ffmpeg-installer/linux-x64": "4.1.0",
+    "@ffmpeg-installer/linux-arm64": "4.1.4",
+    "@ffprobe-installer/darwin-arm64": "5.0.1",
+    "@ffprobe-installer/darwin-x64": "5.1.0",
+    "@ffprobe-installer/linux-x64": "5.2.0",
+    "@ffprobe-installer/linux-arm64": "5.2.0"
+  }
+}

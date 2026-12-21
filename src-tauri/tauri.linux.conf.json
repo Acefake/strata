@@ -3,7 +3,12 @@
     "resources": {
       "operations/video-parser/": "operations/video-parser/",
       "operations/studio/": "operations/studio/",
-      "../node_modules/playwright-core/": "operations/node_modules/playwright-core/"
+      "../node_modules/playwright-core/": "operations/node_modules/playwright-core/",
+      "operations/runtime/": "operations/runtime/",
+      "operations/social-auto-upload/": "operations/social-auto-upload/"
     }
+  },
+  "build": {
+    "beforeBuildCommand": "npm run build && node scripts/prepare-studio.mjs && node scripts/check-studio-platform.cjs src-tauri/operations/runtime/node && node scripts/check-bundled-sau.mjs && node scripts/check-bundled-parser.mjs"
   }
 }

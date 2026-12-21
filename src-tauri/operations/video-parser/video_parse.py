@@ -193,10 +193,8 @@ def separate_audio_stems(
         return {"status": "failed", "reason": f"未找到视频文件: {video_path}"}
 
     if not check_audiosmith():
-        return {
-            "status": "skipped",
-            "reason": "AudioSmith 本地 API (127.0.0.1:3901) 未就绪，请打开 AudioSmith 并开启「设置 → 集成 → 运行本地 API」后重试。",
-        }
+        import local_audio
+        return local_audio.run("stems", video_path, out_dir)
 
     def emit(stage: str, progress: float | None = None):
         if on_progress:
@@ -335,10 +333,8 @@ def separate_audio_stems(
 def transcribe_with_audiosmith(video_path: Path, out_dir: Path) -> dict:
     """用 ffmpeg 提取临时低码率音轨并调用本机 AudioSmith 转写为 txt 和 srt"""
     if not check_audiosmith():
-        return {
-            "status": "skipped",
-            "reason": "AudioSmith 本地 API (127.0.0.1:3901) 未就绪，请打开 AudioSmith 并开启「设置 → 集成 → 运行本地 API」后重试。",
-        }
+        import local_audio
+        return local_audio.run("speech", video_path, out_dir)
 
     audio_path = out_dir / ".asr_tmp.mp3"
     cmd_ff = [
@@ -545,8 +541,8 @@ def handle_shipinhao(share_text: str, out_root: Path, meta_only: bool) -> dict:
     # 退出码含义：0成功, 2无登录态(已存元数据), 3登录态失效, 4无视频(纯图文/已删)
     if p.returncode not in (0,):
         code_hints = {
-            2: "尚未配置元宝登录态（已保存公开文案与封面）。请按说明将元宝 Cookie 保存至 ~/.config/sph-download/yuanbao.cookie。",
-            3: "元宝登录态已失效，请重新更新 ~/.config/sph-download/yuanbao.cookie。",
+            2: "尚未配置元宝登录态（已保存公开文案与封面）。请在视频解析页点击「登录元宝」。",
+            3: "元宝登录态已失效，请在视频解析页重新登录元宝。",
             4: "该链接拿不到视频（可能是纯图文动态或已删除）。",
         }
         hint = code_hints.get(p.returncode, p.stderr.strip() or p.stdout.strip())

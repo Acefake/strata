@@ -70,7 +70,7 @@ fn media_path(root: &std::path::Path) -> std::ffi::OsString {
   let mut dirs: Vec<_> =
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
   let runtime = root.join("runtime");
-  if runtime.join("node.exe").is_file() {
+  if runtime.join("node.exe").is_file() || runtime.join("node").is_file() {
     dirs.insert(0, runtime);
   }
   #[cfg(target_os = "macos")]
@@ -138,8 +138,12 @@ pub async fn analyze_operations_media(
     let root = operations_dir(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
       let python = std::env::var_os("YYBOX_PYTHON").unwrap_or_else(|| {
-        let embedded = root.join("runtime/python/python.exe");
-        if cfg!(windows) && embedded.is_file() {
+        let embedded = root.join(if cfg!(windows) {
+          "runtime/python/python.exe"
+        } else {
+          "runtime/python/bin/python3.12"
+        });
+        if embedded.is_file() {
           embedded.into_os_string()
         } else if cfg!(windows) {
           "python".into()
@@ -298,10 +302,14 @@ pub mod studio {
     if !dir.join("main.cjs").is_file() {
       return Err("安装包缺少运营后台资源，请重新安装完整桌面版".into());
     }
-    #[cfg(all(windows, not(debug_assertions)))]
-    let node = dir.with_file_name("runtime").join("node.exe");
-    #[cfg(not(all(windows, not(debug_assertions))))]
-    let node = std::path::PathBuf::from("node");
+    let node = root
+      .join("runtime")
+      .join(if cfg!(windows) { "node.exe" } else { "node" });
+    let node = if cfg!(debug_assertions) && !node.is_file() {
+      std::path::PathBuf::from("node")
+    } else {
+      node
+    };
     let mut child = super::background(&root, node)
       .env("STRATA_YYBOX_DIR", data)
       .current_dir(dir)

@@ -33,7 +33,7 @@ export async function stageRuntime(dir, cache = {}) {
       if (file !== "archive.zip") await copyFile(join(temp, file), join(python, file));
     }
     // Embedded CPython ignores PYTHONPATH. Allow only the packaged modules.
-    await writeFile(join(python, "python313._pth"), "python313.zip\n.\n../../video-parser\n");
+    await writeFile(join(python, "python313._pth"), "python313.zip\n.\n../../video-parser\n../../social-auto-upload\nLib/site-packages\n");
     await extract(media, "b63089a6e0f4f5d15f5e7f84b230277dedbe1d5db23f0ab0b21200589ce58237",
       temp, [ff + "/bin/ffmpeg.exe", ff + "/bin/ffprobe.exe", ff + "/LICENSE.txt"], cache.ffmpeg);
     for (const exe of ["ffmpeg.exe", "ffprobe.exe"])

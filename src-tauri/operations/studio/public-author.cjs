@@ -132,7 +132,7 @@ async function fetchProfile({ platform, url }) {
   if (!allowed(platform, url)) throw Error("请检查平台和 HTTPS 作者主页地址");
   const { chromium } = require("playwright-core");
   const browser = await chromium.launch({
-    channel: "chrome",
+    executablePath: require("./browser.cjs").browserPath(),
     headless: true,
     timeout: 16000,
     chromiumSandbox: true,

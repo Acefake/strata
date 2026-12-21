@@ -11,22 +11,23 @@ import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "Strata 视频解析 ")));
-const source = fileURLToPath(new URL("../src-tauri/operations/", import.meta.url));
+const source = process.argv[2] || fileURLToPath(new URL("../src-tauri/operations/", import.meta.url));
 const parser = join(root, "video-parser");
 const runtime = join(root, "runtime");
 const windows = process.platform === "win32";
+const bundled = windows || existsSync(join(source, "runtime/node"));
 const server = createServer((req, res) => res.end(readFileSync(join(root, "sample.mp4"))));
 let worker;
 try {
-  for (const name of ["studio", "video-parser", ...(windows ? ["runtime"] : [])])
+  for (const name of ["studio", "video-parser", ...(bundled ? ["runtime"] : [])])
     cpSync(join(source, name), join(root, name), { recursive: true });
-  const node = windows ? join(runtime, "node.exe") : process.execPath;
-  const python = windows ? join(runtime, "python/python.exe") : "python3";
+  const node = windows ? join(runtime, "node.exe") : bundled ? join(runtime, "node") : process.execPath;
+  const python = windows ? join(runtime, "python/python.exe") : bundled ? join(runtime, "python/bin/python3.12") : "python3";
   const env = { ...process.env, HOME: root, USERPROFILE: root, STRATA_YYBOX_DIR: join(root, "data"),
     SPH_COOKIE_FILE: join(root, "unused"), SPH_YUANBAO_COOKIE: "", YYBOX_ROOT: "", YYBOX_PYTHON: "", YYBOX_TEST: "", PYTHONPATH: "", PYTHONNOUSERSITE: "1" };
-  if (windows) {
+  if (bundled) {
     for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
-    env.PATH = [runtime, join(env.SystemRoot, "System32")].join(delimiter);
+    env.PATH = windows ? [runtime, join(env.SystemRoot, "System32")].join(delimiter) : runtime;
   }
   const opts = { cwd: parser, env, timeout: 30000 };
   execFileSync(node, ["--check", "douyin_cdp.mjs"], opts);
@@ -64,7 +65,7 @@ assert '中文' in aa.read(p / 'profile.json')
   }
   const services = await call("services");
   assert.equal(services.parser.bundled, true);
-  if (windows) assert.equal(services.parser.command, python);
+  if (bundled) assert.equal(services.parser.command, python);
   const status = await call("api", ["status", {}]);
   assert.deepEqual(status.missing, []);
   assert.equal(typeof status.audio.online, "boolean");

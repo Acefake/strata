@@ -52,21 +52,24 @@
 - 「工作台」「账号管理」「作品管理」用于查看数据、扫码授权、同步和管理作品。「视频分析」中可切换视频解析、作者分析、赛道对比。
 - 「选题素材」「发布编辑」「发布日历」共用本地作品和账号。预演后仍需核实登录身份及发布目标，正式提交会操作真实平台。「服务设置」可检查本地服务。
 
-macOS 上直接使用原工作区 `~/Library/Application Support/yybox`，请避免同时在旧客户端中写入数据。已有定时同步仍由 local.yybox.daily 处理。文件选择、保存和敏感操作使用系统对话框。需要平台登录时，授权流程可能打开浏览器。
+### 账号、授权与同步
 
-Windows 安装包内置运营后台使用的 Node.js，工作区位于 `%APPDATA%\yybox`。Linux 使用 `$XDG_DATA_HOME/yybox`，默认为 `~/.local/share/yybox`，需安装 Node.js 22 或更新版本。两者都可直接使用本地看板和数据管理功能。
+桌面安装包内置 social-auto-upload、视频解析器、Python、Node.js、FFmpeg 和 ffprobe。Windows x64、macOS Apple 芯片及 Linux x64/arm64 还内置 Biliup。授权和公开主页分析使用本机 Chrome 或 Edge。个人浏览器资料、登录态、模型和密钥不会随安装包分发。
 
-Windows 和 Linux 上，打开一次运营中心即可启动本次会话的后台。已开启每日同步的视频号账号在本地时间 23:50 采集，未完成时于 23:55、23:59 重试。请保持应用运行且电脑唤醒，退出后不执行。macOS 沿用原有定时任务。
+- Windows 工作区为 `%APPDATA%\yybox`，macOS 为 `~/Library/Application Support/yybox`，Linux 为 `$XDG_DATA_HOME/yybox`，默认 `~/.local/share/yybox`。
+- 新安装把账号数据写入工作区的 `social-auto-upload` 子目录。首次启动时，若检测到配置匹配的旧版 `~/tools/social-auto-upload`，将原地沿用账号数据，由内置服务读取。请保留原目录，避免同时用旧客户端写入。
+- 在「账号管理」扫码授权或关联已有账号。发布前在系统确认框核对账号、文件和排期。若平台返回结果不明，请先在创作者后台核验，避免重复发布。
+- 打开一次运营中心后，已绑定并开启每日同步的视频号会在本地时间 23:50 采集，未完成时于 23:55、23:59 重试。请保持应用运行并让电脑保持唤醒。已安装 `local.yybox.daily` 的 Mac 沿用原任务。
+- 在「服务设置」检查服务、查看实际连接配置或打开本机管理页。管理页仅供当前浏览器窗口使用，支持批量解析、历史和账号查询，关闭窗口即停止监听。账号授权、发布和作品操作请在桌面端执行。
+- 需要兼容外部安装时，可将 `YYBOX_ROOT` 指向包含 `video-parser` 或 `social-auto-upload` 的目录并重启。仅覆盖实际存在的服务目录。移除变量可恢复内置版本。`YYBOX_PYTHON` 会覆盖内置解释器，请确保指定环境已安装对应依赖。
 
 ### 内置视频解析
 
-桌面版内置抖音和视频号解析脚本，运营中心与大脑分析共用。打开「运营中心 → 视频分析 → 视频解析」，点击「服务状态」可检查解析服务、FFmpeg 和 AudioSmith。历史保存在用户主目录下的 `Downloads/video-parser`。
+桌面版的运营中心与大脑分析共用抖音和视频号解析脚本。历史保存在 `~/Downloads/video-parser`。进入「运营中心 → 视频分析 → 视频解析」后可执行以下操作。
 
-- Windows x64 安装包包含 Python、Node.js、FFmpeg 和 ffprobe，无需另装 video-parser 或配置环境变量。macOS 和 Linux 需在本机提供 Python 3.11+、Node.js 22+、FFmpeg 和 ffprobe。
-- 抖音解析会使用本机 Chrome、Chromium 或 Edge。视频号解析已包含 sph 工具，下载需要个人有效登录态。安装包不含个人浏览器资料、登录态或模型密钥。
-- 口播转写与音轨分离需要本机 AudioSmith 服务（127.0.0.1:3901）和对应模型。没有启动服务时可取消「转写」和「分离音轨」。大脑分析的音频转写还使用 curl。
-- 已有外部安装可将 YYBOX_ROOT 设为包含 video-parser 目录的父目录并重启。该目录存在时优先使用外部版本；如需切回内置版本，移除该覆盖。YYBOX_PYTHON 可指定 Python 解释器路径。
-- 账号管理和发布用的 social-auto-upload 仍需独立安装，默认位于用户主目录的 tools 下，也可设置 YYBOX_ROOT。Windows 使用 `.venv\Scripts\python.exe` 和 `.venv-mcp\Scripts\python.exe`。公开主页分析使用无界面 Chrome。
+- 抖音解析使用本机浏览器。下载视频号视频前，点击「登录元宝」，在官网窗口手动完成验证。登录成功后替换本机 sph 会话。关闭窗口可取消，已配置外部登录态时不覆盖。
+- 「服务状态」会检查解析工具、FFmpeg、AudioSmith 和本地模型。未连接 AudioSmith 时，点击「本地音频模型」可分别下载 SenseVoice（约 163 MB）和 Spleeter（约 35 MB）。下载需要 curl 和 GitHub 连接，文件经 SHA-256 校验后保存到 `~/.config/video-parser/models`。
+- SenseVoice 在本机分段生成带时间码的字幕，时间段最长 12 秒。Spleeter 分离人声与背景音。若要额外生成降噪人声，可启用已安装的 AudioSmith 服务（127.0.0.1:3901）及相应模型。仅解析视频或提取完整音轨无需模型。
 
 <details>
 <summary>开发验证</summary>
@@ -79,8 +82,11 @@ npm test
 sample_dir=$(mktemp -d)
 ffmpeg -f lavfi -i testsrc2=size=360x640:rate=15 -t 6 -c:v libx264 "$sample_dir/video.mp4"
 node --experimental-strip-types scripts/check-operations.mjs "$sample_dir/video.mp4"
+node scripts/prepare-studio.mjs
 node scripts/check-studio-platform.cjs
+node scripts/check-bundled-sau.mjs
 node scripts/check-bundled-parser.mjs
+node scripts/check-studio-manager.cjs
 python3 scripts/check-studio-qr.py
 node scripts/check-studio.cjs
 python3 scripts/check-media.py
@@ -88,7 +94,7 @@ python3 scripts/check-media.py
 
 可在最后一条命令后追加一段本地语音文件的路径，实测 AudioSmith 转写。
 
-Windows 打包需使用包含 LICENSE 的官方 Windows Node.js 22+ 发行版。构建阶段会下载并校验 Python 嵌入版和 FFmpeg LGPL 构建，连同许可证一起打包。打包前会在隔离目录验证内置运行时、解析、提取音轨和历史记录。
+桌面打包需要 Node.js 22+、uv、curl 和 tar。Windows 请使用包含 LICENSE 的官方 Node.js 发行版。构建脚本准备运行环境、安装锁定依赖并在隔离目录验证解析、音轨、保活、发布预检、同步和历史。可给两项 check-bundled 脚本传入应用包内 operations 目录，复测打包后的资源。使用内置 Python 运行 `scripts/check-local-audio.py` 并依次传入 SenseVoice、Spleeter 压缩包路径，可离线验证字幕和分轨时长。
 
 </details>
 

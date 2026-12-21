@@ -58,6 +58,20 @@ def ffmpeg(path, *args, seek=()):
 
 
 def transcribe(path, folder):
+    try:
+        return transcribe_service(path, folder)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        root = os.getenv("STRATA_OPERATIONS")
+        if root and (Path(root) / "video-parser/local_audio.py").is_file():
+            sys.path.insert(0, str(Path(root) / "video-parser"))
+            import local_audio
+            result = local_audio.run("speech", path, folder)
+            if result["status"] == "ok":
+                return (folder / "transcript.srt").read_text(encoding="utf-8")
+        raise ValueError("未能生成字幕")
+
+
+def transcribe_service(path, folder):
     audio = folder / 'speech.wav'
     ffmpeg(path, '-vn', '-ac', '1', '-ar', '16000', str(audio))
     result = subprocess.run(['curl', '--noproxy', '*', '-fsS', '--max-time', '600',
@@ -105,7 +119,7 @@ def analyze(mode, source, folder):
         try:
             subtitle = transcribe(path, folder)
         except (subprocess.SubprocessError, ValueError):
-            warnings.append('转写未完成，请检查语音内容和 AudioSmith 本地 API、转写模型')
+            warnings.append('转写未完成，请在视频解析页下载转写模型，或检查 AudioSmith 和语音内容')
     else:
         warnings.append('未找到音轨')
     if not frames and not subtitle:

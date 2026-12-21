@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>叠境 · 运营中心</title>
+<style>
+  :root{color-scheme:light dark;font:15px/1.6 system-ui,sans-serif}
+  body{max-width:920px;margin:5vh auto;padding:0 24px}
+  header,nav,section{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  header{justify-content:space-between}h1{font-size:22px}
+  textarea,button,input{font:inherit;border:1px solid #8886;border-radius:8px;padding:7px 12px;color:inherit;background:transparent}
+  textarea{display:block;width:100%;box-sizing:border-box;margin:18px 0 12px}
+  button{cursor:pointer}button:hover{background:#8882}
+  button.primary,button[aria-current=true]{background:#166354;color:white}
+  nav{border-top:1px solid #8885;padding:20px 0;margin-top:28px}
+  pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+  article{border-bottom:1px solid #8884;padding:10px 0}
+  article button{display:block;text-align:left;border:none;width:100%}
+  small{opacity:.7}#status{color:light-dark(#166354,#81dfc9)}
+</style>
+<header><h1>叠境 · 运营中心</h1><small>仅本机可用 · 关闭窗口即停止服务</small></header>
+<textarea id="urls" rows="3" placeholder="输入抖音或视频号分享链接，每行一条" aria-label="分享链接"></textarea>
+<section>
+<button class="primary" id="parse">开始解析</button>
+<label><input type="checkbox" id="speech">转写</label>
+<label><input type="checkbox" id="stems">人声分离</label>
+<label><input type="checkbox" id="meta">仅元数据</label>
+<span id="status" role="status"></span>
+</section>
+<nav><button data-api="history">解析历史</button><button data-api="authors">作者</button><button data-api="niches">赛道</button><button data-api="accounts">关联账号</button><button data-api="status">服务状态</button></nav>
+<main></main>
+<script>
+const $ = selector => document.querySelector(selector);
+const output = $("main");
+function show(value) {
+  const element = document.createElement("pre");
+  element.textContent = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  output.append(element);
+}
+async function api(route, body = {}) {
+  const response = await fetch("/" + route, { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) });
+  if (!response.ok) throw Error("请求未完成，请检查链接或服务状态");
+  const result = await response.json();
+  if (result?.error) throw Error(result.error);
+  return result;
+}
+async function run(action) {
+  document.querySelectorAll("button").forEach(b => b.disabled = true);
+  output.replaceChildren();
+  $("#status").textContent = "处理中…";
+  try { await action(); $("#status").textContent = ""; }
+  catch (e) { $("#status").textContent = e.message; }
+  finally { document.querySelectorAll("button").forEach(b => b.disabled = false); }
+}
+function video(item) {
+  const article = document.createElement("article");
+  const button = document.createElement("button");
+  button.textContent = [item.platform, item.author, item.title || item.item_id].filter(Boolean).join(" · ");
+  button.onclick = () => run(async () => {
+    const data = await api("detail", {id:item.item_id});
+    show(data.title); show(data.transcript_txt || "尚无转写"); show(data.stats);
+  });
+  article.append(button); output.append(article);
+  if (item.audio_warning) show(item.audio_warning);
+}
+for (const b of document.querySelectorAll("nav button")) b.onclick = () => run(async () => {
+  document.querySelectorAll("nav button").forEach(a => a.setAttribute("aria-current", String(a === b)));
+  const data = await api(b.dataset.api);
+  if (data.videos?.length) data.videos.forEach(video);
+  else if (data.videos) show("暂无解析历史");
+  else show(data);
+});
+$("#parse").onclick = () => run(async () => {
+  const rows = $("#urls").value.split(/\n/).map(s => s.trim()).filter(Boolean);
+  if (!rows.length || rows.length > 20) throw Error("请输入 1 至 20 条链接");
+  for (const url of rows) {
+    try { video(await api("parse",{url, transcribe:$("#speech").checked, separate:$("#stems").checked, metaOnly:$("#meta").checked})); }
+    catch(e) { show(url + " · " + e.message); }
+  }
+});
+$("nav button").click();
+</script>
+</html>

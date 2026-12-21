@@ -51,10 +51,21 @@ def analyze():
         except Exception:
             return dict(error='AI 模型请求失败，请检查连接后重试。')
         return dict(report=report.strip())
+    if route=='install-model':
+        import local_audio
+        try:
+            local_audio.install(body)
+        except Exception:
+            return dict(error="模型下载或校验失败，请检查 GitHub 连接和磁盘空间后重试。")
+        return dict(ok=True)
     if route=='status':
         import shutil
         missing = [name for name in ('ffmpeg', 'ffprobe') if not shutil.which(name)]
-        return dict(audio=web.check_audiosmith(), missing=missing)
+        models = {}
+        if Path("local_audio.py").is_file():
+            import local_audio
+            models = {name: local_audio.ready(name) for name in local_audio.MODELS}
+        return dict(audio=web.check_audiosmith(), missing=missing, models=models)
     if route=='niches': return web.authors.list_niches(web.OUT_ROOT)
     if route in ('extract-prompt','extract-audio'):
         rel=body['id']

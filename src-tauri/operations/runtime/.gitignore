@@ -5,3 +5,12 @@ ffmpeg.exe
 ffprobe.exe
 FFmpeg-LICENSE.txt
 SOURCES.txt
+node
+ffmpeg
+ffprobe
+article_renderer/
+*-NOTICE/
+biliup
+biliup.exe
+biliup-source.txt
+THIRD-PARTY-NOTICES.txt

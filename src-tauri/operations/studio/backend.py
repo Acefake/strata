@@ -192,7 +192,7 @@ def tencent(alias,identity_only=False):
 async def tik(alias,op,expected):
     from uploader.tk_uploader import main as tk
     from playwright.async_api import async_playwright
-    file=Path.cwd()/'cookies'/('tiktok_'+alias+'.json')
+    file=Path(os.environ.get('STRATA_SAU_DATA', Path.cwd()))/'cookies'/('tiktok_'+alias+'.json')
     if file.resolve()!=file: raise ValueError()
     if op=='login':
         if file.exists(): raise ValueError()
@@ -200,7 +200,11 @@ async def tik(alias,op,expected):
         await tk.get_tiktok_cookie(str(file))
     if not file.exists(): raise ValueError()
     async with async_playwright() as pw:
-        browser=await pw.firefox.launch(headless=True)
+        if os.environ.get('STRATA_SAU_DATA'):
+            from conf import chromium_launch_kwargs
+            browser=await pw.chromium.launch(**chromium_launch_kwargs(headless=True))
+        else:
+            browser=await pw.firefox.launch(headless=True)
         page=await browser.new_page(storage_state=str(file))
         await page.goto('https://www.tiktok.com/tiktokstudio/upload?lang=en')
         await page.locator('input[type=file]').first.wait_for(state='attached',timeout=20000)
@@ -246,7 +250,7 @@ def main():
     from sau_console.locks import account_file_lock
     from conf import BASE_DIR
     from sau_console.config import COOKIES_DIR
-    if Path(BASE_DIR).resolve()!=Path.cwd() or COOKIES_DIR!=Path.cwd()/'cookies': raise ValueError()
+    if Path(BASE_DIR).resolve()!=Path(os.environ.get('STRATA_SAU_DATA', Path.cwd())) or COOKIES_DIR!=Path(os.environ.get('STRATA_SAU_DATA', Path.cwd()))/'cookies': raise ValueError()
     session=COOKIES_DIR/f'{p}_{alias}.json'
     if session.resolve()!=session: raise ValueError()
     if op=='open':

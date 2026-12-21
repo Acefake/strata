@@ -60,7 +60,7 @@ function cli(key, argv, keep = false) {
     if (keep) child.stdout.on("data", (chunk) => (output += chunk));
     else child.stdout.resume();
     const t = setTimeout(() => child.kill(), 900000);
-    child.on("error", () => reject(Error("无法启动 SAU，请检查虚拟环境")));
+    child.on("error", () => reject(Error("无法启动账号服务，请检查安装包或解释器路径")));
     child.on("close", (code) => {
       clearTimeout(t);
       busy.delete(key);
@@ -168,11 +168,11 @@ async function backend(a, op, argv = []) {
   }
 }
 const { supported, discover, selected } = require("./accounts.cjs");
-const sessionDir = path.join(
-  process.env.YYBOX_ROOT || path.join(require("os").homedir(), "tools"),
-  "social-auto-upload",
-  "cookies",
-);
+if (testing) process.env.STRATA_YYBOX_DIR = dir;
+const sessionDir = path.join(require("./services.cjs").sauData(), "cookies");
+let manager, openingManager = false;
+let loginPending = false;
+const modelDownloads = new Set();
 let pending = null;
 const fixtures = testing
   ? (process.env.YYBOX_QR_FIXTURE || "").split(",").filter(Boolean)
@@ -300,6 +300,8 @@ const allowed = new Set([
   "bind",
   "qr",
   "qrStatus",
+  "yuanbaoLogin",
+  "webManager",
   "services",
   "clearRows",
   "importRows",
@@ -538,8 +540,42 @@ async function handle(op, d) {
       ),
     );
   }
+  if (op === "webManager") {
+    if (testing || openingManager) throw Error("暂时无法打开管理页");
+    if (manager?.active()) {
+      manager.close();
+      manager = undefined;
+      return;
+    }
+    openingManager = true;
+    try {
+      if (await confirmNative("打开本机运营管理页？", "管理页可以解析链接、查看历史和关联账号。关闭窗口后本机服务停止。")) {
+        manager = await require("./manager.cjs").open((op, data) => {
+          unchanged(file);
+          unchanged(audit);
+          return handle(op, data);
+        });
+      }
+    } finally {
+      openingManager = false;
+    }
+    return;
+  }
+  if (op === "yuanbaoLogin") {
+    if (testing) throw Error("隔离模式禁止服务访问");
+    if (loginPending) throw Error("请先完成已打开的登录");
+    loginPending = true;
+    try {
+      return await require("./browser.cjs").authorize(confirmNative);
+    } finally {
+      loginPending = false;
+    }
+  }
   if (op === "services")
     return {
+      webManager: !!manager?.active(),
+      browser: !!require("./browser.cjs").browserPath(),
+      sau: require("./services.cjs").sauConfig(),
       parser: require("./services.cjs").parserConfig(),
       online: [...children.keys()],
       tools: toolsFound,
@@ -655,6 +691,21 @@ async function handle(op, d) {
   }
   if (op === "api") {
     const [route, body] = d;
+    if (route === "install-model") {
+      if (!require("./services.cjs").parserConfig().bundled) throw Error("请切换到内置解析器");
+      if (!["speech", "stems"].includes(body)) throw Error("未知模型");
+      if (modelDownloads.has(body)) throw Error("正在下载该模型，请稍候");
+      const label = body === "speech" ? "SenseVoice 转写模型（约 163 MB）" : "Spleeter 人声分离模型（约 35 MB）";
+      if (!await confirmNative("下载" + label + "？", "从 GitHub 下载并校验，之后在本机处理，不上传音视频。")) return "已取消";
+      modelDownloads.add(body);
+      try {
+        const result = await local("parser", "analysis.py", [], [route, body, null]);
+        if (result.error) throw Error(result.error);
+        return label + "已就绪";
+      } finally {
+        modelDownloads.delete(body);
+      }
+    }
     if (route === "status") {
       const tools = await loggedRpc("parser", "启动", {});
       if (!tools.includes("parse_video")) throw Error("video-parser 未提供 parse_video，请更新解析工具");
@@ -1016,7 +1067,7 @@ async function handle(op, d) {
 // macOS uses the existing launchd collector. Other desktops run only
 // during this session, after the user has opted a bound account in.
 let collector;
-if (!testing && process.platform !== "darwin") {
+if (!testing && !(process.platform === "darwin" && fs.existsSync(path.join(home, "Library/LaunchAgents/local.yybox.daily.plist")))) {
   const tick = require("./platform.cjs").dailyTimer(() => {
     if (collector || !workspace.accounts.some(a => a.autoSync && !a.off && a.platform === "tencent" && a.remote)) return;
     collector = require("node:child_process").spawn(process.execPath, [path.join(__dirname, "daily-worker.cjs")], {
@@ -1030,6 +1081,7 @@ if (!testing && process.platform !== "darwin") {
 }
 
 function stop() {
+  manager?.close();
   collector?.kill();
   for (const child of [
     ...children.values(),
