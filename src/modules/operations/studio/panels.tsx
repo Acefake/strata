@@ -530,7 +530,6 @@ export function Output({ raw, detail, choose, ids, retry }) {
 export function Services({ rpc }) {
   const windows = /Windows/.test(navigator.userAgent);
   const tools = windows ? "C:/tools" : "/path/to";
-  const python = windows ? "python" : "python3";
   const sauPython = tools + "/social-auto-upload/.venv-mcp/" +
     (windows ? "Scripts/python.exe" : "bin/python");
   const [info, I] = useState<any>({ online: [], logs: [], tools: {} });
@@ -570,8 +569,8 @@ export function Services({ rpc }) {
                 {
                   mcpServers: {
                     [s]: {
-                      command: i ? python : sauPython,
-                      args: [tools + (i ? "/video-parser/mcp_server.py" : "/social-auto-upload/sau_mcp.py")],
+                      command: i ? info.parser?.command : sauPython,
+                      args: i ? info.parser?.args : [tools + "/social-auto-upload/sau_mcp.py"],
                     },
                   },
                 },
@@ -581,7 +580,7 @@ export function Services({ rpc }) {
             </pre>
             <p>
               {i
-                ? "HTTP 使用原 Web 服务 http://127.0.0.1:8787/mcp"
+                ? (info.parser?.bundled ? "使用内置解析器，通过标准输入输出连接。" : "使用 YYBOX_ROOT 指定的外部解析器。")
                 : "通过环境注入 SAU_MCP_TOKEN。HTTP 启动追加 --http --host 127.0.0.1 --port 8790，使用 Bearer 认证。"}
             </p>
           </DialogAction>

@@ -540,6 +540,7 @@ async function handle(op, d) {
   }
   if (op === "services")
     return {
+      parser: require("./services.cjs").parserConfig(),
       online: [...children.keys()],
       tools: toolsFound,
       logs: serviceLog,
@@ -654,6 +655,11 @@ async function handle(op, d) {
   }
   if (op === "api") {
     const [route, body] = d;
+    if (route === "status") {
+      const tools = await loggedRpc("parser", "启动", {});
+      if (!tools.includes("parse_video")) throw Error("video-parser 未提供 parse_video，请更新解析工具");
+      return local("parser", "analysis.py", [], [route, {}, null]);
+    }
     if (route === "work/analyze") {
       const fields = {};
       for (const field of [
@@ -705,7 +711,6 @@ async function handle(op, d) {
     }
     if (
       ![
-        "status",
         "niches",
         "author/analyze",
         "niche/batch-analyze",

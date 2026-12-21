@@ -360,6 +360,23 @@ console.log("schema + metrics OK");
     assert.equal(await p.getByLabel("选择已有作品").count(), 0);
     assert.equal(await p.getByPlaceholder(/分享文案/).inputValue(), "");
     await shot("parser");
+    await p.evaluate(() => {
+      const host = window.__TAURI_INTERNALS__;
+      const invoke = host.invoke;
+      host.invoke = async (cmd, args) => {
+        if (cmd === "operations_call" && args.op === "api" && args.data[0] === "status")
+          throw "未找到 video-parser，请检查 YYBOX_ROOT";
+        if (cmd === "operations_call" && args.op === "rpc" && args.data[1] === "parse_video")
+          throw "找不到 Python，请检查 YYBOX_PYTHON";
+        return invoke(cmd, args);
+      };
+    });
+    await p.getByRole("button", { name: "服务状态", exact: true }).click();
+    await area.getByText("未找到 video-parser，请检查 YYBOX_ROOT", { exact: true }).waitFor();
+    await p.getByPlaceholder(/分享文案/).fill("https://v.douyin.com/example/");
+    await click("开始解析");
+    await area.getByText("找不到 Python，请检查 YYBOX_PYTHON", { exact: true }).waitFor();
+    await p.getByPlaceholder(/分享文案/).fill("");
     await click("作者分析");
     await p.getByPlaceholder("作者昵称、档案标识或主页链接").fill("本地作者");
     await click("赛道对比");

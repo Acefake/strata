@@ -479,7 +479,7 @@ export function Studio({ init, back, onOverview, children }) {
         );
       return r;
     } catch (e) {
-      say(String(e));
+      say(e instanceof Error ? e.message : String(e));
       return null;
     }
   };
@@ -526,7 +526,7 @@ export function Studio({ init, back, onOverview, children }) {
       ref.current = next;
       set(next);
     } catch (e) {
-      say(String(e));
+      say(e instanceof Error ? e.message : String(e));
     }
   };
   const update = (x, patch) => mutate("edit", { binding: x.binding, patch });
@@ -947,8 +947,9 @@ export function Studio({ init, back, onOverview, children }) {
                 try {
                   say("正在解析第 " + (out.length + 1) + " 条");
                   out.push(await parseLink(url));
-                } catch {
-                  out.push({ url, error: "解析失败，请单条重试" });
+                } catch (e) {
+                  if (links.length === 1) throw e;
+                  out.push({ url, error: e instanceof Error ? e.message : String(e) });
                 }
               return out.some((row) => row?.error) ? out : null;
             }),
@@ -957,9 +958,17 @@ export function Studio({ init, back, onOverview, children }) {
         {iconBtn(FolderOpen, "查看本地视频元数据", () =>
           task(() => box("inspect", {})),
         )}
-        {iconBtn(ActivityIcon, "服务状态", () => api("status"))}
+        {iconBtn(ActivityIcon, "服务状态", () =>
+          task(async () => {
+            const { audio, missing } = await box("api", ["status", {}]);
+            if (missing?.length) return "已连接 video-parser。媒体处理缺少 " + missing.join("、") + "。";
+            return audio?.online
+              ? "已连接 video-parser 和 AudioSmith。"
+              : "已连接 video-parser。AudioSmith 未连接，口播转写暂不可用。";
+          }, "视频解析服务状态"),
+        )}
       </div>
-      <p>视频号链接需使用 sph，口播转写使用 AudioSmith。</p>
+      <p>抖音解析需要 Chrome 或 Edge，视频号下载需要登录态。转写和音轨分离使用 AudioSmith。</p>
       <div className="row inlineTools">
         <strong>分镜提示词</strong>
         {select(

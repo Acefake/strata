@@ -26,11 +26,15 @@ def share_url(text):
 
 
 def resolve(text, folder):
-    root = Path(os.getenv('YYBOX_ROOT', Path.home() / 'tools')) / 'video-parser'
+    root = Path(os.getenv("STRATA_OPERATIONS", Path.home() / "tools")) / "video-parser"
+    if os.getenv("YYBOX_ROOT"):
+        override = Path(os.environ["YYBOX_ROOT"]) / "video-parser"
+        if override.is_dir():
+            root = override
     script = root / 'video_parse.py'
     if not script.is_file():
         raise ValueError('未安装 video-parser，请检查 YYBOX_ROOT')
-    task = subprocess.run([sys.executable, '-B', str(script), share_url(text),
+    task = subprocess.run([sys.executable, '-B', '-X', 'utf8', str(script), share_url(text),
                            '--out', str(folder), '--no-audio', '--no-transcribe'],
                           cwd=root, capture_output=True, timeout=360)
     if task.returncode:

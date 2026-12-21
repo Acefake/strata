@@ -58,12 +58,15 @@ Windows 安装包内置运营后台使用的 Node.js，工作区位于 `%APPDATA
 
 Windows 和 Linux 上，打开一次运营中心即可启动本次会话的后台。已开启每日同步的视频号账号在本地时间 23:50 采集，未完成时于 23:55、23:59 重试。请保持应用运行且电脑唤醒，退出后不执行。macOS 沿用原有定时任务。
 
-### 本机依赖
+### 内置视频解析
 
-- Windows 上，平台工具默认位于 `%USERPROFILE%\tools`，可将 YYBOX_ROOT 设为实际安装父目录。social-auto-upload 使用 `.venv\Scripts\python.exe`，MCP 使用 `.venv-mcp\Scripts\python.exe`。视频解析默认调用 python，可用 YYBOX_PYTHON 指定完整路径。FFmpeg 和 ffprobe 可放入 PATH 或由 YYBOX_FFMPEG、YYBOX_PROBE 分别指定。
-- 音视频处理依赖 Python 3.11+、FFmpeg、ffprobe、curl 和已开启本地 API 的 AudioSmith（127.0.0.1:3901）。可用 YYBOX_PYTHON 指定 Python。
-- 运营后端默认使用 ~/tools 下的 video-parser、social-auto-upload 及其虚拟环境，可用 YYBOX_ROOT 指定父目录。抖音需 Chrome 和 Node，视频号需 ~/tools/sph-download/scripts/sph 及有效登录状态。
-- 运营后台由叠境按需启动本地 Node.js 进程（建议 Node 24），通过标准输入输出通信。公开主页分析使用无界面 Chrome，不读取用户的浏览器会话。
+桌面版内置抖音和视频号解析脚本，运营中心与大脑分析共用。打开「运营中心 → 视频分析 → 视频解析」，点击「服务状态」可检查解析服务、FFmpeg 和 AudioSmith。历史保存在用户主目录下的 `Downloads/video-parser`。
+
+- Windows x64 安装包包含 Python、Node.js、FFmpeg 和 ffprobe，无需另装 video-parser 或配置环境变量。macOS 和 Linux 需在本机提供 Python 3.11+、Node.js 22+、FFmpeg 和 ffprobe。
+- 抖音解析会使用本机 Chrome、Chromium 或 Edge。视频号解析已包含 sph 工具，下载需要个人有效登录态。安装包不含个人浏览器资料、登录态或模型密钥。
+- 口播转写与音轨分离需要本机 AudioSmith 服务（127.0.0.1:3901）和对应模型。没有启动服务时可取消「转写」和「分离音轨」。大脑分析的音频转写还使用 curl。
+- 已有外部安装可将 YYBOX_ROOT 设为包含 video-parser 目录的父目录并重启。该目录存在时优先使用外部版本；如需切回内置版本，移除该覆盖。YYBOX_PYTHON 可指定 Python 解释器路径。
+- 账号管理和发布用的 social-auto-upload 仍需独立安装，默认位于用户主目录的 tools 下，也可设置 YYBOX_ROOT。Windows 使用 `.venv\Scripts\python.exe` 和 `.venv-mcp\Scripts\python.exe`。公开主页分析使用无界面 Chrome。
 
 <details>
 <summary>开发验证</summary>
@@ -77,6 +80,7 @@ sample_dir=$(mktemp -d)
 ffmpeg -f lavfi -i testsrc2=size=360x640:rate=15 -t 6 -c:v libx264 "$sample_dir/video.mp4"
 node --experimental-strip-types scripts/check-operations.mjs "$sample_dir/video.mp4"
 node scripts/check-studio-platform.cjs
+node scripts/check-bundled-parser.mjs
 python3 scripts/check-studio-qr.py
 node scripts/check-studio.cjs
 python3 scripts/check-media.py
@@ -84,7 +88,7 @@ python3 scripts/check-media.py
 
 可在最后一条命令后追加一段本地语音文件的路径，实测 AudioSmith 转写。
 
-Windows 打包需使用包含 LICENSE 的官方 Windows Node.js 22+ 发行版。构建脚本会将 node.exe 和许可证放入安装包，打包前使用该运行时在隔离目录中验证后台启动、保存及重启。
+Windows 打包需使用包含 LICENSE 的官方 Windows Node.js 22+ 发行版。构建阶段会下载并校验 Python 嵌入版和 FFmpeg LGPL 构建，连同许可证一起打包。打包前会在隔离目录验证内置运行时、解析、提取音轨和历史记录。
 
 </details>
 

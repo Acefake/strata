@@ -51,7 +51,10 @@ def analyze():
         except Exception:
             return dict(error='AI 模型请求失败，请检查连接后重试。')
         return dict(report=report.strip())
-    if route=='status': return dict(audio=web.check_audiosmith())
+    if route=='status':
+        import shutil
+        missing = [name for name in ('ffmpeg', 'ffprobe') if not shutil.which(name)]
+        return dict(audio=web.check_audiosmith(), missing=missing)
     if route=='niches': return web.authors.list_niches(web.OUT_ROOT)
     if route in ('extract-prompt','extract-audio'):
         rel=body['id']

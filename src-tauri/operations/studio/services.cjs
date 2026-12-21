@@ -1,17 +1,40 @@
 const { spawn } = require("child_process"),
   path = require("path"),
   crypto = require("crypto");
+const fs = require("node:fs");
 const roots = { sau: "social-auto-upload", parser: "video-parser" };
 const children = new Map();
 function timeoutFor(script, args) {
   return script === "backend.py" && args[2] === "open" ? null : 900000;
 }
-function run(s, file, argv = []) {
+function commandFor(s, file) {
   if (!Object.hasOwn(roots, s)) throw Error("服务无效");
-  const cwd = path.join(
-    process.env.YYBOX_ROOT || path.join(require("os").homedir(), "tools"),
-    roots[s],
-  );
+  const external = path.join(process.env.YYBOX_ROOT || path.join(require("os").homedir(), "tools"), roots[s]);
+  const bundled = s === "parser" && !(process.env.YYBOX_ROOT && fs.existsSync(external));
+  const cwd = bundled ? path.resolve(__dirname, "../video-parser") : external;
+  const runtime = path.resolve(__dirname, "../runtime");
+  const embedded = path.join(runtime, "python", "python.exe");
+  const python = bundled && process.platform === "win32" && !process.env.YYBOX_PYTHON && fs.existsSync(embedded)
+    ? embedded : require("./platform.cjs").pythonFor(s, file, cwd);
+  return { python, cwd, bundled };
+}
+
+function parserConfig() {
+  const { python, cwd, bundled } = commandFor("parser", "mcp_server.py");
+  return { bundled, command: python, args: ["-B", "-X", "utf8", path.join(cwd, "mcp_server.py")] };
+}
+
+function run(s, file, argv = [], script = file) {
+  const { python, cwd, bundled } = commandFor(s, file);
+  if (s === "parser") {
+    const required = script === "mcp_server.py" ? ["mcp_server.py", "web_server.py", "video_parse.py"]
+      : script === "analysis.py" ? ["web_server.py"] : [];
+    for (const entry of required) {
+      const target = path.join(cwd, entry);
+      if (!fs.statSync(target, { throwIfNoEntry: false })?.isFile())
+        throw Error(bundled ? `安装包缺少 ${entry}，请重装完整桌面版。` : `未找到 ${target}。请安装完整的 video-parser，或将 YYBOX_ROOT 设为 video-parser 的上级目录后重启应用。`);
+    }
+  }
   if (s === "sau") require("./boundaries.cjs").root(cwd);
   if (
     file === "sau_keepalive.py" ||
@@ -27,13 +50,13 @@ function run(s, file, argv = []) {
     )
       throw Error("保活根目录不一致");
   }
-  const python = require("./platform.cjs").pythonFor(s, file, cwd);
-  const child = spawn(python, ["-B", file, ...argv], {
+  const child = spawn(python, ["-B", ...(s === "parser" ? ["-X", "utf8"] : []), file, ...argv], {
     cwd,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      STRATA_NODE: process.execPath,
       PYTHONUTF8: "1",
       PYTHONIOENCODING: "utf-8",
       PYTHONPATH: "",
@@ -41,10 +64,23 @@ function run(s, file, argv = []) {
       SAU_MCP_TOKEN: crypto.randomBytes(32).toString("hex"),
     },
   });
+  let launchError;
+  child.once("error", (err) => { launchError = err.code; });
   let tail = "";
   child.stderr.on("data", (b) => (tail = (tail + b.toString()).slice(-2048)));
-  child.reason = () =>
-    /ModuleNotFoundError|ImportError|No such file/i.test(tail)
+  child.reason = () => {
+    if (s === "parser") {
+      if (launchError === "ENOENT" || /Python was not found/i.test(tail))
+        return "找不到 Python。请安装 Python 3.11+，或将 YYBOX_PYTHON 设为解释器的完整路径后重启应用。";
+      if (launchError) return "无法启动视频解析服务，请检查 Python 路径及执行权限";
+      const missing = tail.match(/ModuleNotFoundError: No module named '([\w.]+)'/);
+      if (missing) return `视频解析环境缺少 Python 模块 ${missing[1]}，请检查 video-parser 依赖和 YYBOX_PYTHON。`;
+      if (/FileNotFoundError/.test(tail)) return "视频解析所需的文件或程序不存在，请检查解析工具安装";
+      if (/PermissionError/.test(tail)) return "视频解析工具无权访问所需文件或目录";
+      if (/ImportError/.test(tail)) return "视频解析依赖加载失败，请检查 Python 环境及依赖版本";
+      return "视频解析服务未正常响应，请检查 video-parser 版本和 Python 环境";
+    }
+    return /ModuleNotFoundError|ImportError|No such file/i.test(tail)
       ? "缺少依赖或文件"
       : /PermissionError|auth|登录|授权/i.test(tail)
         ? "授权失效或访问被拒"
@@ -53,6 +89,7 @@ function run(s, file, argv = []) {
           : /timeout/i.test(tail)
             ? "请求超时"
             : "后台异常，检查安装和网络";
+  };
   child.stdin.on("error", () => {});
   return child;
 }
@@ -70,7 +107,7 @@ async function rpc(s, name, params = {}) {
       if (children.get(s) === child) children.delete(s);
       for (const [, done] of pending) done(null);
     }
-    child.on("error", close).on("exit", close);
+    child.on("error", close).on("close", close);
     require("readline")
       .createInterface({ input: child.stdout })
       .on("line", (line) => {
@@ -144,10 +181,10 @@ async function rpc(s, name, params = {}) {
   if (r.isError) throw Error("工具执行失败，请检查权限、授权或服务依赖");
   return r.structuredContent ?? r.content;
 }
-module.exports = { run, rpc, children, timeoutFor };
+module.exports = { run, rpc, children, timeoutFor, parserConfig };
 module.exports.local = function local(s, script, args, body, onStart) {
   const code = require("fs").readFileSync(path.join(__dirname, script), "utf8");
-  const child = run(s, "-c", [code, ...args]);
+  const child = run(s, "-c", [code, ...args], script);
   onStart?.(child);
   return new Promise((resolve, reject) => {
     let raw = "";
@@ -155,7 +192,7 @@ module.exports.local = function local(s, script, args, body, onStart) {
       reject(
         Error(
           (typeof message === "string" ? message : child.reason()) +
-            "。涉及提交时先人工核验",
+            (s === "sau" ? "。涉及提交时先人工核验" : ""),
         ),
       );
     const timer =

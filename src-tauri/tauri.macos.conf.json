@@ -4,6 +4,7 @@
   },
   "bundle": {
     "resources": {
+      "operations/video-parser/": "operations/video-parser/",
       "operations/studio/": "operations/studio/",
       "../node_modules/playwright-core/": "operations/node_modules/playwright-core/"
     },
