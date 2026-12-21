@@ -48,7 +48,7 @@ def resolve(text, folder):
 
 
 def ffmpeg(path, *args, seek=()):
-    return subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-protocol_whitelist',
+    return subprocess.run([os.getenv('YYBOX_FFMPEG', 'ffmpeg'), '-nostdin', '-loglevel', 'error', '-protocol_whitelist',
                            'file,pipe', *seek, '-i', str(path), *args],
                           check=True, capture_output=True, timeout=150).stdout
 
@@ -72,7 +72,7 @@ def analyze(mode, source, folder):
     else:
         path = Path(source)
         title = path.name
-    probe = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file,pipe',
+    probe = subprocess.run([os.getenv('YYBOX_PROBE', 'ffprobe'), '-v', 'error', '-protocol_whitelist', 'file,pipe',
                             '-show_streams', '-show_format', '-of', 'json', str(path)],
                            check=True, capture_output=True, timeout=30)
     info = json.loads(probe.stdout)

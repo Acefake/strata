@@ -7,7 +7,7 @@ const testing = !!process.env.YYBOX_TEST;
 const home = require("os").homedir();
 const dir = testing
   ? fs.mkdtempSync(path.join(require("os").tmpdir(), "strata-test-"))
-  : path.join(home, "Library", "Application Support", "yybox");
+  : require("./platform.cjs").workspaceDir();
 fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 const file = path.join(dir, "workspace.json"),
   audit = path.join(dir, "journal.json");
@@ -518,7 +518,7 @@ async function handle(op, d) {
     if (!filePaths.length) return;
     return new Promise((resolve, reject) =>
       require("child_process").execFile(
-        process.env.YYBOX_PROBE || "/opt/homebrew/bin/ffprobe",
+        process.env.YYBOX_PROBE || "ffprobe",
         [
           "-v",
           "error",
@@ -530,7 +530,7 @@ async function handle(op, d) {
           "json",
           filePaths[0],
         ],
-        { timeout: 20000 },
+        { timeout: 20000, windowsHide: true },
         (error, out) =>
           error
             ? reject(Error("无法读取视频，请检查 ffprobe 或文件格式"))
@@ -769,9 +769,8 @@ async function handle(op, d) {
       const root = path.join(home, "Downloads", "video-parser");
       result.keyframes = result.keyframes.slice(0, 10).flatMap((f) => {
         try {
-          return f.startsWith(root + "/") &&
+          return require("./platform.cjs").isKeyframe(root, f) &&
             fs.realpathSync(f) === f &&
-            /\/keyframes\/kf_[^/]+\.jpg$/.test(f) &&
             fs.statSync(f).size < 3000000
             ? [
                 "data:image/jpeg;base64," +
@@ -1009,7 +1008,24 @@ async function handle(op, d) {
   throw Error("未开放");
 }
 
+// macOS uses the existing launchd collector. Other desktops run only
+// during this session, after the user has opted a bound account in.
+let collector;
+if (!testing && process.platform !== "darwin") {
+  const tick = require("./platform.cjs").dailyTimer(() => {
+    if (collector || !workspace.accounts.some(a => a.autoSync && !a.off && a.platform === "tencent" && a.remote)) return;
+    collector = require("node:child_process").spawn(process.execPath, [path.join(__dirname, "daily-worker.cjs")], {
+      stdio: "ignore", windowsHide: true,
+    });
+    collector.on("error", () => console.error("每日同步进程启动失败"));
+    collector.on("close", () => { collector = undefined; });
+  });
+  setInterval(() => tick(new Date()), 30000).unref();
+  tick(new Date());
+}
+
 function stop() {
+  collector?.kill();
   for (const child of [
     ...children.values(),
     ...busy.values(),

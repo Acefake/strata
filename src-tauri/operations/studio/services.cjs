@@ -27,18 +27,15 @@ function run(s, file, argv = []) {
     )
       throw Error("保活根目录不一致");
   }
-  const python =
-    s === "sau"
-      ? path.join(
-          cwd,
-          file === "sau_mcp.py" ? ".venv-mcp/bin/python" : ".venv/bin/python",
-        )
-      : process.env.YYBOX_PYTHON || "python3";
+  const python = require("./platform.cjs").pythonFor(s, file, cwd);
   const child = spawn(python, ["-B", file, ...argv], {
     cwd,
+    windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...process.env,
+      PYTHONUTF8: "1",
+      PYTHONIOENCODING: "utf-8",
       PYTHONPATH: "",
       PYTHONNOUSERSITE: "1",
       SAU_MCP_TOKEN: crypto.randomBytes(32).toString("hex"),

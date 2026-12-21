@@ -6,10 +6,10 @@ import subprocess
 import sys
 import tempfile
 
-program = (Path(__file__).resolve().parents[1] / 'src-tauri/operations/media.py').read_text()
+program = (Path(__file__).resolve().parents[1] / 'src-tauri/operations/media.py').read_text(encoding='utf-8')
 def run(mode, source):
-    return subprocess.run([sys.executable, '-I', '-c', program, mode], input=str(source),
-                          capture_output=True, text=True, timeout=720)
+    return subprocess.run([sys.executable, '-I', '-X', 'utf8', '-c', program, mode], input=str(source),
+                          capture_output=True, encoding='utf-8', timeout=720)
 
 with tempfile.TemporaryDirectory() as root:
     os.environ['YYBOX_ROOT'] = root

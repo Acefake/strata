@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "operations/studio/": "operations/studio/",
+      "../node_modules/playwright-core/": "operations/node_modules/playwright-core/"
+    }
+  }
+}

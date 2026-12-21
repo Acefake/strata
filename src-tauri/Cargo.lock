@@ -3237,6 +3237,7 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "calamine",
+ "dunce",
  "ed25519-dalek",
  "enigo",
  "flate2",

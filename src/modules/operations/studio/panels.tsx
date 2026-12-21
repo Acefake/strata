@@ -528,6 +528,11 @@ export function Output({ raw, detail, choose, ids, retry }) {
   return <section className="output">{view(data)}</section>;
 }
 export function Services({ rpc }) {
+  const windows = /Windows/.test(navigator.userAgent);
+  const tools = windows ? "C:/tools" : "/path/to";
+  const python = windows ? "python" : "python3";
+  const sauPython = tools + "/social-auto-upload/.venv-mcp/" +
+    (windows ? "Scripts/python.exe" : "bin/python");
   const [info, I] = useState<any>({ online: [], logs: [], tools: {} });
   useEffect(() => {
     const refresh = () => call("services").then(I);
@@ -565,14 +570,8 @@ export function Services({ rpc }) {
                 {
                   mcpServers: {
                     [s]: {
-                      command: i
-                        ? "python3"
-                        : "/path/to/social-auto-upload/.venv-mcp/bin/python",
-                      args: [
-                        i
-                          ? "/path/to/video-parser/mcp_server.py"
-                          : "/path/to/social-auto-upload/sau_mcp.py",
-                      ],
+                      command: i ? python : sauPython,
+                      args: [tools + (i ? "/video-parser/mcp_server.py" : "/social-auto-upload/sau_mcp.py")],
                     },
                   },
                 },

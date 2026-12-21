@@ -3197,7 +3197,7 @@ pub fn run() {
   }
 
   let builder = tauri::Builder::default();
-  #[cfg(target_os = "macos")]
+  #[cfg(desktop)]
   let builder = builder.register_asynchronous_uri_scheme_protocol("stratavideo", |ctx, req, responder| {
     let root = (ctx.webview_label() == "manager").then(||ctx.app_handle().path().home_dir().ok()).flatten();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3592,7 +3592,7 @@ pub fn run() {
         if let Some(mgr) = app_handle.try_state::<Arc<SessionManager>>() {
           mgr.shutdown_local_services();
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(desktop)]
         operations::studio::stop();
         extensions::on_app_exit();
         singbox_sidecar::shutdown_all();

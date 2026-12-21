@@ -129,10 +129,7 @@ function createHistory(root) {
       active--;
       pump();
     };
-    const cmd =
-      ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].find((x) =>
-        require("fs").existsSync(x),
-      ) || "ffmpeg";
+    const cmd = process.env.YYBOX_FFMPEG || "ffmpeg";
     execFile(
       cmd,
       [
@@ -157,7 +154,7 @@ function createHistory(root) {
         "mjpeg",
         "-",
       ],
-      { encoding: "buffer", timeout: 8000, maxBuffer: 512000 },
+      { windowsHide: true, encoding: "buffer", timeout: 8000, maxBuffer: 512000 },
       (err, out) => finish(err || !out.length ? null : out),
     );
   }

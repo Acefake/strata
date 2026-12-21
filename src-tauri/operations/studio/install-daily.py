@@ -24,7 +24,7 @@ if plist.exists():
     if plistlib.loads(plist.read_bytes()).get('ProgramArguments',[])[-1:] != config['ProgramArguments'][-1:]:
         raise SystemExit('Existing unrelated agent')
     subprocess.run(['launchctl','bootout',domain+'/'+label],check=False)
-for name in ['daily-worker.cjs','daily.cjs','core.cjs','schema.json','services.cjs','boundaries.cjs','backend.py']:
+for name in ['daily-worker.cjs','platform.cjs','daily.cjs','core.cjs','schema.json','services.cjs','boundaries.cjs','backend.py']:
     shutil.copyfile(root / name,runner / name)
     (runner / name).chmod(0o600)
 plist.write_bytes(plistlib.dumps(config))

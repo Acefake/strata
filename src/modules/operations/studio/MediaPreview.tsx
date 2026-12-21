@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import React, { useState, useEffect, useRef } from "react";
 import { Copy, Download, Play, Sparkles } from "lucide-react";
 import { ToolDialog } from "./ToolDialog";
@@ -38,6 +39,8 @@ export function MediaPreview({ item, initial, close, refresh, prompt }) {
   const video = useRef<HTMLVideoElement>(null),
     seek = useRef(0);
   const id = item.id;
+  // convertFileSrc encodes path separators. Keep the parser's two path segments.
+  const [folder, clip] = id.split("/");
   useEffect(() => {
     let active = true;
     api("mediaContent", { id })
@@ -114,7 +117,7 @@ export function MediaPreview({ item, initial, close, refresh, prompt }) {
             ) : (
               <video
                 ref={video}
-                src={"stratavideo://local/" + id}
+                src={convertFileSrc(folder, "stratavideo") + (clip ? "/" + encodeURIComponent(clip) : "")}
                 controls
                 autoPlay
                 playsInline

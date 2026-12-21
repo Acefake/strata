@@ -1,12 +1,9 @@
-// launchd writes a private inbox. Only the operations service writes the live workspace.
+// The scheduled collector writes a private inbox. Only the operations service writes the live workspace.
 const fs = require("node:fs"),
   path = require("node:path");
 const { localDay } = require("./daily.cjs");
 const { local } = require("./services.cjs");
-const dir = path.join(
-  require("os").homedir(),
-  "Library/Application Support/yybox",
-);
+const dir = require("./platform.cjs").workspaceDir();
 const inbox = path.join(dir, "daily-inbox");
 const read = () =>
   JSON.parse(fs.readFileSync(path.join(dir, "workspace.json"), "utf8"));

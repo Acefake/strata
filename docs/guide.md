@@ -54,9 +54,14 @@
 
 macOS 上直接使用原工作区 `~/Library/Application Support/yybox`，请避免同时在旧客户端中写入数据。已有定时同步仍由 local.yybox.daily 处理。文件选择、保存和敏感操作使用系统对话框。需要平台登录时，授权流程可能打开浏览器。
 
+Windows 安装包内置运营后台使用的 Node.js，工作区位于 `%APPDATA%\yybox`。Linux 使用 `$XDG_DATA_HOME/yybox`，默认为 `~/.local/share/yybox`，需安装 Node.js 22 或更新版本。两者都可直接使用本地看板和数据管理功能。
+
+Windows 和 Linux 上，打开一次运营中心即可启动本次会话的后台。已开启每日同步的视频号账号在本地时间 23:50 采集，未完成时于 23:55、23:59 重试。请保持应用运行且电脑唤醒，退出后不执行。macOS 沿用原有定时任务。
+
 ### 本机依赖
 
-- Python 3.11+、FFmpeg、ffprobe、curl 和已开启本地 API 的 AudioSmith（127.0.0.1:3901）。可用 YYBOX_PYTHON 指定 Python。
+- Windows 上，平台工具默认位于 `%USERPROFILE%\tools`，可将 YYBOX_ROOT 设为实际安装父目录。social-auto-upload 使用 `.venv\Scripts\python.exe`，MCP 使用 `.venv-mcp\Scripts\python.exe`。视频解析默认调用 python，可用 YYBOX_PYTHON 指定完整路径。FFmpeg 和 ffprobe 可放入 PATH 或由 YYBOX_FFMPEG、YYBOX_PROBE 分别指定。
+- 音视频处理依赖 Python 3.11+、FFmpeg、ffprobe、curl 和已开启本地 API 的 AudioSmith（127.0.0.1:3901）。可用 YYBOX_PYTHON 指定 Python。
 - 运营后端默认使用 ~/tools 下的 video-parser、social-auto-upload 及其虚拟环境，可用 YYBOX_ROOT 指定父目录。抖音需 Chrome 和 Node，视频号需 ~/tools/sph-download/scripts/sph 及有效登录状态。
 - 运营后台由叠境按需启动本地 Node.js 进程（建议 Node 24），通过标准输入输出通信。公开主页分析使用无界面 Chrome，不读取用户的浏览器会话。
 
@@ -71,11 +76,15 @@ npm test
 sample_dir=$(mktemp -d)
 ffmpeg -f lavfi -i testsrc2=size=360x640:rate=15 -t 6 -c:v libx264 "$sample_dir/video.mp4"
 node --experimental-strip-types scripts/check-operations.mjs "$sample_dir/video.mp4"
+node scripts/check-studio-platform.cjs
+python3 scripts/check-studio-qr.py
 node scripts/check-studio.cjs
 python3 scripts/check-media.py
 ```
 
 可在最后一条命令后追加一段本地语音文件的路径，实测 AudioSmith 转写。
+
+Windows 打包需使用包含 LICENSE 的官方 Windows Node.js 22+ 发行版。构建脚本会将 node.exe 和许可证放入安装包，打包前使用该运行时在隔离目录中验证后台启动、保存及重启。
 
 </details>
 

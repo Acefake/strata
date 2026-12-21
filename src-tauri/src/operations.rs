@@ -34,6 +34,18 @@ pub async fn read_yybox_workspace(webview: tauri::Webview) -> Result<serde_json:
 }
 
 #[cfg(desktop)]
+fn background(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+  let mut cmd = std::process::Command::new(program);
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+  }
+  cmd.env("PATH", media_path());
+  cmd
+}
+
+#[cfg(desktop)]
 fn media_path() -> std::ffi::OsString {
   let mut dirs: Vec<_> =
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).collect();
@@ -65,7 +77,7 @@ pub async fn analyze_operations_media(
   #[cfg(desktop)]
   {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use tauri_plugin_dialog::DialogExt;
     static SLOT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _permit = SLOT.try_acquire().map_err(|_| "已有媒体正在处理")?;
@@ -100,15 +112,23 @@ pub async fn analyze_operations_media(
       ("local", path.to_string_lossy().to_string())
     };
     tauri::async_runtime::spawn_blocking(move || {
-      let mut child =
-        Command::new(std::env::var_os("YYBOX_PYTHON").unwrap_or_else(|| "python3".into()))
-          .env("PATH", media_path())
-          .args(["-I", "-c", include_str!("../operations/media.py"), mode])
-          .stdin(Stdio::piped())
-          .stdout(Stdio::piped())
-          .stderr(Stdio::piped())
-          .spawn()
-          .map_err(|_| "无法启动 Python 3")?;
+      let mut child = background(
+        std::env::var_os("YYBOX_PYTHON")
+          .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into()),
+      )
+      .args([
+        "-I",
+        "-X",
+        "utf8",
+        "-c",
+        include_str!("../operations/media.py"),
+        mode,
+      ])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .map_err(|_| "无法启动 Python 3")?;
       let sent = child
         .stdin
         .take()
@@ -143,12 +163,12 @@ pub async fn operations_call(
   if webview.label() != "manager" {
     return Err("仅管理窗口可访问运营工作台".into());
   }
-  #[cfg(not(target_os = "macos"))]
+  #[cfg(not(desktop))]
   {
     let _ = (op, data);
-    Err("运营后台当前需要 macOS".into())
+    Err("请在桌面端使用运营后台".into())
   }
-  #[cfg(target_os = "macos")]
+  #[cfg(desktop)]
   {
     tauri::async_runtime::spawn_blocking(move || studio::call(webview, op, data))
       .await
@@ -156,13 +176,13 @@ pub async fn operations_call(
   }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 pub mod studio {
   use serde_json::{json, Value};
   use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
-    process::{ChildStdin, Command, Stdio},
+    process::{ChildStdin, Stdio},
     sync::{mpsc, Arc, Mutex},
   };
   use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -235,25 +255,43 @@ pub mod studio {
     json!({"canceled":files.is_empty(),"filePaths":files})
   }
   fn start(view: tauri::Webview) -> Result<Worker, String> {
+    use tauri::Manager;
+    let data = view
+      .path()
+      .data_dir()
+      .map_err(|e| e.to_string())?
+      .join("yybox");
     #[cfg(debug_assertions)]
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("operations/studio");
     #[cfg(not(debug_assertions))]
     let dir = {
-      use tauri::Manager;
       view
         .path()
         .resource_dir()
         .map_err(|e| e.to_string())?
         .join("operations/studio")
     };
-    let mut child = Command::new("node")
-      .env("PATH", super::media_path())
+    if !dir.join("main.cjs").is_file() {
+      return Err("安装包缺少运营后台资源，请重新安装完整桌面版".into());
+    }
+    #[cfg(all(windows, not(debug_assertions)))]
+    let node = dir.with_file_name("runtime").join("node.exe");
+    #[cfg(not(all(windows, not(debug_assertions))))]
+    let node = std::path::PathBuf::from("node");
+    let mut child = super::background(node)
+      .env("STRATA_YYBOX_DIR", data)
       .current_dir(dir)
       .arg("main.cjs")
       .stdin(Stdio::piped())
       .stdout(Stdio::piped())
       .spawn()
-      .map_err(|_| "无法启动运营后台，请检查 Node.js 和工作台资源")?;
+      .map_err(|e| {
+        if cfg!(all(windows, not(debug_assertions))) {
+          format!("无法启动内置 Node.js，请检查安装包完整性：{e}")
+        } else {
+          format!("无法启动运营后台，请检查 Node.js 22+ 和 PATH：{e}")
+        }
+      })?;
     let input = Arc::new(Mutex::new(child.stdin.take()));
     let stdout = child.stdout.take().ok_or("无法读取运营服务")?;
     let pending: Pending = Default::default();
@@ -314,7 +352,7 @@ pub mod studio {
 }
 
 // Only serve files from the parser's two history layouts, never a caller-provided absolute path.
-#[cfg(target_os = "macos")]
+#[cfg(desktop)]
 pub fn video(
   root: std::path::PathBuf,
   req: tauri::http::Request<Vec<u8>>,
@@ -334,7 +372,9 @@ pub fn video(
     return None;
   }
   let path = root.join(id).join("video.mp4");
-  if path.canonicalize().ok()? != path {
+  // Windows canonicalization adds a verbatim prefix even for ordinary files.
+  let resolved = path.canonicalize().ok()?;
+  if dunce::simplified(&resolved) != dunce::simplified(&path) {
     return None;
   }
   let mut file = std::fs::File::open(path).ok()?;
@@ -385,7 +425,7 @@ pub fn video(
   response.header("Content-Length", count).body(bytes).ok()
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, desktop))]
 mod tests {
   use super::video;
   use tauri::http::Request;
@@ -413,6 +453,7 @@ mod tests {
     assert_eq!(query("shipinhao/abc", "bytes=-2").unwrap().body(), b"89");
     assert_eq!(query("shipinhao/abc", "bytes=11-").unwrap().status(), 416);
     assert!(query("shipinhao/../abc", "bytes=0-").is_none());
+    #[cfg(unix)]
     std::os::unix::fs::symlink(&clip, dir.join("douyin_alias")).unwrap();
     assert!(query("douyin_alias", "bytes=0-").is_none());
     std::fs::remove_dir_all(dir).unwrap();

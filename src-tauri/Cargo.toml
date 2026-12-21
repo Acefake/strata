@@ -16,6 +16,7 @@ perf-marks = []
 tauri-build = { version = "=2.7.5", features = [] }
 
 [dependencies]
+dunce = "1"
 libc = "0.2"
 tempfile = "3"
 tauri = { version = "=2.12.6", features = [] }

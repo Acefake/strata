@@ -1,4 +1,4 @@
-import sys,os,json,base64,select
+import sys,os,json,base64,threading,time
 out=os.dup(1)
 os.dup2(2,1)
 os.environ["YYBOX_FAST_QR"] = "1"
@@ -8,10 +8,23 @@ platform,alias=sys.argv[1:]
 if platform not in QR_LOGIN_PLATFORMS: raise ValueError()
 manager=QRLoginManager()
 sid=manager.start_session(platform,alias)['session_id']
+# Windows select() accepts sockets only. Read the control pipe separately
+# and keep all QRLoginManager calls on this thread.
+cancel = threading.Event()
+def watch_input():
+    try:
+        os.read(sys.stdin.fileno(), 1)
+    finally:
+        cancel.set()
+threading.Thread(target=watch_input, daemon=True).start()
+cancelled = False
 previous = None
 delay = 0.05
 while True:
-    if select.select([sys.stdin], [], [], delay)[0]:
+    if cancelled:
+        time.sleep(delay)
+    elif cancel.wait(delay):
+        cancelled = True
         manager.cancel_session(sid)
     state = manager.get_session(sid)
     # A normal waiting message mentions future expiry. Only the manager
