@@ -2257,10 +2257,10 @@ mod desktop_runtime {
       cmd.creation_flags(CREATE_NO_WINDOW);
     }
     if std::env::var_os("GOGC").is_none() {
-      cmd.env("GOGC", "20");
+      cmd.env("GOGC", "50");
     }
     if std::env::var_os("GOMEMLIMIT").is_none() {
-      cmd.env("GOMEMLIMIT", "14MiB");
+      cmd.env("GOMEMLIMIT", "64MiB");
     }
     let child = cmd
       .spawn()

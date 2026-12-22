@@ -59,6 +59,48 @@ pub fn build_note_index_prompt(notes: &[NoteRecord]) -> String {
   )
 }
 
+fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
+  let bytes = haystack_lower.as_bytes();
+  let wb = word.as_bytes();
+  if wb.is_empty() || bytes.len() < wb.len() {
+    return false;
+  }
+  let mut start = 0;
+  while let Some(rel) = haystack_lower[start..].find(word) {
+    let idx = start + rel;
+    let end = idx + wb.len();
+    let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+    if left_ok && right_ok {
+      return true;
+    }
+    start = idx + 1;
+  }
+  false
+}
+
+pub fn should_inject_note_prompt(notes: &[NoteRecord], user_text: &str) -> bool {
+  if !notes.is_empty() {
+    return true;
+  }
+  const CN_KEYWORDS: &[&str] = &[
+    "笔记", "记一下", "记下来", "记录", "备忘", "沉淀", "写进", "存到", "整理到",
+  ];
+  if CN_KEYWORDS.iter().any(|kw| user_text.contains(kw)) {
+    return true;
+  }
+  let lower = user_text.to_ascii_lowercase();
+  lower.contains("note_action")
+    || lower.contains("notebook")
+    || lower.contains("memo")
+    || contains_ascii_word(&lower, "note")
+    || contains_ascii_word(&lower, "notes")
+}
+
+pub fn build_note_index_prompt_for_turn(notes: &[NoteRecord], user_text: &str) -> Option<String> {
+  should_inject_note_prompt(notes, user_text).then(|| build_note_index_prompt(notes))
+}
+
 fn parse_action_kind(raw: &str) -> Option<AiNoteActionKind> {
   match raw.trim().to_ascii_lowercase().as_str() {
     "create" | "new" | "add" => Some(AiNoteActionKind::Create),
@@ -388,5 +430,21 @@ mod tests {
       resolve_target_note(&notes, Some("abcdef"), Some("rust 学习")).map(|n| n.title.as_str()),
       Some("Rust 学习")
     );
+  }
+
+  #[test]
+  fn conditional_note_prompt_injection() {
+    assert!(build_note_index_prompt_for_turn(&[], "你好").is_none());
+    assert!(build_note_index_prompt_for_turn(&[], "帮我记一下今天的待办").is_some());
+    assert!(build_note_index_prompt_for_turn(&[], "please take a note").is_some());
+    assert!(build_note_index_prompt_for_turn(&[], "what does this denote").is_none());
+    let notes = vec![sample_note(
+      "11111111-aaaa-bbbb-cccc-000000000001",
+      "已有笔记",
+      "内容",
+      false,
+      10,
+    )];
+    assert!(build_note_index_prompt_for_turn(&notes, "你好").is_some());
   }
 }

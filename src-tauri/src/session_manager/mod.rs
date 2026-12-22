@@ -178,6 +178,14 @@ pub struct ProxyPoolNodeTestResult {
   pub message: String,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FastestProxyAssignment {
+  pub provider_id: String,
+  pub uuid: String,
+  pub node_id: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountProxyHealthResult {
@@ -511,7 +519,8 @@ pub(crate) struct InnerState {
   protocol_capture_enabled: bool,
   self_hosted_sync_status: crate::self_hosted_sync::SelfHostedSyncStatus,
   pub(crate) remote_hosts: HashMap<String, crate::storage::RemoteHostPresence>,
-  last_direct_stream_push_ms: HashMap<String, u64>,
+  pub(super) last_direct_stream_push_ms: HashMap<String, u64>,
+  pub(super) bot_auto_cursor: AtomicU64,
   read_model: read_model::ReadModelIndex,
 }
 
@@ -1143,6 +1152,10 @@ impl SessionManager {
         }
       }
     }
+    #[cfg(all(desktop, not(test)))]
+    if Self::ensure_default_bot_in_store(&mut loaded.store) {
+      startup_store_dirty = true;
+    }
     if startup_store_dirty && loaded.storage.error().is_none() {
       if let Err(error) = loaded.storage.save(&mut loaded.store, MessageWrites::Unchanged) {
         loaded.startup_notice = Some(error);
@@ -1296,6 +1309,7 @@ impl SessionManager {
         self_hosted_sync_status: Default::default(),
         remote_hosts: HashMap::new(),
         last_direct_stream_push_ms: HashMap::new(),
+        bot_auto_cursor: AtomicU64::new(0),
         read_model: read_model::ReadModelIndex::default(),
       }),
     }
@@ -3337,7 +3351,8 @@ impl SessionManager {
         .filter(|(k, entry)| {
           entry.paint_ready
             && entry.last_used_ms > 0
-            && now.saturating_sub(entry.last_used_ms) >= 30_000
+            && now.saturating_sub(entry.last_used_ms) >= 180_000
+            && !k.provider_id.is_gemini()
             && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
             && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
             && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3533,8 +3548,6 @@ impl SessionManager {
     if entry.visible.swap(false, Ordering::Relaxed) {
       if let Some(wv) = app.get_webview(&entry.webview_label) {
         let _ = wv.hide();
-        #[cfg(windows)]
-        platform::set_windows_webview_low_memory(&wv, true);
       }
       locked.manager_on_top.store(false, Ordering::Relaxed);
     }
@@ -3806,8 +3819,6 @@ impl SessionManager {
             size: tauri::PhysicalSize::new(right_phys, wv_height_phys).into(),
           });
           let _ = wv.show();
-          #[cfg(windows)]
-          platform::set_windows_webview_low_memory(&wv, false);
           entry.visible.store(true, Ordering::Relaxed);
         }
       } else if keep_group_offscreen_win {
@@ -3825,8 +3836,6 @@ impl SessionManager {
             size: tauri::PhysicalSize::new(park_w, park_h).into(),
           });
           let _ = wv.show();
-          #[cfg(windows)]
-          platform::set_windows_webview_low_memory(&wv, false);
           entry.visible.store(true, Ordering::Relaxed);
         }
       } else if !keep_visible {
@@ -3846,8 +3855,6 @@ impl SessionManager {
           }
           if entry.visible.swap(false, Ordering::Relaxed) {
             let _ = wv.hide();
-            #[cfg(windows)]
-            platform::set_windows_webview_low_memory(&wv, true);
           }
         }
       }
@@ -3878,8 +3885,6 @@ impl SessionManager {
               entry.visible.store(false, Ordering::Relaxed);
             }
             let _ = acc_wv.hide();
-            #[cfg(windows)]
-            platform::set_windows_webview_low_memory(&acc_wv, true);
             if locked.modal_active {
               if let Some(entry) = active_entry {
                 entry.frozen.store(true, Ordering::Relaxed);
@@ -3914,8 +3919,6 @@ impl SessionManager {
             #[cfg(target_os = "macos")]
             platform::apply_macos_webview_bottom_corners(&acc_wv, 19.0);
             let _ = acc_wv.show();
-            #[cfg(windows)]
-            platform::set_windows_webview_low_memory(&acc_wv, false);
             platform::raise_desktop_webview_to_front(&acc_wv);
             locked.manager_on_top.store(false, Ordering::Relaxed);
             if needs_unfreeze {
@@ -3976,8 +3979,6 @@ impl SessionManager {
           #[cfg(target_os = "macos")]
           platform::apply_macos_webview_bottom_corners(&wv, 14.0);
           let _ = wv.show();
-          #[cfg(windows)]
-          platform::set_windows_webview_low_memory(&wv, false);
           entry.visible.store(true, Ordering::Relaxed);
           platform::raise_desktop_webview_to_front(&wv);
           locked.manager_on_top.store(false, Ordering::Relaxed);
@@ -3993,8 +3994,6 @@ impl SessionManager {
           if entry.visible.swap(false, Ordering::Relaxed) {
             if let Some(wv) = app.get_webview(&entry.webview_label) {
               let _ = wv.hide();
-              #[cfg(windows)]
-              platform::set_windows_webview_low_memory(&wv, true);
             }
           }
         }

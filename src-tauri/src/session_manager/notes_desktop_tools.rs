@@ -2919,7 +2919,7 @@ impl SessionManager {
     #[cfg(desktop)]
     if provider_id.is_gemini() {
       if let Some(dir) = dot_profile_dir.parent().and_then(|p| p.parent()) {
-        super::muse_mcp::gemini::clear_cached_modes(dir, &uuid);
+        super::muse_mcp::gemini::clear_cached_modes_for_manager(self, dir, &uuid).await;
       }
     }
 

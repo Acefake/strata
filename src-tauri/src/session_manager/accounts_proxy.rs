@@ -1334,6 +1334,205 @@ impl SessionManager {
     Ok(results)
   }
 
+  pub async fn apply_fastest_proxy_nodes(
+    &self,
+    app: &AppHandle,
+    raw_pool_id: &str,
+    assignments: Vec<FastestProxyAssignment>,
+  ) -> Result<ManagerSnapshot, String> {
+    let pool_id = raw_pool_id.trim().to_string();
+    if pool_id.is_empty() {
+      return Err("请先保存代理池后再分配节点".to_string());
+    }
+    if assignments.is_empty() {
+      return Err("请至少选择 1 个账号".to_string());
+    }
+
+    let (prev_account_bindings, snap) = {
+      let mut locked = self.inner.lock().await;
+      if !locked.conflicts.is_empty() {
+        return Err("存在未解决的账号冲突，请先处理冲突后再修改代理配置".to_string());
+      }
+      let pool = locked
+        .store
+        .proxy_pools
+        .iter()
+        .find(|p| p.id == pool_id)
+        .cloned()
+        .ok_or_else(|| "未找到对应的代理池".to_string())?;
+
+      let mut valid_nodes: HashSet<String> = HashSet::new();
+      for n in &pool.subscription_nodes {
+        if n.enabled && !n.id.trim().is_empty() {
+          valid_nodes.insert(n.id.trim().to_string());
+        }
+      }
+      for raw in &pool.proxies {
+        if !raw.is_empty() {
+          valid_nodes.insert(format!("manual:{raw}"));
+        }
+      }
+
+      let mut seen_accounts: HashSet<(ProviderId, String)> = HashSet::new();
+      let mut validated: Vec<(ProviderId, String, String)> = Vec::with_capacity(assignments.len());
+      for item in assignments {
+        let pid = ProviderId::parse(&item.provider_id)
+          .ok_or_else(|| "包含无效的服务标识".to_string())?;
+        let uid = item.uuid.trim().to_string();
+        let nid = item.node_id.trim().to_string();
+        if uid.is_empty() {
+          continue;
+        }
+        if nid.is_empty() || !valid_nodes.contains(&nid) {
+          return Err("检测到未保存或已禁用的代理节点，请先保存代理池后重试".to_string());
+        }
+        if seen_accounts.insert((pid.clone(), uid.clone())) {
+          validated.push((pid, uid, nid));
+        }
+      }
+      if validated.is_empty() {
+        return Err("没有可应用的有效账号与节点".to_string());
+      }
+
+      let mut prev_account_bindings: Vec<(
+        ProviderId,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        Option<String>,
+      )> = Vec::new();
+      let mut evict_urls: Vec<Option<Url>> = Vec::new();
+      let mut affected_keys: Vec<AccountKey> = Vec::new();
+      let mut updated_count: usize = 0;
+
+      for (pid, uid, nid) in validated {
+        let old_eff = locked
+          .store
+          .accounts
+          .iter()
+          .find(|a| a.provider_id == pid && a.uuid == uid)
+          .and_then(|a| Self::resolve_account_effective_proxy(&locked.store, a).ok().flatten());
+
+        if let Some(acc) = locked
+          .store
+          .accounts
+          .iter_mut()
+          .find(|a| a.provider_id == pid && a.uuid == uid)
+        {
+          prev_account_bindings.push((
+            pid.clone(),
+            uid.clone(),
+            acc.proxy_pool_id.clone(),
+            acc.proxy_pool_node_id.clone(),
+            acc.proxy_url.clone(),
+            acc.proxy_via_relay,
+            acc.timezone.clone(),
+          ));
+          let changed = acc.proxy_pool_id.as_deref() != Some(pool_id.as_str())
+            || acc.proxy_pool_node_id.as_deref() != Some(nid.as_str())
+            || acc.proxy_url.is_some()
+            || acc.proxy_via_relay;
+          acc.proxy_pool_id = Some(pool_id.clone());
+          acc.proxy_pool_node_id = Some(nid);
+          acc.proxy_url = None;
+          acc.proxy_via_relay = false;
+          if acc.timezone.is_none() && pool.timezone.is_some() {
+            acc.timezone = pool.timezone.clone();
+          }
+          if changed {
+            evict_urls.push(old_eff);
+            affected_keys.push(AccountKey {
+              provider_id: pid,
+              uuid: uid,
+            });
+          }
+          updated_count += 1;
+        }
+      }
+
+      if updated_count == 0 {
+        return Err("未找到可更新的账号".to_string());
+      }
+
+      if let Err(err) = locked.persist_metadata() {
+        for (pid, uid, old_pool_id, old_node_id, old_proxy_url, old_via_relay, old_tz) in
+          prev_account_bindings
+        {
+          if let Some(acc) = locked
+            .store
+            .accounts
+            .iter_mut()
+            .find(|a| a.provider_id == pid && a.uuid == uid)
+          {
+            acc.proxy_pool_id = old_pool_id;
+            acc.proxy_pool_node_id = old_node_id;
+            acc.proxy_url = old_proxy_url;
+            acc.proxy_via_relay = old_via_relay;
+            acc.timezone = old_tz;
+          }
+        }
+        return Err(err);
+      }
+      self.mark_store_dirty();
+
+      for u in &evict_urls {
+        crate::protocol_client::evict_protocol_http_client(u.as_ref());
+      }
+      #[cfg(desktop)]
+      for key in &affected_keys {
+        locked.prewarm_failed.remove(key);
+        if let Some(entry) = locked.warm_pool.remove(key) {
+          Self::close_warm_entry(app, entry);
+        }
+      }
+
+      locked.notice = Some(format!(
+        "已为 {} 个账号按延迟错开分配最快代理节点",
+        updated_count
+      ));
+      let snap = Self::snapshot_from_locked(&locked);
+      (prev_account_bindings, snap)
+    };
+
+    if let Err(err) = self.sync_singbox_runtime(app).await {
+      let rollback_snap = {
+        let mut locked = self.inner.lock().await;
+        for (pid, uid, old_pool_id, old_node_id, old_proxy_url, old_via_relay, old_tz) in
+          prev_account_bindings
+        {
+          if let Some(acc) = locked
+            .store
+            .accounts
+            .iter_mut()
+            .find(|a| a.provider_id == pid && a.uuid == uid)
+          {
+            acc.proxy_pool_id = old_pool_id;
+            acc.proxy_pool_node_id = old_node_id;
+            acc.proxy_url = old_proxy_url;
+            acc.proxy_via_relay = old_via_relay;
+            acc.timezone = old_tz;
+          }
+        }
+        locked.persist_or_notify(MessageWrites::Unchanged);
+        Self::snapshot_from_locked(&locked)
+      };
+      let _ = self.sync_singbox_runtime(app).await;
+      self.emit_snapshot(app, &rollback_snap);
+      return Err(err);
+    }
+
+    #[cfg(desktop)]
+    {
+      let locked = self.inner.lock().await;
+      Self::sync_bound_pool_routes(&locked.store, &pool_id);
+    }
+
+    self.emit_snapshot(app, &snap);
+    Ok(snap)
+  }
+
   pub async fn check_accounts_proxy_health(
     &self,
     raw_provider: &str,
@@ -2390,7 +2589,7 @@ impl SessionManager {
     #[cfg(desktop)]
     if provider_id.is_gemini() {
       if let Some(dir) = profile_dir_for_dot.parent().and_then(|p| p.parent()) {
-        super::muse_mcp::gemini::clear_cached_modes(dir, &uuid);
+        super::muse_mcp::gemini::clear_cached_modes_for_manager(self, dir, &uuid).await;
       }
     }
 

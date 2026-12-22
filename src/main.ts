@@ -25,6 +25,10 @@ import {
   resolveGroupHeaderStatus,
   sliceGroupHeaderMembers,
 } from "./modules/chat/headerAvatar";
+import {
+  assignFastestNodesToAccounts,
+  pickFastestProxyNode,
+} from "./modules/proxy/fastestProxy";
 import { bindMessageTools, messageTools, reactionBadge } from "./ui/messageTools";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -302,6 +306,7 @@ type AccountDraft = {
   error?: string;
   saving?: boolean;
   proxyTesting?: boolean;
+  proxyPickingFastest?: boolean;
   proxyRotating?: boolean;
   proxyTestResult?: ProxyTestResult | null;
   confirmClear?: boolean;
@@ -440,6 +445,8 @@ type ModalMode =
       subError?: string;
       subTestMap?: Record<string, ProxyPoolSubLatency>;
       testing?: boolean;
+      assigningFastest?: boolean;
+      fastestNotice?: string | null;
       testResults?: ProxyPoolNodeTestResult[];
       saving?: boolean;
       error?: string;
@@ -1789,6 +1796,11 @@ const GROUP_SKILL_PRESETS: Array<Omit<GroupSharedSkill, "id" | "enabled">> = [
 
 const BUILTIN_BRAIN_AGENT_ID = "00000000-0000-4000-8000-000000000b01";
 const MOBILE_BRAIN_AGENT_ID = "00000000-0000-4000-8000-000000000b02";
+const DEFAULT_BOT_GROUP_ID = "00000000-0000-4000-8000-000000000b10";
+
+function isDefaultBotGroup(group: { id: string } | null | undefined): boolean {
+  return Boolean(group && group.id === DEFAULT_BOT_GROUP_ID);
+}
 
 const BRAIN_MODEL_PRESETS: Array<{
   presetId: string;
@@ -2401,8 +2413,7 @@ function requestCliModelsInBackground(command: string, workdir?: string | null, 
   const cleanCmd = command.trim();
   if (!cleanCmd) return;
   const key = cliModelsCacheKey(cleanCmd, workdir);
-  const existing = cliModelsCache.get(key);
-  if (!refresh && ((existing && existing.length > 0) || cliModelsInFlight.has(key))) return;
+  if (!refresh && (cliModelsCache.has(key) || cliModelsInFlight.has(key))) return;
   const failedAt = cliModelsFailedAt.get(key) ?? 0;
   if (!refresh && failedAt > 0 && Date.now() - failedAt < 4000) return;
   cliModelsInFlight.add(key);
@@ -2412,6 +2423,7 @@ function requestCliModelsInBackground(command: string, workdir?: string | null, 
     refresh,
   })
     .then((list) => {
+      cliModelsInFlight.delete(key);
       cliModelsFailedAt.delete(key);
       cliModelsCache.set(key, list);
       if (snapshot) {
@@ -2419,11 +2431,12 @@ function requestCliModelsInBackground(command: string, workdir?: string | null, 
       }
     })
     .catch((err) => {
+      cliModelsInFlight.delete(key);
       console.warn("[cli-models] list_local_cli_models failed:", err);
       cliModelsFailedAt.set(key, Date.now());
-    })
-    .finally(() => {
-      cliModelsInFlight.delete(key);
+      if (snapshot) {
+        rerenderPreservingScroll();
+      }
     });
 }
 
@@ -4004,7 +4017,7 @@ function renderGroupAvatarGrid(
 }
 
 function renderAppLogo(className: string): string {
-  return `<img class="${className}" src="/logos/diehao-jade.png" alt="" draggable="false" />`;
+  return `<img class="${className}" src="/logos/krew-logo.png" alt="" draggable="false" />`;
 }
 
 function normalizeCloudProviderUi(provider?: CloudSyncProvider | null): "self_hosted" | "webdav" {
@@ -4481,7 +4494,7 @@ function buildDefaultChatPlatformFilterPills(state: ManagerSnapshot): ChatFilter
   if (state.groupChats.length > 0 || !isMobilePlatform(state.platform)) {
     pills.push({
       id: "group",
-      label: t("群聊"),
+      label: t("Bot"),
       count: state.groupChats.length,
       hasUnread: state.groupChats.some((g) => getUnreadCount(unreadKeyForGroup(g.id)) > 0),
       hasAlert: state.groupChats.some((g) => groupHasNeedsAuth(g)),
@@ -4609,6 +4622,7 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
 
   if (effectiveFilter === "all" || effectiveFilter === "group") {
     for (const g of state.groupChats) {
+    const isDefaultBot = isDefaultBotGroup(g);
     const memberNames = g.members
       .map((m) => resolveMemberMeta(state, m).alias)
       .join(" ");
@@ -4627,11 +4641,13 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
         : lastMsg.media && lastMsg.media.length > 0
           ? t("{0}: [附件 {1}]", lastMsg.senderName || "AI", lastMsg.media.length)
           : t("{0} 位成员", g.members.length)
-      : t("{0} 位成员", g.members.length);
+      : isDefaultBot
+        ? getConfiguredLocalBrainSummary(state) || t("{0} 位成员", g.members.length)
+        : t("{0} 位成员", g.members.length);
     const active = viewMode === "groups" && state.activeGroupId === g.id;
     const needsAuth = groupHasNeedsAuth(g);
     const id = `group:${g.id}`;
-    const pinned = desktopPinnedIds.has(id);
+    const pinned = isDefaultBot || desktopPinnedIds.has(id);
     const unread = getUnreadCount(unreadKeyForGroup(g.id));
     const activityMs = lastMsg?.createdAtMs ?? 0;
 
@@ -4639,19 +4655,21 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
       id,
       pinned,
       active,
-      orderRank: 0,
+      orderRank: isDefaultBot ? -1 : 0,
       timeMs: lastTs,
       activityMs,
       html: `
-        <div class="wx-chat-row ${active ? "active" : ""} ${pinned ? "pinned" : ""}" data-select-group-id="${escapeHtml(g.id)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}" ${canDragChatRow(pinned) ? `draggable="true"` : ""}>
-          <div class="wx-chat-avatar wx-group-avatar-wrap">
-            ${renderGroupAvatarGrid(state, g)}
+        <div class="wx-chat-row ${isDefaultBot ? "brain-heading " : ""}${active ? "active" : ""} ${pinned ? "pinned" : ""}" data-select-group-id="${escapeHtml(g.id)}" data-chat-entry-id="${escapeHtml(id)}" data-chat-pinned="${pinned ? "1" : "0"}" ${!isDefaultBot && canDragChatRow(pinned) ? `draggable="true"` : ""}>
+          <div class="wx-chat-avatar ${isDefaultBot ? "wx-ext-avatar wx-brain-avatar" : "wx-group-avatar-wrap"}">
+            ${isDefaultBot
+              ? `<img src="/logos/brain.svg" alt="${tHtml("默认 Bot")}" draggable="false" />`
+              : renderGroupAvatarGrid(state, g)}
             ${unread > 0 ? renderUnreadBadgeHtml(unread) : needsAuth ? `<span class="wx-presence-dot offline" title="${tHtml("部分成员需重新认证")}">!</span>` : ""}
           </div>
           <div class="wx-chat-body">
             <div class="wx-chat-top">
               <button type="button" class="wx-chat-name" title="${escapeHtml(g.name)}">${escapeHtml(g.name)}</button>
-              <span class="wx-brand-tag group">${tHtml("群({0})", g.members.length)}</span>
+              <span class="wx-brand-tag group">${isDefaultBot ? tHtml("Bot") : tHtml("Bot({0})", g.members.length)}</span>
               <span class="wx-chat-time">${escapeHtml(formatShortTime(lastTs))}</span>
             </div>
             <div class="wx-chat-sub">
@@ -4850,8 +4868,8 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
 
   if (entries.length === 0 && searchHits.length === 0) {
     if (effectiveFilter === "group") {
-      return `<div class="wx-empty-col"><div class="wx-empty-text">${q ? tHtml("该分类下没有匹配的会话") : tHtml("还没有群聊")}</div>
-        <button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${ICON_PLUS}${tHtml("发起群聊")}</button></div>`;
+      return `<div class="wx-empty-col"><div class="wx-empty-text">${q ? tHtml("该分类下没有匹配的会话") : tHtml("还没有 Bot")}</div>
+        <button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${ICON_PLUS}${tHtml("新建 Bot")}</button></div>`;
     }
     if (effectiveFilter !== "all") {
       const filterProv = providerMap.get(effectiveFilter);
@@ -4867,9 +4885,9 @@ function renderDesktopChatsTab(state: ManagerSnapshot, query: string) {
     }
     return `
       <div class="wx-empty-col">
-        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : t("暂无账号或群聊")}</div>
+        <div class="wx-empty-text">${q ? t("未找到匹配的会话或聊天记录") : t("暂无账号或 Bot")}</div>
         <div class="wx-empty-actions">
-          <button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${tHtml("+ 发起群聊")}</button>
+          <button class="wx-pill-btn primary" data-desktop-quick-action="create-group" type="button">${tHtml("+ 新建 Bot")}</button>
           <button class="wx-pill-btn" data-desktop-quick-add="cue" type="button">${tHtml("+ 添加账号")}</button>
         </div>
       </div>
@@ -5050,9 +5068,9 @@ function renderDesktopContactsTab(
       <div class="wx-group-head" data-toggle-desktop-group="groups:all">
         <span class="wx-chevron">${groupsCollapsed ? ICON_CHEVRON_RIGHT : ICON_CHEVRON_DOWN}</span>
         <span class="wx-group-icon-pill group">${ICON_GROUP}</span>
-        <span class="wx-group-title">${tHtml("群聊")}</span>
+        <span class="wx-group-title">${tHtml("Bot")}</span>
         <span class="wx-group-count">${matchedGroups.length}</span>
-        <button class="wx-group-add-btn" data-desktop-quick-action="create-group" title="${tHtml("发起新群聊")}" type="button">${ICON_PLUS}</button>
+        <button class="wx-group-add-btn" data-desktop-quick-action="create-group" title="${tHtml("新建 Bot")}" type="button">${ICON_PLUS}</button>
       </div>
       ${
         groupsCollapsed
@@ -5060,7 +5078,7 @@ function renderDesktopContactsTab(
           : `<div class="wx-contact-items">
               ${
                 matchedGroups.length === 0
-                  ? `<div class="wx-contact-empty" data-desktop-quick-action="create-group">${tHtml("新建群聊")}</div>`
+                  ? `<div class="wx-contact-empty" data-desktop-quick-action="create-group">${tHtml("新建 Bot")}</div>`
                   : matchedGroups
                       .map((g) => {
                         const active = viewMode === "groups" && state.activeGroupId === g.id;
@@ -5213,20 +5231,23 @@ function chatRowActions(state: ManagerSnapshot, row: DOMStringMap): ChatAction[]
       document.querySelector(".wx-detail-drawer .wx-drawer-section-head")?.scrollIntoView({ block: "nearest" });
   };
   if (group) {
-    add("details", "查看群聊详情", () => details());
-    add("members", "编辑群名与成员", () => openEditGroupModal(group));
+    const defaultBot = isDefaultBotGroup(group);
+    add("details", "查看 Bot 详情", () => details());
+    add("members", "编辑名称与成员", () => openEditGroupModal(group));
     if (hasProExtensions()) add("tasks", "查看任务卡", () => details(true));
     if (group.messages.length) {
       add("export", "导出聊天记录 (MD)", () =>
-        exportConversationMarkdown(group.name + ".md", t("群聊：{0}", group.name), group.messages, "group:" + group.id), true);
-      add("clear", "清空群聊记录", async () => {
+        exportConversationMarkdown(group.name + ".md", t("Bot：{0}", group.name), group.messages, "group:" + group.id), true);
+      add("clear", "清空 Bot 记录", async () => {
         if (groupSending || group.messages.some(m => ["queued", "sending", "streaming", "waiting_approval"].includes(m.status)))
           return showInlineNotice(t("发送中…"));
-        if (window.confirm(t("确定清空群聊「{0}」的聊天记录？此操作无法撤销。", group.name)))
+        if (window.confirm(t("确定清空 Bot「{0}」的聊天记录？此操作无法撤销。", group.name)))
           await callCommand("clear_group_messages", { groupId: group.id });
       }, true, true);
     }
-    add("remove", "删除群聊", () => setModal({ kind: "delete-group", group }), !group.messages.length, true);
+    if (!defaultBot) {
+      add("remove", "删除 Bot", () => setModal({ kind: "delete-group", group }), !group.messages.length, true);
+    }
     return actions;
   }
   const name = account ? localizeAccountAlias(account.alias) : ext!.name;
@@ -5295,7 +5316,7 @@ function desktopColumn(state: ManagerSnapshot, provider: ProviderInfo) {
     extTab && extCtx
       ? extTab.searchPlaceholder(extCtx)
       : desktopTab === "chats"
-        ? chatPlatformFilter === "group" ? t("搜索群聊消息") : t("搜索会话、账号或群聊")
+        ? chatPlatformFilter === "group" ? t("搜索 Bot 消息") : t("搜索会话、账号或 Bot")
         : desktopTab === "contacts"
           ? t("搜索平台、账号或代理")
           : t("搜索标题、正文或标签");
@@ -5308,7 +5329,7 @@ function desktopColumn(state: ManagerSnapshot, provider: ProviderInfo) {
   } else if (desktopTab === "chats") {
     const effective = resolveEffectiveChatFilter(buildChatPlatformFilterPills(state));
     if (effective === "group") {
-      plusTitle = t("发起群聊");
+      plusTitle = t("新建 Bot");
     } else if (effective === "external") {
       plusTitle = t("管理 API / CLI 成员");
     } else if (effective !== "all") {
@@ -5350,7 +5371,9 @@ function renderDesktopDetailDrawer(
       null;
     if (!group) return "";
     const modeLabel =
-      group.workflowMode === "commander"
+      group.workflowMode === "auto"
+        ? t("自动调度")
+        : group.workflowMode === "commander"
         ? t("指挥官派活")
         : group.workflowMode === "review"
           ? t("串行交叉评审")
@@ -5482,14 +5505,14 @@ function renderDesktopDetailDrawer(
                  <div class="wx-drawer-context-box">${escapeHtml(group.sharedContext.trim())}</div>`
               : ""
           }
-          <div class="wx-drawer-section-title">${tHtml("群操作")}</div>
+          <div class="wx-drawer-section-title">${tHtml("Bot 操作")}</div>
           <div class="wx-drawer-actions">
-            <button id="drawer-group-edit-btn" class="wx-drawer-btn" type="button">${ICON_EDIT}${tHtml("编辑群名与成员")}</button>
+            <button id="drawer-group-edit-btn" class="wx-drawer-btn" type="button">${ICON_EDIT}${tHtml("编辑名称与成员")}</button>
             <button id="drawer-group-knowledge-btn" class="wx-drawer-btn" type="button">${ICON_BRAIN}${tHtml("配置共享上下文与技能")}</button>
-            <button class="wx-drawer-btn" data-desktop-pin-id="${escapeHtml(`group:${group.id}`)}" type="button">${desktopPinnedIds.has(`group:${group.id}`) ? uiIcons.ICON_UNPIN + t("取消置顶群聊") : ICON_THUMBTACK + t("置顶该群聊")}</button>
+            ${!isDefaultBotGroup(group) ? `<button class="wx-drawer-btn" data-desktop-pin-id="${escapeHtml(`group:${group.id}`)}" type="button">${desktopPinnedIds.has(`group:${group.id}`) ? uiIcons.ICON_UNPIN + t("取消置顶 Bot") : ICON_THUMBTACK + t("置顶该 Bot")}</button>` : ""}
             <button id="drawer-group-export-btn" class="wx-drawer-btn" type="button" ${group.messages.length === 0 ? "disabled" : ""}>${ICON_UPDATE}${tHtml("导出聊天记录 (MD)")}</button>
-            <button id="drawer-group-clear-btn" class="wx-drawer-btn" type="button" ${group.messages.length === 0 ? "disabled" : ""}>${uiIcons.ICON_CLEAR}${tHtml("清空群聊记录")}</button>
-            <button id="drawer-group-delete-btn" class="wx-drawer-btn danger" type="button">${ICON_TRASH}${tHtml("删除群聊")}</button>
+            <button id="drawer-group-clear-btn" class="wx-drawer-btn" type="button" ${group.messages.length === 0 ? "disabled" : ""}>${uiIcons.ICON_CLEAR}${tHtml("清空 Bot 记录")}</button>
+            ${!isDefaultBotGroup(group) ? `<button id="drawer-group-delete-btn" class="wx-drawer-btn danger" type="button">${ICON_TRASH}${tHtml("删除 Bot")}</button>` : ""}
           </div>
         </div>
       </aside>
@@ -6187,6 +6210,7 @@ function getLocalBrainPrimaryTarget(state: ManagerSnapshot) {
 }
 
 function buildVirtualLocalBrainAgent(state: ManagerSnapshot): ExternalAgentRecord | null {
+  if (!isMobilePlatform(state.platform)) return null;
   const channelId = getLocalBrainChannelId(state);
   if ((state.externalAgents ?? []).some((e) => e.id === channelId)) {
     return null;
@@ -6225,7 +6249,10 @@ function buildVirtualLocalBrainAgent(state: ManagerSnapshot): ExternalAgentRecor
 }
 
 function getDirectListExternalAgents(state: ManagerSnapshot): ExternalAgentRecord[] {
-  const list = [...(state.externalAgents ?? [])];
+  const isDesktop = !isMobilePlatform(state.platform);
+  const list = (state.externalAgents ?? []).filter((ext) =>
+    !(isDesktop && ext.id === BUILTIN_BRAIN_AGENT_ID && !getRemoteHostStatus(state, ext).isRemote)
+  );
   const virtualBrain = buildVirtualLocalBrainAgent(state);
   if (virtualBrain) {
     list.unshift(virtualBrain);
@@ -7435,12 +7462,15 @@ async function runDownloadAndInstall(): Promise<void> {
 }
 
 function isModalCloseBlocked(m: ModalMode): boolean {
-  if (m.kind === "proxy-pool") return Boolean(m.saving || m.testing || m.subFetching || m.relaySaving);
+  if (m.kind === "proxy-pool") {
+    return Boolean(m.saving || m.testing || m.subFetching || m.relaySaving || m.assigningFastest);
+  }
   if (m.kind === "none") return false;
   if (updatePageVisible(m) && updateState.installing) return true;
+  if (m.kind === "add" || m.kind === "rename") {
+    return Boolean(m.saving || m.proxyPickingFastest);
+  }
   if (
-    m.kind === "add" ||
-    m.kind === "rename" ||
     m.kind === "group" ||
     m.kind === "group-knowledge" ||
     m.kind === "brain" ||
@@ -7744,6 +7774,7 @@ async function callCommand(
     } catch (err) {
       if (myGen === navSwitchGen && prevSnap) {
         snapshot = { ...prevSnap, notice: String(err) };
+        syncViewModeFromSnapshot(snapshot);
       }
       return false;
     } finally {
@@ -7918,7 +7949,7 @@ function renderUpdateModal(inSettings = false): string {
         <div class="about-product">
           ${renderAppLogo("about-logo")}
           <div class="about-identity">
-            <div><strong>${tHtml("叠境 Strata")}</strong> <span>v${escapeHtml(curVer)}</span></div>
+            <div><strong>${tHtml("群灵 Krew")}</strong> <span>v${escapeHtml(curVer)}</span></div>
             <div role="status">${escapeHtml(status)}</div>
           </div>
           <div class="about-actions">${primaryBtn}${!canInstall || updateState.error ? checkBtn : ""}</div>
@@ -7939,7 +7970,7 @@ function renderUpdateModal(inSettings = false): string {
         ${preference(downloadKey, "发现新版本时尝试自动下载更新", supportsUpdateCache())}
         ${preference(changelogKey, "更新版本后的首次启动时显示更新日志")}
       </div>
-      <h3 class="settings-group-title">${tHtml("关于叠境")}</h3>
+      <h3 class="settings-group-title">${tHtml("关于群灵")}</h3>
       <div class="about-card about-info">
         <div class="about-links">
           ${link("", uiIcons.ICON_GLOBE, "项目主页")}
@@ -9106,7 +9137,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${supportsProxy ? `
             ${pools.length > 0 ? `
               <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（绑定代理池或使用独立代理）")}</label>
-              <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
+              <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting || accountModal.proxyPickingFastest ? "disabled" : ""}>
                 <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用代理池（独立代理 / 系统直连）")}</option>
                 ${pools
                   .map(
@@ -9121,7 +9152,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 ? `
                   <label class="modal-desc" for="modal-proxy-pool-node-select">${tHtml("指定节点（默认按账号分配）")}</label>
                   <div class="proxy-input-row">
-                    <select id="modal-proxy-pool-node-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
+                    <select id="modal-proxy-pool-node-select" class="modal-input modal-select" ${saving || proxyTesting || accountModal.proxyPickingFastest ? "disabled" : ""}>
                       <option value="" ${!accountModal.proxyPoolNodeIdDraft ? "selected" : ""}>${tHtml("自动分配（故障自动切换）")}</option>
                       ${poolNodeOptions
                         .map(
@@ -9130,8 +9161,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                         )
                         .join("")}
                     </select>
-                    ${!creating && hasSessionTemplate ? `<button id="proxy-rotate-session-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyRotating ? t("切换中...") : t("换 IP")}</button>` : ""}
-                    <button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || proxyRotating ? "disabled" : ""}>${proxyTesting ? t("探测中...") : t("测速查IP")}</button>
+                    <button id="proxy-pick-fastest-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || accountModal.proxyPickingFastest || proxyRotating ? "disabled" : ""}>${accountModal.proxyPickingFastest ? t("选最快中...") : t("选最快")}</button>
+                    ${!creating && hasSessionTemplate ? `<button id="proxy-rotate-session-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || accountModal.proxyPickingFastest || proxyRotating ? "disabled" : ""}>${proxyRotating ? t("切换中...") : t("换 IP")}</button>` : ""}
+                    <button id="proxy-test-btn" class="btn mini-test-btn" type="button" ${saving || proxyTesting || accountModal.proxyPickingFastest || proxyRotating ? "disabled" : ""}>${proxyTesting ? t("探测中...") : t("测速查IP")}</button>
                   </div>
                 `
                 : `
@@ -9393,10 +9425,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card group-modal-card">
-          <div class="modal-title">${editing ? t("编辑「{0}」", escapeHtml(gModal.group!.name)) : t("创建群聊")}</div>
-          <input id="modal-group-name-input" class="modal-input" maxlength="32" placeholder="${tHtml("群聊名称（如：产品头脑风暴）")}" aria-label="${tHtml("群聊名称")}" value="${escapeHtml(gModal.nameDraft)}" ${saving ? "disabled" : ""} />
+          <div class="modal-title">${editing ? t("编辑「{0}」", escapeHtml(gModal.group!.name)) : t("创建 Bot")}</div>
+          <input id="modal-group-name-input" class="modal-input" maxlength="32" placeholder="${tHtml("Bot 名称（如：产品头脑风暴）")}" aria-label="${tHtml("Bot 名称")}" value="${escapeHtml(gModal.nameDraft)}" ${saving ? "disabled" : ""} />
           <div class="group-picker-head-row">
-            <div class="modal-desc">${tHtml("选择参与群聊的网页账号或 API / CLI 成员")}</div>
+            <div class="modal-desc">${tHtml("选择该 Bot 使用的网页账号或 API / CLI 成员")}</div>
             <button id="open-external-agents-from-group-btn" class="mini-btn primary-text" type="button" ${saving ? "disabled" : ""}>${tHtml("+ 管理 API/CLI")}</button>
           </div>
           <div class="group-member-picker">
@@ -9406,7 +9438,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${gModal.error ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(gModal.error))}</div>` : ""}
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
-            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving || gModal.selectedMembers.length === 0 ? "disabled" : ""}>${saving ? (editing ? t("保存中...") : t("创建中...")) : (editing ? t("保存") : t("创建群聊"))}</button>
+            <button id="modal-confirm-btn" class="btn primary" type="button" ${saving || gModal.selectedMembers.length === 0 ? "disabled" : ""}>${saving ? (editing ? t("保存中...") : t("创建中...")) : (editing ? t("保存") : t("创建 Bot"))}</button>
           </div>
         </div>
       </div>
@@ -10467,8 +10499,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card">
-          <div class="modal-title">${tHtml("删除群聊「{0}」", escapeHtml(modal.group.name))}</div>
-          <div class="modal-desc">${tHtml("将删除该群聊及本地群聊记录。各成员账号与原生网页历史不受影响。")}</div>
+          <div class="modal-title">${tHtml("删除 Bot「{0}」", escapeHtml(modal.group.name))}</div>
+          <div class="modal-desc">${tHtml("将删除该 Bot 及本地记录。各成员账号与原生网页历史不受影响。")}</div>
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认删除")}</button>
@@ -10483,7 +10515,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const saving = Boolean(ppModal.saving || ppModal.relaySaving);
     const testing = Boolean(ppModal.testing);
     const subFetching = Boolean(ppModal.subFetching);
-    const busyPool = saving || testing || subFetching;
+    const busyPool = saving || testing || subFetching || Boolean(ppModal.assigningFastest);
     const editing = Boolean(ppModal.poolId);
     const poolAccounts = state.accounts;
     const providerMap = new Map(state.providers.map(p => [p.id, p]));
@@ -10713,11 +10745,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <div class="pool-label-row">
                 <span class="modal-desc">${tHtml("绑定账号（{0}/{1}）", ppModal.selectedAccounts.length, poolAccounts.length)}</span>
                 <div class="pool-quick-actions">
-                  <button id="pool-select-all-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("全选")}</button>
-                  <button id="pool-select-unassigned-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("仅未配代理")}</button>
-                  <button id="pool-clear-select-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("清空")}</button>
+                  <button id="pool-assign-fastest-btn" class="mini-link-btn" type="button" title="${escapeHtml(ppModal.poolId ? t("测速全部节点并按延迟错开分配给勾选账号") : t("请先保存代理池后再一键分配"))}" ${busyPool || !ppModal.poolId || ppModal.selectedAccounts.length === 0 ? "disabled" : ""}>${ppModal.assigningFastest ? tHtml("分配中...") : tHtml("选最快分配")}</button>
+                  <button id="pool-select-all-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("全选")}</button>
+                  <button id="pool-select-unassigned-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("仅未配代理")}</button>
+                  <button id="pool-clear-select-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("清空")}</button>
                 </div>
               </div>
+              ${ppModal.fastestNotice ? `<div class="sync-summary-box">${escapeHtml(ppModal.fastestNotice)}</div>` : ""}
               <div class="pool-account-list">
                 ${
                   poolAccounts.length === 0
@@ -10747,7 +10781,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                 : "";
                           return `
                             <label class="pool-account-item ${checked ? "checked" : ""}">
-                              <input type="checkbox" data-pool-account-provider="${escapeHtml(acc.providerId)}" data-pool-account-uuid="${escapeHtml(acc.uuid)}" ${checked ? "checked" : ""} ${saving ? "disabled" : ""} />
+                              <input type="checkbox" data-pool-account-provider="${escapeHtml(acc.providerId)}" data-pool-account-uuid="${escapeHtml(acc.uuid)}" ${checked ? "checked" : ""} ${busyPool ? "disabled" : ""} />
                               <span class="pool-account-logo" role="img" title="${platformName}" aria-label="${platformName}">
                                 ${platform ? renderProviderLogo(platform) : ICON_PROXY_STATUS}
                               </span>
@@ -11342,7 +11376,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     }
     for (const grp of state.groupChats) {
       if (!q || grp.name.toLowerCase().includes(q)) {
-        items.push({ label: grp.name, tag: t("群聊"), action: "select-group", payload: grp.id });
+        items.push({ label: grp.name, tag: t("Bot"), action: "select-group", payload: grp.id });
       }
     }
     const quickCmds: Array<{ label: string; tag: string; action: string }> = [
@@ -11365,7 +11399,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card cmd-palette-card">
           <div class="modal-title">${tHtml("打开快速命令与搜索")}</div>
-          <input id="cmd-palette-input" class="modal-input" placeholder="${tHtml("搜索账号、群聊或命令")}" value="${escapeHtml(modal.query)}" autocomplete="off" />
+          <input id="cmd-palette-input" class="modal-input" placeholder="${tHtml("搜索账号、Bot 或命令")}" value="${escapeHtml(modal.query)}" autocomplete="off" />
           <div class="cmd-palette-list">
             ${
               items.length === 0
@@ -13328,7 +13362,7 @@ function renderExternalDirectStageCard(
   if (ext.kind === "local_cli" && !remoteSt.isRemote && !isMobilePlatform(state.platform)) {
     const cacheKey = cliModelsCacheKey(ext.command, ext.workdir);
     const cachedModels = cliModelsCache.get(cacheKey);
-    if (!cachedModels || cachedModels.length === 0) {
+    if (!cliModelsCache.has(cacheKey)) {
       requestCliModelsInBackground(ext.command, ext.workdir, false);
     }
     const allCliAgents = (state.externalAgents ?? []).filter((a) => a.kind === "local_cli");
@@ -15162,10 +15196,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
       <main class="right-placeholder">
         <div class="stage-card">
           <div class="stage-logo-tile group-stage-icon">${ICON_GROUP}</div>
-          <div class="placeholder-title">${tHtml("新建群聊")}</div>
-          <div class="placeholder-desc">${tHtml("选择网页账号、API 或 CLI 成员，开始群聊。")}</div>
+          <div class="placeholder-title">${tHtml("新建 Bot")}</div>
+          <div class="placeholder-desc">${tHtml("选择账号池与协作模式，开始使用 Bot。")}</div>
           <div class="stage-card-actions">
-            <button id="stage-create-group-btn" class="btn primary" type="button">${tHtml("+ 创建群聊")}</button>
+            <button id="stage-create-group-btn" class="btn primary" type="button">${tHtml("+ 新建 Bot")}</button>
           </div>
         </div>
       </main>
@@ -15499,7 +15533,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
   const desktopWorkflow = isMobile ? "" : `
             <div class="wx-workflow-options">
               <div class="workflow-mode-group compact">
-                ${choices("workflow-mode-btn", "workflow-mode", workflowMode, { parallel: "并行", review: "评审", a2a_relay: "接力", commander: "指挥官" })}
+                ${choices("workflow-mode-btn", "workflow-mode", workflowMode, { auto: "自动", parallel: "并行", review: "评审", a2a_relay: "接力", commander: "指挥官" })}
               </div>
               ${commanderSelectHtml}
               ${
@@ -15578,7 +15612,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
         <div class="group-workflow-bar">
           <div class="workflow-mode-group">
             <span class="workflow-label">${tHtml("模式")}</span>
-            ${choices("workflow-mode-btn", "workflow-mode", workflowMode, { parallel: "并行", review: "评审流", a2a_relay: "A2A接力", commander: "指挥官" })}
+            ${choices("workflow-mode-btn", "workflow-mode", workflowMode, { auto: "自动", parallel: "并行", review: "评审流", a2a_relay: "A2A接力", commander: "指挥官" })}
           </div>
           ${commanderSelectHtml}
           ${workflowMode === "a2a_relay" || workflowMode === "commander" ? `
@@ -15913,21 +15947,20 @@ function render(): void {
         back: () => selectWorkspaceTab("chats"),
         draft: async (prompt, frames) => {
           if (!snapshot) throw Error("工作区尚未就绪");
-          const uuid = getLocalBrainChannelId(snapshot);
-          const key = "api:" + uuid;
-          if (!getConfiguredLocalBrainKeys(snapshot).length) {
+          const targetBot = snapshot.groupChats.find((g) => g.id === DEFAULT_BOT_GROUP_ID) ?? snapshot.groupChats[0];
+          if (!targetBot || targetBot.members.length === 0) {
             await openBrainModal("model");
-            throw Error("请先在模型与调度中选择账号");
+            throw Error("请先在模型与调度或默认 Bot 中选择账号");
           }
-          if (cueDirectSending || switchingTopicKey || loadingDirectAttachments.has(key)) throw Error("请等待当前对话处理完成");
-          if ((directAttachedFiles[key]?.length || 0) + frames.length > 6) throw Error("内置大脑已有附件，请先处理原草稿");
+          const gid = targetBot.id;
+          if (groupSending) throw Error("请等待当前对话处理完成");
+          if ((groupAttachedFiles[gid]?.length || 0) + frames.length > 6) throw Error("默认 Bot 已有附件，请先处理原草稿");
           const generation = navSwitchGen + 1;
-          const ok = await callCommand("switch_account", {providerId: "api", uuid});
-          if (!ok || generation !== navSwitchGen || desktopTab !== "operations") throw Error("未能切换到内置大脑");
-          cueDirectDrafts[key] = [cueDirectDrafts[key], prompt].filter(Boolean).join("\n\n");
-          directAttachedFiles[key] = [...(directAttachedFiles[key] ?? []), ...frames];
-          cueStageError = "";
-          viewMode = "provider";
+          const ok = await callCommand("select_group_chat", { groupId: gid });
+          if (!ok || generation !== navSwitchGen || desktopTab !== "operations") throw Error("未能切换到默认 Bot");
+          groupDrafts[gid] = [groupDrafts[gid], prompt].filter(Boolean).join("\n\n");
+          groupAttachedFiles[gid] = [...(groupAttachedFiles[gid] ?? []), ...frames];
+          viewMode = "groups";
           setChatPlatformFilter("all");
           selectWorkspaceTab("chats");
         },
@@ -18069,6 +18102,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   }, options);
 
   if (isGroupsView) {
+  document.querySelectorAll<HTMLDetailsElement>("details[data-subdispatch-key]").forEach((el) => {
+    el.addEventListener("toggle", () => {
+      const key = el.dataset.subdispatchKey;
+      if (key) expandedSubdispatchFolds.set(key, el.open);
+    }, messageBindings.forTarget(el));
+  });
+
   document.querySelectorAll<HTMLButtonElement>("[data-pin-msg-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       if (modal.kind !== "none" || !state.activeGroupId) return;
@@ -21034,6 +21074,126 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     }, options);
 
+    document.querySelector("#pool-assign-fastest-btn")?.addEventListener("click", async () => {
+      const cur = modal;
+      if (
+        cur.kind !== "proxy-pool" ||
+        !cur.poolId ||
+        cur.saving ||
+        cur.testing ||
+        cur.subFetching ||
+        cur.assigningFastest
+      ) {
+        return;
+      }
+      if (cur.selectedAccounts.length === 0) {
+        cur.error = t("请先勾选至少 1 个需要分配节点的账号");
+        render();
+        return;
+      }
+      const manualLines = cur.proxiesDraft
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter((s) => s && !s.startsWith("#"));
+      const enabledSubNodes = cur.subNodes.filter((n) => n.enabled);
+      const savedPool = (state.proxyPools ?? []).find((p) => p.id === cur.poolId);
+      if (!savedPool) {
+        cur.error = t("请先保存代理池后再一键分配");
+        render();
+        return;
+      }
+      const savedManual = (savedPool.proxies ?? []).map((s) => s.trim()).filter(Boolean);
+      const savedEnabledSubIds = (savedPool.subscriptionNodes ?? [])
+        .filter((n) => n.enabled)
+        .map((n) => n.id)
+        .sort()
+        .join(",");
+      const draftEnabledSubIds = enabledSubNodes.map((n) => n.id).sort().join(",");
+      const manualChanged =
+        manualLines.length !== savedManual.length ||
+        manualLines.some((line, idx) => line !== savedManual[idx]);
+      if (manualChanged || draftEnabledSubIds !== savedEnabledSubIds) {
+        cur.error = t("代理池节点有未保存修改，请先点击「保存并应用」后再一键分配");
+        render();
+        return;
+      }
+      if (manualLines.length === 0 && enabledSubNodes.length === 0) {
+        cur.error = t("当前代理池没有可用节点，请先添加或勾选节点");
+        render();
+        return;
+      }
+      const targetProviderId = resolveProxyPoolTestProviderId(
+        cur.selectedAccounts,
+        provider.id,
+        enabledSubNodes.length > 0,
+        state.providers
+      );
+      cur.assigningFastest = true;
+      cur.error = undefined;
+      cur.subError = undefined;
+      cur.fastestNotice = null;
+      render();
+      try {
+        const res = await invoke<ProxyPoolNodeTestResult[]>("test_proxy_pool", {
+          providerId: targetProviderId,
+          rawProxies: manualLines,
+          subscriptionNodes: enabledSubNodes.length > 0 ? cur.subNodes : null,
+          bypassTun: cur.bypassTunDraft,
+          enableIpv6: cur.relayEnableIpv6Draft,
+        });
+        if (modal !== cur) return;
+        const nextSubMap: Record<string, ProxyPoolSubLatency> = { ...(cur.subTestMap ?? {}) };
+        const manualRes: ProxyPoolNodeTestResult[] = [];
+        for (const r of res) {
+          if (r.nodeId) {
+            nextSubMap[r.nodeId] = { ok: r.ok, latencyMs: r.latencyMs, message: r.message };
+          } else {
+            manualRes.push(r);
+          }
+        }
+        cur.subTestMap = nextSubMap;
+        if (manualRes.length > 0) {
+          cur.testResults = manualRes;
+        }
+        const assignments = assignFastestNodesToAccounts(cur.selectedAccounts, res);
+        if (assignments.length === 0) {
+          cur.error = t("未测出可用代理节点，未修改任何账号配置");
+          return;
+        }
+        const nextSnap = await invoke<ManagerSnapshot>("apply_fastest_proxy_nodes", {
+          poolId: cur.poolId,
+          assignments: assignments.map((a) => ({
+            providerId: a.providerId,
+            uuid: a.uuid,
+            nodeId: a.nodeId,
+          })),
+        });
+        snapshot = nextSnap;
+        if (modal === cur) {
+          const minMs = Math.min(...assignments.map((a) => a.latencyMs));
+          const distinctCount = new Set(assignments.map((a) => a.nodeId)).size;
+          cur.fastestNotice = t(
+            "已为 {0} 个账号错开分配 {1} 个最快节点（最低 {2}ms）",
+            assignments.length,
+            distinctCount,
+            minMs
+          );
+        }
+      } catch (err) {
+        if (modal === cur) {
+          cur.error = String(err);
+        }
+      } finally {
+        if (modal === cur) {
+          cur.assigningFastest = false;
+          render();
+          if (cur.error) {
+            document.querySelector("#modal-error-box")?.scrollIntoView({ block: "nearest" });
+          }
+        }
+      }
+    }, options);
+
     document.querySelector("#pool-delete-btn")?.addEventListener("click", async () => {
       if (modal.kind !== "proxy-pool" || !modal.poolId || isModalCloseBlocked(modal)) return;
       const target = state.proxyPools?.find(pool => pool.id === poolDraft.poolId);
@@ -22847,10 +23007,75 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   }, options);
 
+  document.querySelector("#proxy-pick-fastest-btn")?.addEventListener("click", async () => {
+    const currentModal = modal;
+    if (currentModal.kind !== "add" && currentModal.kind !== "rename") return;
+    if (currentModal.saving || currentModal.proxyTesting || currentModal.proxyPickingFastest) return;
+    const poolId = currentModal.proxyPoolIdDraft.trim();
+    const targetPool = (state.proxyPools ?? []).find((pl) => pl.id === poolId);
+    if (!targetPool) return;
+    const pid =
+      currentModal.kind === "add" ? currentModal.providerId : currentModal.account.providerId;
+    const manualLines = (targetPool.proxies ?? [])
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith("#"));
+    const subNodes = targetPool.subscriptionNodes ?? [];
+    const hasSub = subNodes.some((n) => n.enabled);
+    if (manualLines.length === 0 && !hasSub) {
+      currentModal.error = t("当前代理池没有可用节点");
+      render();
+      return;
+    }
+    currentModal.proxyPickingFastest = true;
+    currentModal.proxyTestResult = null;
+    currentModal.error = undefined;
+    render();
+    try {
+      const res = await invoke<ProxyPoolNodeTestResult[]>("test_proxy_pool", {
+        providerId: pid,
+        rawProxies: manualLines,
+        subscriptionNodes: hasSub ? subNodes : null,
+        bypassTun: targetPool.bypassTun ?? true,
+        enableIpv6: state.settings.relayProxy?.enableIpv6 ?? false,
+      });
+      if (modal !== currentModal) return;
+      const fastest = pickFastestProxyNode(res);
+      if (!fastest) {
+        currentModal.proxyTestResult = {
+          ok: false,
+          statusCode: null,
+          latencyMs: 0,
+          targetHost: targetPool.name,
+          usedProxy: false,
+          message: t("未测出可用节点，请检查代理池配置"),
+        };
+      } else {
+        currentModal.proxyPoolNodeIdDraft = fastest.nodeId;
+        currentModal.proxyTestResult = {
+          ok: true,
+          statusCode: 200,
+          latencyMs: fastest.latencyMs,
+          targetHost: targetPool.name,
+          usedProxy: true,
+          message: t("已自动选中最快节点：{0}", fastest.label),
+        };
+      }
+    } catch (err) {
+      if (modal === currentModal) {
+        currentModal.error = String(err);
+      }
+    } finally {
+      currentModal.proxyPickingFastest = false;
+      if (modal === currentModal) {
+        render();
+      }
+    }
+  }, options);
+
   document.querySelector("#proxy-test-btn")?.addEventListener("click", async () => {
     const currentModal = modal;
     if (currentModal.kind !== "add" && currentModal.kind !== "rename") return;
-    if (currentModal.saving || currentModal.proxyTesting) return;
+    if (currentModal.saving || currentModal.proxyTesting || currentModal.proxyPickingFastest) return;
     const pid =
       currentModal.kind === "add" ? currentModal.providerId : currentModal.account.providerId;
     currentModal.proxyTesting = true;

@@ -49,6 +49,124 @@ fn operations_dir(view: &tauri::Webview) -> Result<std::path::PathBuf, String> {
 }
 
 #[cfg(desktop)]
+fn python_supports_310(exe: &std::ffi::OsStr) -> bool {
+  let mut cmd = std::process::Command::new(exe);
+  #[cfg(windows)]
+  {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+  }
+  cmd
+    .args([
+      "-c",
+      "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .status()
+    .is_ok_and(|s| s.success())
+}
+
+#[cfg(desktop)]
+fn resolve_python(root: &std::path::Path) -> std::ffi::OsString {
+  if let Some(env_py) = std::env::var_os("YYBOX_PYTHON").filter(|v| !v.is_empty()) {
+    return env_py;
+  }
+  let embedded = root.join(if cfg!(windows) {
+    "runtime/python/python.exe"
+  } else {
+    "runtime/python/bin/python3.12"
+  });
+  if embedded.is_file() {
+    return embedded.into_os_string();
+  }
+  static SYSTEM_PYTHON: std::sync::OnceLock<std::ffi::OsString> = std::sync::OnceLock::new();
+  SYSTEM_PYTHON
+    .get_or_init(|| {
+      #[cfg(windows)]
+      {
+        let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+        let mut seen = std::collections::HashSet::<String>::new();
+        let mut push_unique = |p: std::path::PathBuf| {
+          if p.is_file() {
+            let key = p.to_string_lossy().to_ascii_lowercase();
+            if seen.insert(key) {
+              candidates.push(p);
+            }
+          }
+        };
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+          push_unique(dir.join("python.exe"));
+          push_unique(dir.join("python3.exe"));
+        }
+        let mut extra_dirs: Vec<std::path::PathBuf> = Vec::new();
+        let mut scan_roots = Vec::new();
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+          scan_roots.push(std::path::PathBuf::from(local_app).join("Programs").join("Python"));
+        }
+        scan_roots.push(std::path::PathBuf::from(r"C:\"));
+        for scan_root in scan_roots {
+          let Ok(entries) = std::fs::read_dir(scan_root) else {
+            continue;
+          };
+          for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("Python3") && entry.path().is_dir() {
+              extra_dirs.push(entry.path());
+            }
+          }
+        }
+        extra_dirs.sort_by(|a, b| {
+          let parse_minor = |p: &std::path::Path| -> u32 {
+            let name = p
+              .file_name()
+              .map(|n| n.to_string_lossy().to_string())
+              .unwrap_or_default();
+            let digits: String = name
+              .strip_prefix("Python3")
+              .unwrap_or_default()
+              .chars()
+              .take_while(|c| c.is_ascii_digit())
+              .collect();
+            digits.parse::<u32>().unwrap_or(0)
+          };
+          parse_minor(b)
+            .cmp(&parse_minor(a))
+            .then_with(|| b.file_name().cmp(&a.file_name()))
+        });
+        for dir in extra_dirs {
+          push_unique(dir.join("python.exe"));
+        }
+        for cand in candidates {
+          if python_supports_310(cand.as_os_str()) {
+            return cand.into_os_string();
+          }
+        }
+        std::ffi::OsString::from("python")
+      }
+      #[cfg(not(windows))]
+      {
+        for cand in [
+          "python3",
+          "/opt/homebrew/bin/python3",
+          "/usr/local/bin/python3",
+          "python3.12",
+          "python3.11",
+          "python3.10",
+        ] {
+          let os = std::ffi::OsStr::new(cand);
+          if python_supports_310(os) {
+            return os.to_os_string();
+          }
+        }
+        std::ffi::OsString::from("python3")
+      }
+    })
+    .clone()
+}
+
+#[cfg(desktop)]
 fn background(
   root: &std::path::Path,
   program: impl AsRef<std::ffi::OsStr>,
@@ -61,6 +179,7 @@ fn background(
   }
   cmd
     .env("STRATA_OPERATIONS", root)
+    .env("YYBOX_PYTHON", resolve_python(root))
     .env("PATH", media_path(root));
   cmd
 }
@@ -137,20 +256,7 @@ pub async fn analyze_operations_media(
     };
     let root = operations_dir(&webview)?;
     tauri::async_runtime::spawn_blocking(move || {
-      let python = std::env::var_os("YYBOX_PYTHON").unwrap_or_else(|| {
-        let embedded = root.join(if cfg!(windows) {
-          "runtime/python/python.exe"
-        } else {
-          "runtime/python/bin/python3.12"
-        });
-        if embedded.is_file() {
-          embedded.into_os_string()
-        } else if cfg!(windows) {
-          "python".into()
-        } else {
-          "python3".into()
-        }
-      });
+      let python = resolve_python(&root);
       let mut child = background(&root, python)
         .args([
           "-I",
@@ -358,7 +464,7 @@ pub mod studio {
     let can_retry_after_exit = matches!(op.as_str(), "load" | "services" | "thumbnail");
     for attempt in 0..2 {
       let (tx, rx) = mpsc::channel();
-      let reused = {
+      let (reused, worker_input) = {
         let mut slot = WORKER.lock().unwrap();
         let needs_spawn = slot
           .as_ref()
@@ -373,12 +479,13 @@ pub mod studio {
         if let Err(e) = send(&worker.input, &json!({"id":id,"op":op,"data":data})) {
           worker.pending.lock().unwrap().remove(&id);
           if !needs_spawn && attempt == 0 {
+            worker.input.lock().unwrap().take();
             *slot = None;
             continue;
           }
           return Err(e);
         }
-        !needs_spawn
+        (!needs_spawn, Arc::clone(&worker.input))
       };
       match rx.recv() {
         Ok(reply) => {
@@ -389,7 +496,12 @@ pub mod studio {
         }
         Err(_) if reused && can_retry_after_exit && attempt == 0 => {
           let mut slot = WORKER.lock().unwrap();
-          *slot = None;
+          if slot.as_ref().is_some_and(|w| Arc::ptr_eq(&w.input, &worker_input)) {
+            if let Some(w) = slot.as_ref() {
+              w.input.lock().unwrap().take();
+            }
+            *slot = None;
+          }
           continue;
         }
         Err(_) => return Err("运营后台已退出，提交状态请先到平台核实".to_string()),

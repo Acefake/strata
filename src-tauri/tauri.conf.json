@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "叠境 Strata",
+  "productName": "群灵 Krew",
   "version": "1.0.7",
   "identifier": "com.ldjx.accountmanager",
   "build": {

@@ -172,13 +172,13 @@ html, body, body * {
   background: var(--canvas);
   border-right: 1px solid var(--rule);
 }
-#app .wx-desktop .wx-content-frame > .wx-stage {
+#app .wx-desktop .wx-content-frame :is(> .wx-stage, > .contents > .wx-stage) {
   background: var(--canvas);
   border: 0;
   border-radius: 0;
   overflow: hidden;
 }
-#app .wx-desktop .wx-middle-col.is-collapsed ~ .wx-stage {
+#app .wx-desktop .wx-middle-col.is-collapsed ~ :is(.wx-stage, .contents > .wx-stage) {
   border-left: 0;
 }
 #app .wx-desktop .wx-stage-webview {

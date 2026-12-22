@@ -379,6 +379,7 @@ impl SessionManager {
       .iter()
       .map(|g| {
         let mode = match g.workflow_mode {
+          GroupWorkflowMode::Auto => "自动调度",
           GroupWorkflowMode::Parallel => "并发问答",
           GroupWorkflowMode::Review => "协作评审",
           GroupWorkflowMode::A2aRelay => "AI互传接力",
@@ -614,6 +615,7 @@ impl SessionManager {
       .await?;
     self.emit_snapshot(app, &snap);
     let label = match mode {
+      GroupWorkflowMode::Auto => "自动调度",
       GroupWorkflowMode::Parallel => "并发问答",
       GroupWorkflowMode::Review => "协作评审",
       GroupWorkflowMode::A2aRelay => "AI互传接力",

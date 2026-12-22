@@ -2657,3 +2657,146 @@
 
     let _ = std::fs::remove_dir_all(&tmp);
   }
+
+  #[test]
+  fn bot_auto_mode_serde_and_default_bot_init() {
+    let encoded = serde_json::to_string(&GroupWorkflowMode::Auto).expect("serialize auto");
+    assert_eq!(encoded, "\"auto\"");
+    let decoded: GroupWorkflowMode = serde_json::from_str("\"auto\"").expect("deserialize auto");
+    assert_eq!(decoded, GroupWorkflowMode::Auto);
+
+    let mut store = AccountsStoreFile::default();
+    let mut acc = make_test_account(
+      ProviderId::muse(),
+      "00000000-0000-4000-8000-000000000701",
+      "MuseBot",
+    );
+    acc.auth_state = AuthState::Authenticated;
+    store.accounts.push(acc);
+
+    assert!(SessionManager::ensure_default_bot_in_store(&mut store));
+    assert_eq!(store.group_chats.len(), 1);
+    assert_eq!(store.group_chats[0].id, crate::storage::DEFAULT_BOT_GROUP_ID);
+    assert_eq!(store.group_chats[0].workflow_mode, GroupWorkflowMode::Auto);
+    assert_eq!(store.group_chats[0].members.len(), 1);
+    assert!(!SessionManager::ensure_default_bot_in_store(&mut store));
+    assert_eq!(store.group_chats.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn bot_auto_dispatch_priority_cooldown_round_robin_and_mention() {
+    let temp_dir = std::env::temp_dir().join(format!("maam-bot-auto-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let mgr = SessionManager::new(temp_dir.clone());
+
+    let k1 = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: "00000000-0000-4000-8000-000000000711".to_string(),
+    };
+    let k2 = AccountKey {
+      provider_id: ProviderId::hark(),
+      uuid: "00000000-0000-4000-8000-000000000712".to_string(),
+    };
+    let mut a1 = make_test_account(ProviderId::muse(), &k1.uuid, "Alpha");
+    a1.auth_state = AuthState::Authenticated;
+    let mut a2 = make_test_account(ProviderId::hark(), &k2.uuid, "Beta");
+    a2.auth_state = AuthState::Authenticated;
+
+    let mut locked = mgr.inner.lock().await;
+    locked.store.accounts = vec![a1, a2];
+    locked.store.group_chats.push(GroupChatRecord {
+      id: "g-bot-auto".to_string(),
+      name: "默认 Bot".to_string(),
+      members: vec![k1.clone(), k2.clone()],
+      created_at_ms: 1,
+      messages: Vec::new(),
+      shared_context: String::new(),
+      shared_skills: Vec::new(),
+      member_roles: Vec::new(),
+      workflow_mode: GroupWorkflowMode::Auto,
+      max_relay_hops: 2,
+      commander: None,
+      thread_bindings: Vec::new(),
+      cross_member_context: true,
+      allow_relay_return: true,
+      max_revisits_per_member: 3,
+      task_cards: Vec::new(),
+      relay_templates: Vec::new(),
+      automation: Default::default(),
+    });
+    let eligible = SessionManager::collect_group_eligible_members_locked(&locked, 0);
+
+    // Priority: picks first eligible member
+    let r1 = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-bot-auto",
+      "你好",
+      &eligible,
+      None,
+      None,
+      10_000,
+    )
+    .unwrap();
+    assert_eq!(r1.len(), 1);
+    assert_eq!(r1[0].0, k1);
+
+    // Cooldown: skips cooled k1 and picks k2
+    locked.account_cooldown_until_ms.insert(k1.clone(), 20_000);
+    let r2 = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-bot-auto",
+      "再试一次",
+      &eligible,
+      None,
+      None,
+      11_000,
+    )
+    .unwrap();
+    assert_eq!(r2.len(), 1);
+    assert_eq!(r2[0].0, k2);
+
+    // RoundRobin: clears cooldown and rotates k1 -> k2
+    locked.account_cooldown_until_ms.clear();
+    locked.store.settings.computer_use.local_brain_strategy =
+      Some(crate::storage::BrainStrategy::RoundRobin);
+    locked.bot_auto_cursor.store(0, Ordering::Relaxed);
+    let rr1 = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-bot-auto",
+      "第一轮",
+      &eligible,
+      None,
+      None,
+      12_000,
+    )
+    .unwrap();
+    let rr2 = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-bot-auto",
+      "第二轮",
+      &eligible,
+      None,
+      None,
+      13_000,
+    )
+    .unwrap();
+    assert_eq!(rr1[0].0, k1);
+    assert_eq!(rr2[0].0, k2);
+
+    // Explicit @mention overrides auto single-target selection
+    let mentioned = SessionManager::resolve_group_dispatch_targets_locked(
+      &mut locked,
+      "g-bot-auto",
+      "@Beta 单独回答",
+      &eligible,
+      None,
+      None,
+      14_000,
+    )
+    .unwrap();
+    assert_eq!(mentioned.len(), 1);
+    assert_eq!(mentioned[0].0, k2);
+
+    drop(locked);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+  }

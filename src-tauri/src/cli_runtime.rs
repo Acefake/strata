@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -27,9 +26,9 @@ pub struct CliModelInfo {
 
 fn cli_command_stem(raw: &str) -> String {
   let trimmed = raw.trim().trim_matches('"');
-  let name = Path::new(trimmed)
-    .file_name()
-    .and_then(|s| s.to_str())
+  let name = trimmed
+    .rsplit(['/', '\\'])
+    .next()
     .unwrap_or(trimmed)
     .to_ascii_lowercase();
   name
@@ -171,6 +170,7 @@ struct CodexAppServerSession {
   rx: mpsc::UnboundedReceiver<Value>,
   next_id: u64,
   threads: HashMap<String, String>,
+  prewarmed_thread: Option<(String, String)>,
 }
 
 #[cfg(desktop)]
@@ -186,7 +186,7 @@ impl Drop for CodexAppServerSession {
 impl CodexAppServerSession {
   async fn spawn(command: &str, workdir: Option<&str>) -> Result<Self, String> {
     let mut cmd = Command::new(command);
-    cmd.args(["app-server", "--stdio"]);
+    cmd.args(["app-server", "--stdio", "-c", "notify=[]"]);
     if let Some(dir) = workdir.filter(|d| !d.trim().is_empty()) {
       cmd.current_dir(dir);
     }
@@ -203,9 +203,31 @@ impl CodexAppServerSession {
       cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd
-      .spawn()
-      .map_err(|e| format!("启动 Codex 常驻服务「{command} app-server」失败: {e}"))?;
+    let mut child = match cmd.spawn() {
+      Ok(c) => c,
+      Err(_) => {
+        let mut fallback = Command::new(command);
+        fallback.args(["app-server", "--stdio"]);
+        if let Some(dir) = workdir.filter(|d| !d.trim().is_empty()) {
+          fallback.current_dir(dir);
+        }
+        if let Some(path_val) = build_augmented_path() {
+          fallback.env("PATH", path_val);
+        }
+        fallback.stdin(Stdio::piped());
+        fallback.stdout(Stdio::piped());
+        fallback.stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+          use std::os::windows::process::CommandExt;
+          const CREATE_NO_WINDOW: u32 = 0x08000000;
+          fallback.creation_flags(CREATE_NO_WINDOW);
+        }
+        fallback
+          .spawn()
+          .map_err(|e| format!("启动 Codex 常驻服务「{command} app-server」失败: {e}"))?
+      }
+    };
     let stdin = child
       .stdin
       .take()
@@ -244,6 +266,7 @@ impl CodexAppServerSession {
       rx,
       next_id: 1,
       threads: HashMap::new(),
+      prewarmed_thread: None,
     };
     session
       .request(
@@ -255,6 +278,10 @@ impl CodexAppServerSession {
         INIT_TIMEOUT,
       )
       .await?;
+    let _ = session.send_raw(&json!({
+      "jsonrpc": "2.0",
+      "method": "initialized",
+    }));
     Ok(session)
   }
 
@@ -318,11 +345,8 @@ impl CodexAppServerSession {
     Ok(parse_codex_model_list(&res))
   }
 
-  async fn ensure_thread(&mut self, thread_key: &str, workdir: Option<&str>) -> Result<String, String> {
-    if let Some(existing) = self.threads.get(thread_key) {
-      return Ok(existing.clone());
-    }
-    let cwd = workdir
+  fn resolve_cwd(workdir: Option<&str>) -> String {
+    workdir
       .filter(|d| !d.trim().is_empty())
       .map(ToString::to_string)
       .or_else(|| {
@@ -330,7 +354,10 @@ impl CodexAppServerSession {
           .ok()
           .and_then(|p| p.to_str().map(ToString::to_string))
       })
-      .unwrap_or_else(|| ".".to_string());
+      .unwrap_or_else(|| ".".to_string())
+  }
+
+  async fn start_thread_raw(&mut self, cwd: &str) -> Result<String, String> {
     let res = self
       .request(
         "thread/start",
@@ -350,6 +377,32 @@ impl CodexAppServerSession {
       .filter(|s| !s.is_empty())
       .ok_or_else(|| "Codex thread/start 未返回有效 threadId".to_string())?
       .to_string();
+    Ok(tid)
+  }
+
+  async fn prewarm_thread(&mut self, workdir: Option<&str>) {
+    if !self.threads.is_empty() || self.prewarmed_thread.is_some() {
+      return;
+    }
+    let cwd = Self::resolve_cwd(workdir);
+    if let Ok(tid) = self.start_thread_raw(&cwd).await {
+      self.prewarmed_thread = Some((cwd, tid));
+    }
+  }
+
+  async fn ensure_thread(&mut self, thread_key: &str, workdir: Option<&str>) -> Result<String, String> {
+    if let Some(existing) = self.threads.get(thread_key) {
+      return Ok(existing.clone());
+    }
+    let cwd = Self::resolve_cwd(workdir);
+    if let Some((pre_cwd, pre_tid)) = self.prewarmed_thread.take() {
+      if pre_cwd == cwd {
+        self.threads.insert(thread_key.to_string(), pre_tid.clone());
+        return Ok(pre_tid);
+      }
+      self.prewarmed_thread = Some((pre_cwd, pre_tid));
+    }
+    let tid = self.start_thread_raw(&cwd).await?;
     self.threads.insert(thread_key.to_string(), tid.clone());
     Ok(tid)
   }
@@ -440,16 +493,20 @@ impl CodexAppServerSession {
 
       if let Some(delta) = extract_agent_message_delta(method, params) {
         delta_acc.push_str(&delta);
-        if last_emit.elapsed() >= Duration::from_millis(80) && !delta_acc.trim().is_empty() {
+        if last_emit.elapsed() >= Duration::from_millis(40) && !delta_acc.trim().is_empty() {
           last_emit = Instant::now();
           on_progress(delta_acc.trim().to_string());
         }
       } else if let Some(full_msg) = extract_completed_agent_message(method, params) {
         completed_fallback = Some(full_msg);
-        if delta_acc.trim().is_empty() {
-          if let Some(ref text) = completed_fallback {
-            on_progress(text.clone());
-          }
+        let latest = if !delta_acc.trim().is_empty() {
+          delta_acc.trim().to_string()
+        } else {
+          completed_fallback.clone().unwrap_or_default()
+        };
+        if !latest.is_empty() {
+          last_emit = Instant::now();
+          on_progress(latest);
         }
       } else if method == "turn/failed" || method == "error" {
         let emsg = params
@@ -486,6 +543,7 @@ impl CodexAppServerSession {
 pub struct CodexAppServerPool {
   sessions: Mutex<HashMap<String, Arc<Mutex<CodexAppServerSession>>>>,
   model_cache: Mutex<HashMap<String, (Instant, Vec<CliModelInfo>)>>,
+  active_threads: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
 }
 
 #[cfg(desktop)]
@@ -494,11 +552,36 @@ impl CodexAppServerPool {
     Self {
       sessions: Mutex::new(HashMap::new()),
       model_cache: Mutex::new(HashMap::new()),
+      active_threads: std::sync::Mutex::new(std::collections::HashSet::new()),
     }
   }
 
   fn session_key(command: &str, workdir: Option<&str>) -> String {
     format!("{}::{}", command.trim(), workdir.unwrap_or("").trim())
+  }
+
+  fn thread_key(agent: &ExternalAgentRecord) -> String {
+    format!("{}:{}", agent.id, agent.workdir.as_deref().unwrap_or(""))
+  }
+
+  pub fn has_active_thread(&self, agent: &ExternalAgentRecord) -> bool {
+    let key = (
+      Self::session_key(&agent.command, agent.workdir.as_deref()),
+      Self::thread_key(agent),
+    );
+    self
+      .active_threads
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .contains(&key)
+  }
+
+  fn clear_active_threads_for_session(&self, session_key: &str) {
+    self
+      .active_threads
+      .lock()
+      .unwrap_or_else(|e| e.into_inner())
+      .retain(|(sk, _)| sk != session_key);
   }
 
   async fn get_or_spawn(
@@ -515,17 +598,53 @@ impl CodexAppServerPool {
         return Ok(arc);
       }
       drop(guard);
-      self.sessions.lock().await.remove(&key);
+      let removed = {
+        let mut map = self.sessions.lock().await;
+        if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, &arc)) {
+          map.remove(&key)
+        } else {
+          None
+        }
+      };
+      if removed.is_some() {
+        self.clear_active_threads_for_session(&key);
+      }
+      drop(removed);
     }
     let session = CodexAppServerSession::spawn(command, workdir).await?;
     let arc = Arc::new(Mutex::new(session));
-    self.sessions.lock().await.insert(key, Arc::clone(&arc));
-    Ok(arc)
+    let (chosen, extra) = {
+      let mut map = self.sessions.lock().await;
+      if let Some(cur) = map.get(&key) {
+        (Arc::clone(cur), Some(arc))
+      } else {
+        map.insert(key, Arc::clone(&arc));
+        (arc, None)
+      }
+    };
+    drop(extra);
+    Ok(chosen)
   }
 
-  async fn evict(&self, command: &str, workdir: Option<&str>) {
+  async fn evict(
+    &self,
+    command: &str,
+    workdir: Option<&str>,
+    target: &Arc<Mutex<CodexAppServerSession>>,
+  ) {
     let key = Self::session_key(command, workdir);
-    self.sessions.lock().await.remove(&key);
+    let removed = {
+      let mut map = self.sessions.lock().await;
+      if map.get(&key).is_some_and(|cur| Arc::ptr_eq(cur, target)) {
+        map.remove(&key)
+      } else {
+        None
+      }
+    };
+    if removed.is_some() {
+      self.clear_active_threads_for_session(&key);
+    }
+    drop(removed);
   }
 
   pub async fn list_codex_models(
@@ -549,7 +668,7 @@ impl CodexAppServerPool {
     let alive = guard.is_alive();
     drop(guard);
     if res.is_err() || !alive {
-      self.evict(command, workdir).await;
+      self.evict(command, workdir, &arc).await;
     }
     let models = res?;
     self
@@ -557,6 +676,14 @@ impl CodexAppServerPool {
       .lock()
       .await
       .insert(key, (Instant::now(), models.clone()));
+    let arc_warm = Arc::clone(&arc);
+    let workdir_warm = workdir.map(ToString::to_string);
+    tokio::spawn(async move {
+      let mut guard = arc_warm.lock().await;
+      if guard.is_alive() {
+        guard.prewarm_thread(workdir_warm.as_deref()).await;
+      }
+    });
     Ok(models)
   }
 
@@ -577,7 +704,17 @@ impl CodexAppServerPool {
     let alive = guard.is_alive();
     drop(guard);
     if res.is_err() || !alive {
-      self.evict(&agent.command, agent.workdir.as_deref()).await;
+      self.evict(&agent.command, agent.workdir.as_deref(), &arc).await;
+    } else {
+      let key = (
+        Self::session_key(&agent.command, agent.workdir.as_deref()),
+        Self::thread_key(agent),
+      );
+      self
+        .active_threads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key);
     }
     res
   }

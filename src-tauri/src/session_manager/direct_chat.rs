@@ -1622,20 +1622,40 @@ impl SessionManager {
       }
       let bound_thread = locked.store.cue_direct_chats[pos].thread_url.clone();
       let last_remote_event_id = locked.store.cue_direct_chats[pos].last_remote_event_id.clone();
+      let skip_history_for_stateful_cli = external_agent.as_ref().is_some_and(|ext| {
+        #[cfg(desktop)]
+        {
+          crate::cli_runtime::should_use_codex_app_server(ext)
+            && crate::cli_runtime::codex_pool().has_active_thread(ext)
+        }
+        #[cfg(not(desktop))]
+        {
+          let _ = ext;
+          false
+        }
+      });
       let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_gemini() || key.provider_id.is_external() {
         let base_p = if content.is_empty() && !atts.is_empty() {
           "请查看并处理我上传的附件。"
         } else {
           content.as_str()
         };
-        Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages, base_p)
-          .or_else(|| {
-            if content.is_empty() && !atts.is_empty() {
-              Some(base_p.to_string())
-            } else {
-              None
-            }
-          })
+        if skip_history_for_stateful_cli {
+          if content.is_empty() && !atts.is_empty() {
+            Some(base_p.to_string())
+          } else {
+            None
+          }
+        } else {
+          Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages, base_p)
+            .or_else(|| {
+              if content.is_empty() && !atts.is_empty() {
+                Some(base_p.to_string())
+              } else {
+                None
+              }
+            })
+        }
       } else if key.provider_id.is_cue() {
         active_cue_agent
           .as_ref()
@@ -1644,15 +1664,18 @@ impl SessionManager {
         None
       };
       if locked.store.settings.ai_note_access_enabled {
-        let note_prefix = note_agent::build_note_index_prompt(&locked.store.notes);
-        let base_user = ctx_prompt.take().unwrap_or_else(|| {
-          if content.is_empty() && !atts.is_empty() {
-            "请查看并处理我上传的附件。".to_string()
-          } else {
-            content.clone()
-          }
-        });
-        ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
+        if let Some(note_prefix) =
+          note_agent::build_note_index_prompt_for_turn(&locked.store.notes, &content)
+        {
+          let base_user = ctx_prompt.take().unwrap_or_else(|| {
+            if content.is_empty() && !atts.is_empty() {
+              "请查看并处理我上传的附件。".to_string()
+            } else {
+              content.clone()
+            }
+          });
+          ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
+        }
       }
       if !key.provider_id.is_external() {
         if let Some(cu_prefix) = Self::build_context_desktop_prompt(&locked) {
@@ -2220,7 +2243,7 @@ impl SessionManager {
           let mut latest_text: Option<String> = None;
           while let Some(partial) = prog_rx.recv().await {
             latest_text = Some(partial);
-            if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+            if last_emit.elapsed() >= std::time::Duration::from_millis(60) {
               if let Some(txt) = latest_text.take() {
                 last_emit = std::time::Instant::now();
                 mgr_prog
@@ -2746,7 +2769,7 @@ impl SessionManager {
         let mut latest_text: Option<String> = None;
         while let Some(partial) = prog_rx.recv().await {
           latest_text = Some(partial);
-          if last_emit.elapsed() >= std::time::Duration::from_millis(120) {
+          if last_emit.elapsed() >= std::time::Duration::from_millis(60) {
             if let Some(txt) = latest_text.take() {
               last_emit = std::time::Instant::now();
               mgr_prog
@@ -3437,20 +3460,40 @@ impl SessionManager {
       } else {
         None
       };
+      let skip_history_for_stateful_cli = external_agent.as_ref().is_some_and(|ext| {
+        #[cfg(desktop)]
+        {
+          crate::cli_runtime::should_use_codex_app_server(ext)
+            && crate::cli_runtime::codex_pool().has_active_thread(ext)
+        }
+        #[cfg(not(desktop))]
+        {
+          let _ = ext;
+          false
+        }
+      });
       let mut ctx_prompt = if key.provider_id.is_muse() || key.provider_id.is_gemini() || key.provider_id.is_external() {
         let base_p = if prompt.is_empty() && !retry_atts.is_empty() {
           "请查看并处理我上传的附件。"
         } else {
           prompt.as_str()
         };
-        Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages[..msg_idx], base_p)
-          .or_else(|| {
-            if prompt.is_empty() && !retry_atts.is_empty() {
-              Some(base_p.to_string())
-            } else {
-              None
-            }
-          })
+        if skip_history_for_stateful_cli {
+          if prompt.is_empty() && !retry_atts.is_empty() {
+            Some(base_p.to_string())
+          } else {
+            None
+          }
+        } else {
+          Self::build_muse_direct_prompt(&locked.store.cue_direct_chats[pos].messages[..msg_idx], base_p)
+            .or_else(|| {
+              if prompt.is_empty() && !retry_atts.is_empty() {
+                Some(base_p.to_string())
+              } else {
+                None
+              }
+            })
+        }
       } else if key.provider_id.is_cue() {
         cue_role_prof
           .as_ref()
@@ -3459,15 +3502,18 @@ impl SessionManager {
         None
       };
       if locked.store.settings.ai_note_access_enabled {
-        let note_prefix = note_agent::build_note_index_prompt(&locked.store.notes);
-        let base_user = ctx_prompt.take().unwrap_or_else(|| {
-          if prompt.is_empty() && !retry_atts.is_empty() {
-            "请查看并处理我上传的附件。".to_string()
-          } else {
-            prompt.clone()
-          }
-        });
-        ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
+        if let Some(note_prefix) =
+          note_agent::build_note_index_prompt_for_turn(&locked.store.notes, &prompt)
+        {
+          let base_user = ctx_prompt.take().unwrap_or_else(|| {
+            if prompt.is_empty() && !retry_atts.is_empty() {
+              "请查看并处理我上传的附件。".to_string()
+            } else {
+              prompt.clone()
+            }
+          });
+          ctx_prompt = Some(format!("{note_prefix}\n\n{base_user}"));
+        }
       }
       if !key.provider_id.is_external() {
         if let Some(cu_prefix) = Self::build_context_desktop_prompt(&locked) {

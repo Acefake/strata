@@ -244,7 +244,7 @@ export function Operations({ draft }: OperationsProps) {
                   )
                 }
               >
-                放入内置大脑草稿
+                放入默认 Bot 草稿
               </button>
             </>
           )}
@@ -384,7 +384,7 @@ export function Operations({ draft }: OperationsProps) {
                   )
                 }
               >
-                将当前前 {Math.min(visible.length, 20)} 条放入大脑草稿
+                将当前前 {Math.min(visible.length, 20)} 条放入 Bot 草稿
               </button>
             )}
             {visible.map((w, i) => (

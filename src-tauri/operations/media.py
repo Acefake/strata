@@ -43,6 +43,10 @@ def resolve(text, folder):
             raise ValueError('视频号登录态缺失或失效，请检查 sph 登录')
         if '受限' in error:
             raise ValueError('平台限制了解析，请稍后重试或使用本地文件')
+        if 'TypeError: unsupported operand type' in error or 'SyntaxError' in error:
+            raise ValueError('Python 版本过低（需要 Python 3.10+）')
+        if '未找到 node' in error:
+            raise ValueError('未找到 Node.js，无法解析抖音链接')
         raise ValueError('视频解析失败，请检查分享链接、平台权限及网络')
     result = json.loads(task.stdout)
     path = Path(result['video']).resolve()

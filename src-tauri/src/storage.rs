@@ -27,6 +27,11 @@ fn default_relay_max_revisits() -> u8 {
 pub const MAX_GROUP_RELAY_HOPS: u8 = 15;
 pub const BUILTIN_BRAIN_AGENT_ID: &str = "00000000-0000-4000-8000-000000000b01";
 pub const MOBILE_BRAIN_AGENT_ID: &str = "00000000-0000-4000-8000-000000000b02";
+pub const DEFAULT_BOT_GROUP_ID: &str = "00000000-0000-4000-8000-000000000b10";
+
+pub fn is_default_bot_group_id(id: &str) -> bool {
+  id == DEFAULT_BOT_GROUP_ID
+}
 
 pub fn local_brain_channel_uuid() -> &'static str {
   if cfg!(mobile) {
@@ -1204,6 +1209,7 @@ impl Default for GroupAutomationConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupWorkflowMode {
+  Auto,
   #[default]
   Parallel,
   Review,

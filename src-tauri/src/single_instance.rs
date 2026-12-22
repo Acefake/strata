@@ -49,7 +49,7 @@ impl SingleInstanceLock {
         .write(true)
         .create(true)
         .truncate(false)
-        .share_mode(0)
+        .share_mode(1)
         .open(&lock_path)
       {
         Ok(f) => f,

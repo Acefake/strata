@@ -847,6 +847,7 @@ pub fn parse_workflow_mode_arg(raw: &str) -> Option<GroupWorkflowMode> {
 
 pub fn workflow_mode_label(mode: GroupWorkflowMode) -> &'static str {
   match mode {
+    GroupWorkflowMode::Auto => "自动调度",
     GroupWorkflowMode::Parallel => "并发问答",
     GroupWorkflowMode::Review => "协作评审",
     GroupWorkflowMode::A2aRelay => "AI互传接力",

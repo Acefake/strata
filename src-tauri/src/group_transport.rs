@@ -1140,11 +1140,11 @@ where
       .await;
   }
 
-  let (mut final_args, stdin_payload) = build_cli_args_and_stdin(&agent.args, full_prompt);
+  let mut raw_args = agent.args.clone();
   let clean_model = agent.model.trim();
   if !clean_model.is_empty() {
     let mut replaced = false;
-    for arg in &mut final_args {
+    for arg in &mut raw_args {
       if arg.contains("{model}") {
         *arg = arg.replace("{model}", clean_model);
         replaced = true;
@@ -1152,12 +1152,13 @@ where
     }
     if !replaced
       && crate::cli_runtime::is_claude_cli_command(&agent.command)
-      && !final_args.iter().any(|a| a == "--model" || a == "-m")
+      && !raw_args.iter().any(|a| a == "--model" || a == "-m")
     {
-      final_args.insert(0, clean_model.to_string());
-      final_args.insert(0, "--model".to_string());
+      raw_args.insert(0, clean_model.to_string());
+      raw_args.insert(0, "--model".to_string());
     }
   }
+  let (final_args, stdin_payload) = build_cli_args_and_stdin(&raw_args, full_prompt);
   let mut cmd = Command::new(&agent.command);
   cmd.args(&final_args);
   if let Some(dir) = agent.workdir.as_deref().filter(|d| !d.trim().is_empty()) {

@@ -543,6 +543,105 @@ impl SessionManager {
     Ok(snap)
   }
 
+  pub(super) fn resolve_default_bot_members(store: &AccountsStoreFile) -> Vec<AccountKey> {
+    let mut members: Vec<AccountKey> = Vec::new();
+    let mut seen: HashSet<AccountKey> = HashSet::new();
+    let push_unique = |members: &mut Vec<AccountKey>, seen: &mut HashSet<AccountKey>, key: AccountKey| {
+      if key.provider_id.is_api()
+        && matches!(
+          key.uuid.as_str(),
+          crate::storage::BUILTIN_BRAIN_AGENT_ID | crate::storage::MOBILE_BRAIN_AGENT_ID
+        )
+      {
+        return;
+      }
+      if members.len() < 30 && seen.insert(key.clone()) {
+        members.push(key);
+      }
+    };
+    for target in Self::resolve_local_brain_targets(store) {
+      match target {
+        direct_chat::ResolvedBrainTarget::External(ext) => push_unique(&mut members, &mut seen, ext.account_key()),
+        direct_chat::ResolvedBrainTarget::Protocol { account, .. } => {
+          push_unique(&mut members, &mut seen, AccountKey {
+            provider_id: account.provider_id,
+            uuid: account.uuid,
+          });
+        }
+      }
+    }
+    if members.is_empty() {
+      for acc in &store.accounts {
+        if acc.auth_state != AuthState::LoggedOut
+          && resolve_provider(&acc.provider_id).is_some_and(|s| s.info.enabled)
+        {
+          push_unique(&mut members, &mut seen, AccountKey {
+            provider_id: acc.provider_id.clone(),
+            uuid: acc.uuid.clone(),
+          });
+        }
+      }
+      for ext in &store.external_agents {
+        if Self::is_local_usable_external_agent(store, ext) {
+          push_unique(&mut members, &mut seen, ext.account_key());
+        }
+      }
+    }
+    members
+  }
+
+  pub(super) fn ensure_default_bot_in_store(store: &mut AccountsStoreFile) -> bool {
+    if store
+      .group_chats
+      .iter()
+      .any(|g| g.id == crate::storage::DEFAULT_BOT_GROUP_ID)
+    {
+      return false;
+    }
+    let record = GroupChatRecord {
+      id: crate::storage::DEFAULT_BOT_GROUP_ID.to_string(),
+      name: "默认 Bot".to_string(),
+      members: Self::resolve_default_bot_members(store),
+      created_at_ms: now_ms(),
+      messages: Vec::new(),
+      shared_context: String::new(),
+      shared_skills: Vec::new(),
+      member_roles: Vec::new(),
+      workflow_mode: GroupWorkflowMode::Auto,
+      max_relay_hops: 2,
+      commander: None,
+      thread_bindings: Vec::new(),
+      cross_member_context: true,
+      allow_relay_return: true,
+      max_revisits_per_member: 3,
+      task_cards: Vec::new(),
+      relay_templates: Vec::new(),
+      automation: Default::default(),
+    };
+    store.group_chats.insert(0, record);
+    true
+  }
+
+  #[cfg(all(desktop, not(test)))]
+  pub(super) fn sync_default_bot_members_from_brain_settings(store: &mut AccountsStoreFile) -> bool {
+    let created = Self::ensure_default_bot_in_store(store);
+    let resolved = Self::resolve_default_bot_members(store);
+    if resolved.is_empty() {
+      return created;
+    }
+    if let Some(bot) = store
+      .group_chats
+      .iter_mut()
+      .find(|g| g.id == crate::storage::DEFAULT_BOT_GROUP_ID)
+    {
+      if bot.members != resolved {
+        bot.members = resolved;
+        return true;
+      }
+    }
+    created
+  }
+
   pub async fn create_group_chat(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -570,7 +669,7 @@ impl SessionManager {
         shared_context: String::new(),
         shared_skills: Vec::new(),
         member_roles: Vec::new(),
-        workflow_mode: GroupWorkflowMode::Parallel,
+        workflow_mode: GroupWorkflowMode::Auto,
         max_relay_hops: 2,
         commander: None,
         thread_bindings: Vec::new(),
@@ -868,6 +967,9 @@ impl SessionManager {
     app: &AppHandle,
     group_id: String,
   ) -> Result<ManagerSnapshot, String> {
+    if crate::storage::is_default_bot_group_id(&group_id) {
+      return Err("默认 Bot 不可删除，可清空记录或编辑成员".to_string());
+    }
     self.bump_group_stop_version(&group_id);
     let (snap, next_title, is_group_view, removed_msgs) = {
       let mut locked = self.inner.lock().await;
@@ -1107,15 +1209,29 @@ impl SessionManager {
       let reset = prev.local_brain_strategy != next.local_brain_strategy
         || prev.local_brain_agent_keys != next.local_brain_agent_keys;
       locked.store.settings.computer_use = next;
+      #[cfg(all(desktop, not(test)))]
+      let prev_groups = {
+        let snap = locked.store.group_chats.clone();
+        if Self::sync_default_bot_members_from_brain_settings(&mut locked.store) {
+          Some(snap)
+        } else {
+          None
+        }
+      };
       if let Err(err) = locked.persist_metadata() {
         locked.store.settings.computer_use = prev;
         if let Some(agents) = old_agents {
           locked.store.external_agents = agents;
         }
+        #[cfg(all(desktop, not(test)))]
+        if let Some(groups) = prev_groups {
+          locked.store.group_chats = groups;
+        }
         return Err(err);
       }
       if reset {
         self.brain_cursor.store(0, Ordering::Relaxed);
+        locked.bot_auto_cursor.store(0, Ordering::Relaxed);
       }
       if old_agents.is_some() {
         self.mark_store_dirty();
@@ -1851,6 +1967,39 @@ impl SessionManager {
         .group_chats
         .iter()
         .find(|g| g.id == group_id);
+      if let Some(group) = group.filter(|g| g.workflow_mode == GroupWorkflowMode::Auto) {
+        let _ = group;
+        let ready: Vec<&(AccountKey, String)> = eligible_members
+          .iter()
+          .filter(|(k, _)| {
+            !locked
+              .account_cooldown_until_ms
+              .get(k)
+              .is_some_and(|&until| until > now)
+          })
+          .collect();
+        let candidates: Vec<&(AccountKey, String)> = if ready.is_empty() {
+          eligible_members.iter().collect()
+        } else {
+          ready
+        };
+        if let Some((picked_key, picked_alias)) = if candidates.len() > 1
+          && locked.store.settings.computer_use.local_brain_strategy
+            == Some(crate::storage::BrainStrategy::RoundRobin)
+        {
+          let idx = (locked.bot_auto_cursor.fetch_add(1, Ordering::Relaxed) as usize)
+            % candidates.len();
+          candidates.get(idx).copied()
+        } else {
+          candidates.first().copied()
+        } {
+          locked
+            .account_last_assigned_ms
+            .insert(picked_key.clone(), now);
+          return Ok(vec![(picked_key.clone(), picked_alias.clone(), None)]);
+        }
+        return Ok(Vec::new());
+      }
       if let Some(group) = group.filter(|g| {
         matches!(g.workflow_mode, GroupWorkflowMode::Commander | GroupWorkflowMode::A2aRelay)
       }) {
@@ -2470,6 +2619,124 @@ impl SessionManager {
         locked
           .account_cooldown_until_ms
           .insert(next_key, now_ms() + AUTO_ROUTE_COOLDOWN_MS);
+      }
+    } else if hop_depth == 0 {
+      let mut tried: Vec<AccountKey> = vec![member_key.clone()];
+      let mut last_key = member_key.clone();
+      for _ in 0..2 {
+        let next_failover = {
+          let mut locked = self.inner.lock().await;
+          let Some(g_idx) = locked
+            .store
+            .group_chats
+            .iter()
+            .position(|g| g.id == group_id)
+          else {
+            break;
+          };
+          if locked.store.group_chats[g_idx].workflow_mode != GroupWorkflowMode::Auto {
+            break;
+          }
+          let stop_ver = self.group_stop_version(group_id);
+          let can_failover = self.group_stop_version(group_id) == stop_ver
+            && locked.store.group_chats[g_idx]
+              .messages
+              .iter()
+              .find(|m| m.id == msg_id)
+              .is_some_and(|m| {
+                matches!(m.status, GroupReplyStatus::Error | GroupReplyStatus::NeedsAuth)
+                  && m.content.trim().is_empty()
+                  && m.error.as_deref() != Some("已手动停止接力")
+                  && !m.task.as_ref().is_some_and(|task| task.submission_unconfirmed)
+              })
+            && locked.store.group_chats[g_idx]
+              .messages
+              .iter()
+              .find(|m| m.id == user_msg_id && m.role == "user")
+              .is_some_and(|um| um.targets.len() == 1);
+          if !can_failover {
+            break;
+          }
+          let now_retry = now_ms();
+          let eligible = Self::collect_group_eligible_members_locked(&locked, g_idx);
+          let remaining: Vec<(AccountKey, String)> = eligible
+            .into_iter()
+            .filter(|(k, _)| !tried.contains(k))
+            .collect();
+          let Some((next_key, next_alias)) = remaining
+            .iter()
+            .find(|(k, _)| {
+              !locked
+                .account_cooldown_until_ms
+                .get(k)
+                .is_some_and(|&until| until > now_retry)
+            })
+            .or_else(|| remaining.first())
+            .cloned()
+          else {
+            break;
+          };
+          locked
+            .account_last_assigned_ms
+            .insert(next_key.clone(), now_retry);
+          if let Some(m) = locked.store.group_chats[g_idx]
+            .messages
+            .iter_mut()
+            .find(|m| m.id == msg_id)
+          {
+            m.sender = Some(next_key.clone());
+            m.sender_name = next_alias;
+            tool_activity::prepare_retry(&mut m.tool_activity, now_retry);
+            m.stage_label = None;
+            m.status = GroupReplyStatus::Queued;
+            m.error = None;
+            m.content.clear();
+          }
+          if let Some(um) = locked.store.group_chats[g_idx]
+            .messages
+            .iter_mut()
+            .find(|m| m.id == user_msg_id && m.role == "user")
+          {
+            if let Some(slot) = um.targets.iter_mut().find(|t| **t == last_key) {
+              *slot = next_key.clone();
+            }
+          }
+          locked.persist_or_notify(MessageWrites::All);
+          Some((next_key, Self::snapshot_from_locked(&locked)))
+        };
+        let Some((next_key, snap)) = next_failover else {
+          break;
+        };
+        self.emit_snapshot(app, &snap);
+        if let Some(reply) = self
+          .run_group_member_turn(
+            app,
+            group_id,
+            &next_key,
+            msg_id,
+            user_msg_id,
+            raw_user_content,
+            stage_instruction,
+            fallback_stage_instruction,
+            attachment,
+            hop_depth,
+          )
+          .await
+        {
+          let mut locked = self.inner.lock().await;
+          locked.group_channel_last_account.insert(
+            (group_id.to_string(), next_key.provider_id.clone()),
+            next_key.clone(),
+          );
+          locked.account_cooldown_until_ms.remove(&next_key);
+          return Some((next_key, reply));
+        }
+        let mut locked = self.inner.lock().await;
+        locked
+          .account_cooldown_until_ms
+          .insert(next_key.clone(), now_ms() + AUTO_ROUTE_COOLDOWN_MS);
+        tried.push(next_key.clone());
+        last_key = next_key;
       }
     }
 
@@ -4091,7 +4358,13 @@ impl SessionManager {
       && group.workflow_mode == GroupWorkflowMode::Parallel
       && stage_clean.is_none();
     let note_section = if locked.store.settings.ai_note_access_enabled {
-      Some(note_agent::build_note_index_prompt(&locked.store.notes))
+      let user_prompt_text = group
+        .messages
+        .iter()
+        .find(|m| m.id == user_msg_id)
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+      note_agent::build_note_index_prompt_for_turn(&locked.store.notes, user_prompt_text)
     } else {
       None
     };

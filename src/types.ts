@@ -545,7 +545,7 @@ export interface GroupAutomationConfig {
   lastDailyReportDate?: string | null;
 }
 
-export type GroupWorkflowMode = "parallel" | "review" | "a2a_relay" | "commander";
+export type GroupWorkflowMode = "auto" | "parallel" | "review" | "a2a_relay" | "commander";
 
 export interface GroupThreadBinding {
   member: AccountKey;

@@ -45,7 +45,7 @@ function ConversationTabs({ bar }: { bar: Bar }) {
       </span>
     </Button>
     <Button data-chat-filter="group" aria-pressed={groups}>
-      {t("群聊")}
+      {t("Bot")}
       <span className="conversation-indicator" key={rail.groupStatus}>
         {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
       </span>

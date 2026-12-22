@@ -2327,8 +2327,6 @@ impl SessionManager {
       }
     } else {
       let _ = webview.hide();
-      #[cfg(windows)]
-      platform::set_windows_webview_low_memory(&webview, true);
     }
     self.navigate_desktop_account(app, &webview, key, view_instance_id, load_gen).await
   }
@@ -2465,7 +2463,7 @@ impl SessionManager {
       let app = app.clone();
       let key = key.clone();
       tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        tokio::time::sleep(std::time::Duration::from_secs(75)).await;
         mgr
           .fail_initial_proxy_load(&app, key, view_instance_id, timeout_msg)
           .await;

@@ -1028,9 +1028,9 @@ async fn set_app_language(
   #[cfg(desktop)]
   {
     let (toggle, quit, tooltip) = if english {
-      ("Show / Hide Window", "Quit Strata", "Strata · AI Account Manager")
+      ("Show / Hide Window", "Quit Krew", "Krew · AI Team Workspace")
     } else {
-      ("显示 / 隐藏窗口", "退出叠境", "叠境 Strata · AI 助手账号切换器")
+      ("显示 / 隐藏窗口", "退出群灵", "群灵 Krew · AI 团队聊天工作台")
     };
     let items = app.state::<TrayItems>();
     items.toggle.set_text(toggle).map_err(|err| err.to_string())?;
@@ -1238,6 +1238,22 @@ async fn test_proxy_pool(
       bypass_tun.unwrap_or(true),
       enable_ipv6,
     )
+    .await
+}
+
+#[tauri::command]
+async fn apply_fastest_proxy_nodes(
+  app: AppHandle,
+  mgr: State<'_, Arc<SessionManager>>,
+  webview: tauri::Webview,
+  pool_id: String,
+  assignments: Vec<session_manager::FastestProxyAssignment>,
+) -> Result<ManagerSnapshot, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以批量分配最快代理节点".to_string());
+  }
+  mgr
+    .apply_fastest_proxy_nodes(&app, &pool_id, assignments)
     .await
 }
 
@@ -3244,7 +3260,7 @@ pub fn run() {
 
         let toggle_item = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏窗口", true, None::<&str>)?;
         let sep_item = PredefinedMenuItem::separator(app)?;
-        let quit_item = MenuItem::with_id(app, "tray_quit", "退出叠境", true, None::<&str>)?;
+        let quit_item = MenuItem::with_id(app, "tray_quit", "退出群灵", true, None::<&str>)?;
         let tray_menu = Menu::with_items(app, &[&toggle_item, &sep_item, &quit_item])?;
         let tray_icon = match app.default_window_icon().cloned() {
           Some(icon) => icon,
@@ -3253,7 +3269,7 @@ pub fn run() {
         let _tray = TrayIconBuilder::with_id("main-tray")
           .icon(tray_icon)
           .menu(&tray_menu)
-          .tooltip("叠境 Strata · AI 助手账号切换器")
+          .tooltip("群灵 Krew · AI 团队聊天工作台")
           .show_menu_on_left_click(false)
           .on_menu_event(|app_handle, event| match event.id().as_ref() {
             "tray_toggle" => SessionManager::toggle_main_window(app_handle),
@@ -3308,11 +3324,6 @@ pub fn run() {
         #[cfg(windows)]
         {
           platform::lock_windows_manager_webview_zoom(&_manager_wv, initial_zoom);
-          let mgr_wv_boot = _manager_wv.clone();
-          tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(4)).await;
-            platform::pulse_windows_webview_low_memory(&mgr_wv_boot);
-          });
         }
         #[cfg(not(windows))]
         let _ = _manager_wv.set_zoom(initial_zoom);
@@ -3343,17 +3354,16 @@ pub fn run() {
           tauri::WindowEvent::Focused(focused) => {
             mgr_for_resize.set_main_window_focused(*focused);
             if *focused {
+              #[cfg(windows)]
+              if let Some(mgr_wv) = app_for_resize.get_webview("manager") {
+                platform::set_windows_webview_low_memory(&mgr_wv, false);
+              }
               let app_inner = app_for_resize.clone();
               let mgr_inner = Arc::clone(&mgr_for_resize);
               tauri::async_runtime::spawn(async move {
                 mgr_inner.trigger_silent_sync(&app_inner, false).await;
                 mgr_inner.trigger_cloud_pull_on_resume(&app_inner, 60_000);
               });
-            } else {
-              #[cfg(windows)]
-              if let Some(mgr_wv) = app_for_resize.get_webview("manager") {
-                platform::pulse_windows_webview_low_memory(&mgr_wv);
-              }
             }
           }
           tauri::WindowEvent::CloseRequested { api, .. } => {
@@ -3458,6 +3468,7 @@ pub fn run() {
       rotate_account_proxy_session,
       delete_proxy_pool,
       test_proxy_pool,
+      apply_fastest_proxy_nodes,
       check_accounts_proxy_health,
       copy_account_cookie,
       import_account_cookies,

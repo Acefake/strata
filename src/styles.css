@@ -10359,6 +10359,7 @@ body,
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+  overflow: visible;
 }
 
 .wx-mobile .group-messages {

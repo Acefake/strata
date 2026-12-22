@@ -889,6 +889,15 @@ pub(crate) fn clear_cached_modes(dir: &Path, uuid: &str) {
   let _ = fs::remove_file(modes_cache_path(dir, uuid));
 }
 
+pub(crate) async fn clear_cached_modes_for_manager(mgr: &SessionManager, dir: &Path, uuid: &str) {
+  clear_cached_modes(dir, uuid);
+  if let Some(service) = mgr.local_mcp.gemini_service() {
+    if let Some(entry) = service.pool.lock().await.get_mut(uuid) {
+      entry.modes = None;
+    }
+  }
+}
+
 fn is_view_stale(active_view: Option<(&std::sync::atomic::AtomicU64, u64)>) -> bool {
   active_view.is_some_and(|(atom, id)| atom.load(Ordering::SeqCst) != id)
 }

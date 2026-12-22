@@ -1,10 +1,10 @@
 <p align="center">
-  <img src="public/logos/diehao-jade.png" width="128" alt="叠境 Strata" />
+  <img src="public/logos/krew-logo.png" width="128" alt="群灵 Krew" />
 </p>
 
-<h1 align="center">叠境 Strata</h1>
+<h1 align="center">群灵 Krew</h1>
 
-<p align="center">多账号 AI 对话与群聊协作工作台</p>
+<p align="center">AI 团队对话与多模型群聊协作工作台</p>
 
 <p align="center">
   <a href="https://github.com/Acefake/Strata/releases"><img src="https://img.shields.io/badge/version-1.0.0-blue?style=flat-square" alt="1.0.0" /></a>
@@ -14,10 +14,10 @@
   <a href="https://github.com/Acefake/Strata/stargazers"><img src="https://img.shields.io/github/stars/Acefake/Strata?style=flat-square" alt="GitHub stars" /></a>
 </p>
 
-<p align="center">叠境 Strata 是 <a href="https://github.com/ldjx7/multi-agent-account-manager">Multi-Agent Account Manager</a> 的非官方分支，由 Acefake 独立维护和发布。</p>
+<p align="center">群灵 Krew 是 <a href="https://github.com/ldjx7/multi-agent-account-manager">Multi-Agent Account Manager</a> 的非官方分支，由 Acefake 独立维护和发布。</p>
 
 <p align="center">
-  <a href="https://github.com/Acefake/Strata/releases"><strong>下载叠境 Strata</strong></a> ·
+  <a href="https://github.com/Acefake/Strata/releases"><strong>下载群灵 Krew</strong></a> ·
   <a href="docs/guide.md">使用指南</a> ·
   <a href="https://github.com/Acefake/Strata/issues">问题反馈</a> ·
   <a href="README.en.md">English</a>

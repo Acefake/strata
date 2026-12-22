@@ -597,12 +597,12 @@ pub fn format_account_proxy(proxy: &url::Url) -> String {
 
 #[cfg(windows)]
 pub fn windows_manager_browser_args() -> &'static str {
-  "--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --enable-low-end-device-mode --renderer-process-limit=1 --num-raster-threads=1 --js-flags=\"--optimize-for-size --max-old-space-size=64\" --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-gpu-shader-disk-cache --disable-speech-api --no-pings --disk-cache-size=8388608 --media-cache-size=8388608 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
+  "--disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-speech-api --no-pings --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
 }
 
 #[cfg(windows)]
 pub fn windows_account_base_browser_args() -> &'static str {
-  "--disable-gpu --disable-gpu-compositing --disable-software-rasterizer --enable-low-end-device-mode --renderer-process-limit=1 --num-raster-threads=1 --autoplay-policy=no-user-gesture-required --js-flags=\"--optimize-for-size --max-old-space-size=160\" --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-gpu-shader-disk-cache --disable-speech-api --no-pings --disk-cache-size=8388608 --media-cache-size=8388608 --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
+  "--autoplay-policy=no-user-gesture-required --disable-extensions --disable-component-extensions-with-background-pages --disable-background-networking --disable-sync --disable-default-apps --disable-domain-reliability --disable-client-side-phishing-detection --disable-speech-api --no-pings --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,BackForwardCache"
 }
 
 #[cfg(windows)]
@@ -4111,24 +4111,6 @@ pub fn set_windows_webview_low_memory(webview: &tauri::Webview, low: bool) {
           COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
         };
         let _ = core19.SetMemoryUsageTargetLevel(level);
-      }
-    }
-  });
-}
-
-#[cfg(windows)]
-pub fn pulse_windows_webview_low_memory(webview: &tauri::Webview) {
-  let _ = webview.with_webview(|pwv| unsafe {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-      ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
-      COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
-    };
-    use windows::core::Interface;
-
-    if let Ok(core) = pwv.controller().CoreWebView2() {
-      if let Ok(core19) = core.cast::<ICoreWebView2_19>() {
-        let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL);
-        let _ = core19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
       }
     }
   });

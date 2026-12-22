@@ -169,6 +169,7 @@ impl SessionManager {
     if !user_uploads.is_empty()
       && !member_key.provider_id.is_hark()
       && !member_key.provider_id.is_muse()
+      && !member_key.provider_id.is_gemini()
     {
       let notes: Vec<String> = user_uploads
         .iter()
@@ -217,41 +218,46 @@ impl SessionManager {
       let locked = self.inner.lock().await;
       locked.app_data_dir.join("profiles").join(&base_key.uuid)
     };
-    let cookie_res = self.read_protocol_cookie_header_for_key(app, &base_key).await;
     let has_dot_oauth =
       member_key.provider_id.is_dot() && crate::protocol_dot::has_oauth_credentials(&dot_profile_dir);
-    let cookie_header = match cookie_res {
-      Ok(h) => h,
-      Err(read_err) => {
-        if has_dot_oauth {
-          String::new()
-        } else if cfg!(not(desktop))
-          || member_key.provider_id.is_cue()
-          || member_key.provider_id.is_xiaodou()
-          || member_key.provider_id.is_dot()
-          || member_key.provider_id.is_muse()
-        {
-          self
-            .update_group_message_state(
-              app,
-              group_id,
-              msg_id,
-              GroupReplyStatus::Error,
-              None,
-              Some(Some(format!(
-                "读取账号登录态失败（{read_err}），请点击重试"
-              ))),
-              true,
-            )
-            .await;
-          return Some(None);
-        } else {
-          return None;
+    let cookie_header = if member_key.provider_id.is_gemini() {
+      String::new()
+    } else {
+      match self.read_protocol_cookie_header_for_key(app, &base_key).await {
+        Ok(h) => h,
+        Err(read_err) => {
+          if has_dot_oauth {
+            String::new()
+          } else if cfg!(not(desktop))
+            || member_key.provider_id.is_cue()
+            || member_key.provider_id.is_xiaodou()
+            || member_key.provider_id.is_dot()
+            || member_key.provider_id.is_muse()
+          {
+            self
+              .update_group_message_state(
+                app,
+                group_id,
+                msg_id,
+                GroupReplyStatus::Error,
+                None,
+                Some(Some(format!(
+                  "读取账号登录态失败（{read_err}），请点击重试"
+                ))),
+                true,
+              )
+              .await;
+            return Some(None);
+          } else {
+            return None;
+          }
         }
       }
     };
 
-    let missing_member_auth = if member_key.provider_id.is_dot() {
+    let missing_member_auth = if member_key.provider_id.is_gemini() {
+      false
+    } else if member_key.provider_id.is_dot() {
       !has_dot_oauth && !crate::protocol_dot::has_dot_auth_cookie(&cookie_header)
     } else {
       cookie_header.trim().is_empty()
@@ -442,6 +448,25 @@ impl SessionManager {
           thread_url,
           approval,
         },
+      }
+    } else if member_key.provider_id.is_gemini() {
+      #[cfg(desktop)]
+      {
+        super::muse_mcp::gemini::direct(
+          self,
+          app,
+          &base_key,
+          &prompt,
+          &user_uploads,
+          &prog_tx,
+        )
+        .await
+      }
+      #[cfg(not(desktop))]
+      {
+        crate::protocol_client::ProtocolOutcome::FallbackWebView(
+          "Gemini 协议仅支持桌面端".to_string(),
+        )
       }
     } else {
       self
@@ -1023,6 +1048,7 @@ impl SessionManager {
           || member_key.provider_id.is_cue()
           || member_key.provider_id.is_xiaodou()
           || member_key.provider_id.is_dot()
+          || (cfg!(desktop) && member_key.provider_id.is_gemini())
         {
           proto_done = self
             .try_protocol_member_turn(
