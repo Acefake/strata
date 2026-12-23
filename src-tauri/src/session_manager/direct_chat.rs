@@ -221,7 +221,7 @@ impl SessionManager {
       self
         .send_muse_side_chat_with_tracking(
           target_key,
-          "叠境网关旁聊",
+          "群灵网关旁聊",
           true,
           proxy_url.as_ref(),
           &cookie_header,
@@ -1453,10 +1453,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠境已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端群灵已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠境保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端群灵保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());
@@ -1678,7 +1678,7 @@ impl SessionManager {
         }
       }
       if !key.provider_id.is_external() {
-        if let Some(cu_prefix) = Self::build_context_desktop_prompt(&locked) {
+        if let Some(cu_prefix) = Self::build_context_desktop_prompt_for_turn(&locked, &content) {
           let chat_key = format!("direct:{}:{}", key.provider_id.as_str(), uuid);
           crate::desktop_tools::reset_chat_desktop_session(&chat_key);
           let base_user = ctx_prompt.take().unwrap_or_else(|| {
@@ -2286,7 +2286,11 @@ impl SessionManager {
         let base_prompt = context_prompt.clone().unwrap_or_else(|| content.clone());
         let cu_prefix_for_proto = {
           let locked = mgr.inner.lock().await;
-          Self::build_context_desktop_prompt(&locked)
+          if base_prompt.contains("[本机桌面控制执行结果]") {
+            Self::build_context_desktop_prompt(&locked)
+          } else {
+            Self::build_context_desktop_prompt_for_turn(&locked, &content)
+          }
         };
         let brain_chat_key = format!("direct:{}:{}", key.provider_id.as_str(), key.uuid);
         let mut final_data: Option<DirectOutcomeData> = None;
@@ -3361,10 +3365,10 @@ impl SessionManager {
           }
           let now_check = now_ms();
           let Some(host) = locked.remote_hosts.get(target_id) else {
-            return Err("目标电脑当前离线，请确认电脑端叠境已启动并连接同步".to_string());
+            return Err("目标电脑当前离线，请确认电脑端群灵已启动并连接同步".to_string());
           };
           if now_check.saturating_sub(host.last_seen_ms) > 120_000 {
-            return Err("目标电脑心跳已超时，请确认电脑端叠境保持运行".to_string());
+            return Err("目标电脑心跳已超时，请确认电脑端群灵保持运行".to_string());
           }
           if !host.remote_control_enabled {
             return Err("目标电脑尚未在设置中开启「允许远程控制」".to_string());
@@ -3516,7 +3520,7 @@ impl SessionManager {
         }
       }
       if !key.provider_id.is_external() {
-        if let Some(cu_prefix) = Self::build_context_desktop_prompt(&locked) {
+        if let Some(cu_prefix) = Self::build_context_desktop_prompt_for_turn(&locked, &prompt) {
           let chat_key = format!("direct:{}:{}", key.provider_id.as_str(), uuid);
           crate::desktop_tools::reset_chat_desktop_session(&chat_key);
           let base_user = ctx_prompt.take().unwrap_or_else(|| {

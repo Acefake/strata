@@ -186,6 +186,33 @@ pub struct ParsedDesktopAction {
 }
 
 #[cfg_attr(not(desktop), allow(dead_code))]
+pub fn should_inject_desktop_control_prompt(user_text: &str) -> bool {
+  let text = user_text.trim();
+  if text.is_empty() {
+    return false;
+  }
+  const CN_KEYWORDS: &[&str] = &[
+    "[本机桌面控制执行结果]",
+    "电脑", "本机", "桌面", "屏幕", "截屏", "截图", "录屏", "窗口", "鼠标", "键盘",
+    "点击", "双击", "右键", "滚轮", "快捷键", "剪贴板", "粘贴", "打开", "启动", "关闭",
+    "文件夹", "目录", "本地文件", "路径", "硬盘", "磁盘", "下载目录",
+    "发给微信", "发微信", "微信发", "终端", "命令行", "执行命令", "运行命令", "脚本",
+    "查一下网页", "搜一下", "打开网页", "浏览器", "帮我看", "帮我查", "帮我找", "帮我发",
+    "发给我", "回传", "远程控制", "操控", "操作电脑",
+  ];
+  if CN_KEYWORDS.iter().any(|kw| text.contains(kw)) {
+    return true;
+  }
+  let lower = text.to_ascii_lowercase();
+  const EN_KEYWORDS: &[&str] = &[
+    "diehao-desktop", "desktop_", "screenshot", "clipboard", "terminal", "powershell",
+    "applescript", "hotkey", "folder", "directory", "local file", "open app",
+    "browser", "fetch url", "http://", "https://", "macos", "windows", "linux",
+    "~/desktop", "c:\\",
+  ];
+  EN_KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
 pub fn build_desktop_control_prompt_with_hosts(
   local_os: Option<&str>,
   remote_hosts: &[(String, String, String)],
@@ -214,15 +241,15 @@ pub fn build_desktop_control_prompt_with_hosts(
   format!(
     "[电脑控制协议]\n\
 {host_section}\n\
-重要：严禁只口头回复「我来看看/我来查一下」就结束！只要用户要求查看或操作电脑，必须在本次回复中直接输出 ```diehao-desktop 代码块，否则叠境不会执行任何工具。\n\
+重要：严禁只口头回复「我来看看/我来查一下」就结束！只要用户要求查看或操作电脑，必须在本次回复中直接输出 ```diehao-desktop 代码块，否则群灵不会执行任何工具。\n\
 查看目录或读写文件优先使用 desktop_file，仅在必要时使用与目标系统匹配的 desktop_shell。\n\
-你已连接用户授权的「叠境桌面控制器」，仅当用户明确要求查看或操作电脑时使用。如需调用工具，请在回复中输出一个或多个 ```diehao-desktop 代码块（每块内为 JSON，支持对象或对象数组），系统会自动执行并把结果/截图回传给你继续完成任务；普通问答请勿输出该代码块。\n\
+你已连接用户授权的「群灵桌面控制器」，仅当用户明确要求查看或操作电脑时使用。如需调用工具，请在回复中输出一个或多个 ```diehao-desktop 代码块（每块内为 JSON，支持对象或对象数组），系统会自动执行并把结果/截图回传给你继续完成任务；普通问答请勿输出该代码块。\n\
 非侵入优先原则：\n\
 - 能用后台工具（desktop_file、desktop_shell / CLI / AppleScript、desktop_clipboard、desktop_send_file）完成时，优先后台完成，尽量不抢占用户当前窗口焦点、鼠标和键盘。\n\
-- 严禁通过截屏、鼠标或键盘去操作「叠境」自身聊天窗口！需要将电脑文件/图片发回当前对话（或手机端）时，直接调用 desktop_send_file(path=\"...\")。\n\
+- 严禁通过截屏、鼠标或键盘去操作「群灵」自身聊天窗口！需要将电脑文件/图片发回当前对话（或手机端）时，直接调用 desktop_send_file(path=\"...\")。\n\
 - 仅在目标应用无后台/CLI 接口时才调用 desktop_open / desktop_mouse / desktop_keyboard，尽量用最少的快捷键步骤完成操作。\n\
 发送附件/图片说明：\n\
-- 用户的当前消息即明确指令（无需因截图中出现叠境聊天窗口而二次索要确认）。若消息附带 [本地附件文件路径]，表示用户发送的图片/文件已保存在这些绝对路径。\n\
+- 用户的当前消息即明确指令（无需因截图中出现群灵聊天窗口而二次索要确认）。若消息附带 [本地附件文件路径]，表示用户发送的图片/文件已保存在这些绝对路径。\n\
 - 向微信/聊天软件发送图片时：先调用 desktop_clipboard(action=\"write_image\", path=\"本地图片路径\") 将图片写入系统剪贴板，再用 desktop_open 打开应用并用快捷键（如 cmd+f 搜索联系人并回车）进入目标会话，最后粘贴（cmd+v / ctrl+v）并回车发送。\n\
 格式：\n\
 ```diehao-desktop\n\
@@ -540,7 +567,7 @@ pub fn build_webview_desktop_bridge_js(
       if (!postToNative(reqId, info.rawJson, approved)) {{
         pendingRequests.delete(reqId);
         inFlightJson.delete(info.rawJson);
-        card.textContent = '❌ 无法连接叠境原生控制桥';
+        card.textContent = '❌ 无法连接群灵原生控制桥';
       }}
     }}
 
@@ -784,7 +811,7 @@ pub fn build_webview_desktop_bridge_js(
       }});
       var tipRow = document.createElement('div');
       tipRow.style.cssText = 'margin-top:6px;font-size:11px;color:#64748b;line-height:1.4;';
-      tipRow.textContent = '网页 AI 输出 ```diehao-desktop 代码块后，叠境将自动截获执行并回传结果。';
+      tipRow.textContent = '网页 AI 输出 ```diehao-desktop 代码块后，群灵将自动截获执行并回传结果。';
       pop.appendChild(tipRow);
       var injectBtn = document.createElement('button');
       injectBtn.type = 'button';
@@ -1184,7 +1211,7 @@ pub fn desktop_tool_schemas() -> Vec<Value> {
       "type": "function",
       "function": {
         "name": "desktop_send_file",
-        "description": "Send a local file or image from this computer directly back into the current Strata chat (automatically synced encrypted to mobile during remote control). NEVER use screenshot/mouse/keyboard to operate Strata's own window.",
+        "description": "Send a local file or image from this computer directly back into the current Krew chat (automatically synced encrypted to mobile during remote control). NEVER use screenshot/mouse/keyboard to operate Krew's own window.",
         "parameters": {
           "type": "object",
           "properties": {

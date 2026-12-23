@@ -8,6 +8,13 @@ import {
   Plug,
   Square,
   ScanSearch,
+  X,
+  UserPlus,
+  Database,
+  CheckCircle2,
+  CheckCheck,
+  ExternalLink,
+  PowerOff,
 } from "lucide-react";
 import React, { useEffect, useState } from "react";
 import { box as call } from "./bridge";
@@ -44,7 +51,7 @@ function Status({ qr, cancel }) {
           }[qr.status]
         }
       </b>
-      {!ended(qr) && <button onClick={cancel}>取消扫码</button>}
+      {!ended(qr) && <button onClick={cancel}><X size={14} />取消扫码</button>}
     </div>
   );
 }
@@ -185,6 +192,7 @@ export function AddAccount({
                 safe(async () => Q(await call("startAdd", { platform, alias })))
               }
             >
+              <QrCode size={14} />
               扫码添加账号
             </button>
           </>
@@ -193,10 +201,12 @@ export function AddAccount({
         )}
         {eligible && (
           <button onClick={() => setManualMode(!manualMode)}>
+            {manualMode ? <QrCode size={14} /> : <UserPlus size={14} />}
             {manualMode ? "返回扫码" : "手动添加"}
           </button>
         )}
         <button onClick={migrate} title="选择旧 SAU 数据库副本">
+          <Database size={14} />
           迁移账号
         </button>
         <IconButton
@@ -218,7 +228,7 @@ export function AddAccount({
       {owner?.platform === "tencent" && !owner.remote && !owner.off && (
         <div className="row">
           视频号授权成功，请核对昵称与平台 ID。
-          <button onClick={() => bind(owner)}>立即核验绑定</button>
+          <button onClick={() => bind(owner)}><CheckCircle2 size={14} />立即核验绑定</button>
         </div>
       )}
       {found && (
@@ -234,6 +244,7 @@ export function AddAccount({
                     M(marked.length === found.length ? [] : found.map(token))
                   }
                 >
+                  <CheckCheck size={14} />
                   {marked.length === found.length ? "取消全选" : "全选"}
                 </button>
                 <button
@@ -539,7 +550,10 @@ export function Services({ rpc, toggleWeb }) {
   return (
     <>
       <div className="row">
-        <button onClick={toggleWeb}>{info.webManager ? "关闭本机管理页" : "打开本机管理页"}</button>
+        <button onClick={toggleWeb}>
+          {info.webManager ? <PowerOff size={14} /> : <ExternalLink size={14} />}
+          {info.webManager ? "关闭本机管理页" : "打开本机管理页"}
+        </button>
         <small>仅本机访问，关闭浏览器窗口后自动停止。</small>
       </div>
       {info.browser === false && <p>未检测到 Chrome 或 Edge，扫码授权和浏览器解析需要安装浏览器。</p>}

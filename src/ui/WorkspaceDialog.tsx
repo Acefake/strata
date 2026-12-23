@@ -17,7 +17,7 @@ export function WorkspaceDialog({ html, onClose, blocked }: Props) {
   }
 
   const heading = card.querySelector<HTMLElement>(":scope > .modal-title, :scope > .ext-form-head > .modal-title, .settings-nav-title, .cue-modal-title");
-  const title = heading?.textContent?.trim() || overlay.getAttribute("aria-label") || t("叠境");
+  const title = heading?.textContent?.trim() || overlay.getAttribute("aria-label") || t("群灵");
   const logo = heading?.querySelector<HTMLImageElement>(":scope > img.account-add-logo")?.getAttribute("src");
   heading?.remove();
   const text = cancel.textContent?.trim();

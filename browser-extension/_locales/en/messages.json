@@ -1,11 +1,11 @@
 {
   "extName": {
-    "message": "Strata Browser Companion"
+    "message": "Krew Browser Companion"
   },
   "extDesc": {
-    "message": "Connect to local Strata Desktop so Muse, Hark, Cue, Dot, Xiaodou and custom models can safely read pages and automate Chrome."
+    "message": "Connect to local Krew Desktop so Muse, Hark, Cue, Dot, Xiaodou and custom models can safely read pages and automate Chrome."
   },
   "actionTitle": {
-    "message": "Open Strata Side Panel"
+    "message": "Open Krew Side Panel"
   }
 }

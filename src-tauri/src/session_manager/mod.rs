@@ -39,7 +39,7 @@ use tokio::sync::Mutex;
 use url::Url;
 use uuid::Uuid;
 
-pub const APP_TITLE: &str = "叠境 Strata";
+pub const APP_TITLE: &str = "群灵 Krew";
 const MAX_GROUP_MEMBERS: usize = 30;
 const BROWSER_LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 const REVIEW_INLINE_CHAR_LIMIT: usize = 1200;
@@ -2110,11 +2110,11 @@ impl SessionManager {
         "Enable system notifications or a notification sound.",
       ).to_string());
     }
-    let title = self.notification_text("叠境 · 通知测试", "Strata · Test notification");
+    let title = self.notification_text("群灵 · 通知测试", "Krew · Test notification");
     let body = self.notification_text("AI 回复通知已启用", "AI reply notifications are enabled.");
     let permission_error = self.notification_text(
-      "系统通知权限未授予，请在系统设置中允许「叠境」发送通知",
-      "Allow notifications for Strata in your system settings.",
+      "系统通知权限未授予，请在系统设置中允许「群灵」发送通知",
+      "Allow notifications for Krew in your system settings.",
     );
     let send_error = self.notification_text("发送测试通知失败", "Failed to send test notification");
     let task_error = self.notification_text("通知任务异常", "Notification task failed");

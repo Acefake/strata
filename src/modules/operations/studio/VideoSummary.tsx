@@ -1,4 +1,5 @@
 import React, { useMemo } from "react";
+import { LoaderCircle, RefreshCw, Sparkles } from "lucide-react";
 import { Cover } from "./HomeStats";
 
 export function VideoSummary({ work, works, label }) {
@@ -110,6 +111,13 @@ export function WorkAnalysis({ work, works, label, analyze }) {
             根据作品标题、文案和已有互动数据生成建议。
           </small>
           <button className="primary" disabled={busy}>
+            {busy ? (
+              <LoaderCircle size={14} className="btn-spin" />
+            ) : report ? (
+              <RefreshCw size={14} />
+            ) : (
+              <Sparkles size={14} />
+            )}
             {busy ? "分析中…" : report ? "重新分析" : "开始分析"}
           </button>
         </div>

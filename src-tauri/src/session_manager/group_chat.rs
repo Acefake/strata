@@ -4357,19 +4357,19 @@ impl SessionManager {
     let is_webview_parallel = !member_key.provider_id.is_external()
       && group.workflow_mode == GroupWorkflowMode::Parallel
       && stage_clean.is_none();
+    let user_prompt_text = group
+      .messages
+      .iter()
+      .find(|m| m.id == user_msg_id)
+      .map(|m| m.content.as_str())
+      .unwrap_or("");
     let note_section = if locked.store.settings.ai_note_access_enabled {
-      let user_prompt_text = group
-        .messages
-        .iter()
-        .find(|m| m.id == user_msg_id)
-        .map(|m| m.content.as_str())
-        .unwrap_or("");
       note_agent::build_note_index_prompt_for_turn(&locked.store.notes, user_prompt_text)
     } else {
       None
     };
     let desktop_section = if !member_key.provider_id.is_external() {
-      Self::build_context_desktop_prompt(&locked)
+      Self::build_context_desktop_prompt_for_turn(&locked, user_prompt_text)
     } else {
       None
     };

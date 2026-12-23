@@ -6,7 +6,7 @@ import {
   Suspense,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Film, RefreshCw, Upload } from "lucide-react";
+import { FileVideo, Film, Link2, RefreshCw, Send, Upload } from "lucide-react";
 import {
   belongs,
   metrics,
@@ -136,6 +136,7 @@ export function Operations({ draft }: OperationsProps) {
           <p className="ops-alert" role="alert">
             <span>{studioError}</span>
             <button type="button" onClick={startStudio}>
+              <RefreshCw />
               重新连接运营后台
             </button>
           </p>
@@ -149,6 +150,7 @@ export function Operations({ draft }: OperationsProps) {
               disabled={busy}
               onClick={() => processMedia()}
             >
+              <FileVideo />
               选择音视频并转写
             </button>
             <input
@@ -194,6 +196,7 @@ export function Operations({ draft }: OperationsProps) {
               onChange={(e) => setLink(e.target.value)}
             />
             <button type="submit" disabled={busy || !link.trim()}>
+              <Link2 />
               解析并转写
             </button>
           </form>
@@ -244,6 +247,7 @@ export function Operations({ draft }: OperationsProps) {
                   )
                 }
               >
+                <Send />
                 放入默认 Bot 草稿
               </button>
             </>
@@ -384,6 +388,7 @@ export function Operations({ draft }: OperationsProps) {
                   )
                 }
               >
+                <Send />
                 将当前前 {Math.min(visible.length, 20)} 条放入 Bot 草稿
               </button>
             )}

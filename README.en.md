@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="public/logos/diehao-jade.png" width="128" alt="Strata" />
+  <img src="public/logos/krew-logo.png" width="128" alt="Krew" />
 </p>
 
-<h1 align="center">Strata</h1>
+<h1 align="center">Krew</h1>
 
 <p align="center">A workspace for multiple AI accounts, private chats and group conversations</p>
 
@@ -14,10 +14,10 @@
   <a href="https://github.com/Acefake/Strata/stargazers"><img src="https://img.shields.io/github/stars/Acefake/Strata?style=flat-square" alt="GitHub stars" /></a>
 </p>
 
-<p align="center">Strata is an unofficial fork of <a href="https://github.com/ldjx7/multi-agent-account-manager">Multi-Agent Account Manager</a>, independently maintained and released by Acefake.</p>
+<p align="center">Krew is an unofficial fork of <a href="https://github.com/ldjx7/multi-agent-account-manager">Multi-Agent Account Manager</a>, independently maintained and released by Acefake.</p>
 
 <p align="center">
-  <a href="https://github.com/Acefake/Strata/releases"><strong>Download Strata</strong></a> ·
+  <a href="https://github.com/Acefake/Strata/releases"><strong>Download Krew</strong></a> ·
   <a href="docs/guide.en.md">User guide</a> ·
   <a href="https://github.com/Acefake/Strata/issues">Report an issue</a> ·
   <a href="README.md">简体中文</a>
@@ -72,7 +72,7 @@ npm run tauri -- build
 
 ## Feedback and contributions
 
-Include your OS, Strata version and reproduction steps in [Issues](https://github.com/Acefake/Strata/issues). Redact account details, cookies and API keys from screenshots and logs.
+Include your OS, Krew version and reproduction steps in [Issues](https://github.com/Acefake/Strata/issues). Redact account details, cookies and API keys from screenshots and logs.
 
 ## License and credits
 

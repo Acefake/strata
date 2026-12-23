@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import {
   Globe, ExternalLink, MessageSquare, ClipboardPaste, Eraser, LogIn, LogOut, PinOff, UserRoundMinus,
   AtSign, Eye, EyeOff, Info, ListChecks, MessageSquarePlus, House, X,
-  Paperclip, Bell, Palette, Puzzle, SlidersHorizontal, Workflow, Server, Network, RefreshCw, Pencil, Trash2, UserRoundPlus, Download, Settings, Moon, Sun, Monitor, Zap, ListFilter, UsersRound, ArrowUp, Pin, BookmarkPlus, ScanLine, Copy, Reply, Search, Upload, ContactRound, UserRound, Plus, GripVertical, MessageCircle, Ellipsis, PanelLeftClose, PanelRightOpen, PanelRightClose, ChevronDown, ChevronRight, LayoutDashboard, FileText, History, Brain, NotebookPen
+  Paperclip, Bell, Palette, Puzzle, SlidersHorizontal, Workflow, Server, Network, RefreshCw, Pencil, Trash2, UserRoundPlus, Download, Settings, Moon, Sun, Monitor, Zap, ListFilter, UsersRound, ArrowUp, Pin, BookmarkPlus, ScanLine, Copy, Reply, Search, Upload, ContactRound, UserRound, Plus, GripVertical, MessageCircle, Ellipsis, PanelLeftClose, PanelRightOpen, PanelRightClose, ChevronDown, ChevronRight, LayoutDashboard, FileText, History, Brain, NotebookPen,
+  Save, Check, KeyRound, LoaderCircle, ArrowUpRight, Plug, Cpu, MonitorCog, Waypoints, Sparkles, Columns2, ClipboardCheck, Route, Crown,
+  FolderOpen, Volume2, ShieldCheck, Undo2, ArrowLeftRight, ChevronUp, CheckCheck, ArrowLeft, Terminal
 } from "lucide-react";
 
 // Generate the same Lucide artwork for string-based message and account views at build time.
@@ -64,6 +66,29 @@ const icons = {
   ICON_HISTORY: History,
   ICON_BRAIN: Brain,
   ICON_NOTEBOOK_SM: NotebookPen,
+  ICON_SAVE: Save,
+  ICON_CHECK: Check,
+  ICON_KEY: KeyRound,
+  ICON_SPINNER: LoaderCircle,
+  ICON_OPEN: ArrowUpRight,
+  ICON_PLUG: Plug,
+  ICON_MODEL: Cpu,
+  ICON_MONITOR_CTRL: MonitorCog,
+  ICON_NETWORK_API: Waypoints,
+  ICON_MODE_AUTO: Sparkles,
+  ICON_MODE_PARALLEL: Columns2,
+  ICON_MODE_REVIEW: ClipboardCheck,
+  ICON_MODE_RELAY: Route,
+  ICON_MODE_COMMANDER: Crown,
+  ICON_FOLDER: FolderOpen,
+  ICON_AUDIO: Volume2,
+  ICON_SHIELD: ShieldCheck,
+  ICON_UNDO: Undo2,
+  ICON_SWAP: ArrowLeftRight,
+  ICON_CHEVRON_UP: ChevronUp,
+  ICON_CHECK_ALL: CheckCheck,
+  ICON_BACK: ArrowLeft,
+  ICON_TERMINAL: Terminal,
 };
 
 export const uiIcons = Object.fromEntries(Object.entries(icons).map(([key, icon]) => [

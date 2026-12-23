@@ -1043,6 +1043,27 @@ impl Drop for Page {
   }
 }
 
+struct CachedDirectPage {
+  page: Page,
+  last_used: std::time::Instant,
+}
+
+const DIRECT_PAGE_IDLE_TTL: Duration = Duration::from_secs(600);
+
+fn direct_page_pool() -> &'static tokio::sync::Mutex<HashMap<String, CachedDirectPage>> {
+  static POOL: std::sync::OnceLock<tokio::sync::Mutex<HashMap<String, CachedDirectPage>>> =
+    std::sync::OnceLock::new();
+  POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+}
+
+pub(crate) async fn evict_direct_page(uuid: &str) {
+  let removed = {
+    let mut pool = direct_page_pool().lock().await;
+    pool.remove(uuid)
+  };
+  drop(removed);
+}
+
 impl Page {
   async fn modes(&self) -> Result<Modes> {
     let data = self.wait(json!({"op":"modes"}), 10, "modes_timeout").await?;
@@ -1202,14 +1223,83 @@ impl Page {
         return Err(timeout);
       }
       let interval = if progress.is_some() {
-        140
+        40
+      } else if action["op"] == "bootstrap" {
+        80
       } else if seconds > 120 {
         1500
       } else {
-        350
+        300
       };
       tokio::time::sleep(Duration::from_millis(interval)).await;
     }
+  }
+
+  fn rotate_turn_nonce(&mut self) {
+    let old = std::mem::replace(&mut self.nonce, Uuid::new_v4().simple().to_string());
+    let cleanup = format!("try{{delete window['__strata_{old}']}}catch(_){{}}");
+    let _ = self.view.eval(&cleanup);
+  }
+
+  async fn resolve_current_proxy(mgr: &SessionManager, key: &AccountKey) -> Result<Option<Url>> {
+    let locked = mgr.inner.lock().await;
+    if !matches_account(&locked.store, key) {
+      return Err("account_removed");
+    }
+    let account = locked
+      .store
+      .accounts
+      .iter()
+      .find(|a| a.uuid == key.uuid && a.provider_id == key.provider_id)
+      .ok_or("account_removed")?;
+    SessionManager::resolve_account_effective_proxy(&locked.store, account).map_err(|_| "invalid_proxy")
+  }
+
+  async fn take_or_open_direct(
+    mgr: &SessionManager,
+    app: &AppHandle,
+    key: &AccountKey,
+  ) -> Result<(Self, bool)> {
+    let current_proxy = Self::resolve_current_proxy(mgr, key).await?;
+    let cached_opt = {
+      let mut pool = direct_page_pool().lock().await;
+      let now = std::time::Instant::now();
+      pool.retain(|_, entry| now.duration_since(entry.last_used) < DIRECT_PAGE_IDLE_TTL);
+      pool.remove(&key.uuid)
+    };
+    if let Some(mut cached) = cached_opt {
+      if cached.page.proxy == current_proxy {
+        cached.page.rotate_turn_nonce();
+        if cached
+          .page
+          .wait(json!({"op":"bootstrap"}), 3, "session_not_ready")
+          .await
+          .is_ok()
+        {
+          return Ok((cached.page, true));
+        }
+      }
+      drop(cached);
+    }
+    let page = Self::open(mgr, app, key).await?;
+    Ok((page, false))
+  }
+
+  async fn put_back_direct(uuid: String, mut page: Self) {
+    page.rotate_turn_nonce();
+    let replaced = {
+      let mut pool = direct_page_pool().lock().await;
+      let now = std::time::Instant::now();
+      pool.retain(|_, entry| now.duration_since(entry.last_used) < DIRECT_PAGE_IDLE_TTL);
+      pool.insert(
+        uuid,
+        CachedDirectPage {
+          page,
+          last_used: now,
+        },
+      )
+    };
+    drop(replaced);
   }
 
   async fn generate(
@@ -1357,10 +1447,21 @@ pub(crate) async fn direct(
   let mode = saved_mode(&preference(&mgr.app_data_dir().await, key));
   let _guard = lock.lock().await;
   let result = async {
-    let page = Page::open(mgr, app, key).await?;
-    let sent = AtomicBool::new(false);
+    let (mut page, mut reused) = Page::take_or_open_direct(mgr, app, key).await?;
     let kind = if mode == "task" { "task" } else { "text" };
-    let result = page.generate(prompt, json!(kind), files, &sent, Some(progress)).await?;
+    let mut sent = AtomicBool::new(false);
+    let gen_res = match page.generate(prompt, json!(kind), files, &sent, Some(progress)).await {
+      Err(err) if reused && !sent.load(Ordering::Acquire) => {
+        let _ = err;
+        drop(page);
+        page = Page::open(mgr, app, key).await?;
+        reused = false;
+        sent = AtomicBool::new(false);
+        page.generate(prompt, json!(kind), files, &sent, Some(progress)).await
+      }
+      other => other,
+    };
+    let result = gen_res?;
     let text = result["text"].as_str().unwrap_or_default().to_owned();
     let count = result["count"].as_u64().unwrap_or(0);
     if count > 8 {
@@ -1389,6 +1490,8 @@ pub(crate) async fn direct(
     if text.trim().is_empty() && media.is_empty() {
       return Err("empty_reply");
     }
+    let _ = reused;
+    Page::put_back_direct(key.uuid.clone(), page).await;
     Ok(protocol_client::ProtocolReply {
       text,
       media,

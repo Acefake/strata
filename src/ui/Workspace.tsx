@@ -97,7 +97,7 @@ function NavigationRail({ bar }: { bar: Bar }) {
 function TitleBar({ bar }: { bar: Bar }) {
   return <header className="glass-topbar" data-wx-drag="1">
     <div className="glass-topbar-left" data-wx-drag="1">
-      <span className="inline-flex" role="img" aria-label={t("叠境")} dangerouslySetInnerHTML={{__html: bar.logo}} />
+      <span className="inline-flex" role="img" aria-label={t("群灵")} dangerouslySetInnerHTML={{__html: bar.logo}} />
       {bar.expandLeft && <Button className="glass-icon-pill" data-expand-split-side="left"
         icon={PanelLeft} label={t("展开左侧 AI 内容")}/>}
       <nav className="lg-topbar-nav-chips">

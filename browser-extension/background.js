@@ -63,14 +63,14 @@ const pendingNoteRpc = new Map();
 function callNoteRpc(payload, timeoutMs = 12000) {
   if (connectionStatus !== "connected") {
     return Promise.reject(
-      new Error(trBg("尚未连接到本地叠境桌面端", "Not connected to Strata Desktop"))
+      new Error(trBg("尚未连接到本地群灵桌面端", "Not connected to Krew Desktop"))
     );
   }
   const requestId = `note_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pendingNoteRpc.delete(requestId);
-      reject(new Error(trBg("请求叠境笔记本超时", "Notebook request timed out")));
+      reject(new Error(trBg("请求群灵笔记本超时", "Notebook request timed out")));
     }, timeoutMs);
     pendingNoteRpc.set(requestId, { resolve, reject, timer });
     if (!sendWs({ ...payload, requestId })) {
@@ -442,7 +442,7 @@ async function connectWs(force = false) {
     for (const entry of pendingNoteRpc.values()) {
       clearTimeout(entry.timer);
       entry.reject(
-        new Error(trBg("与叠境桌面端的连接已断开", "Disconnected from Strata Desktop"))
+        new Error(trBg("与群灵桌面端的连接已断开", "Disconnected from Krew Desktop"))
       );
     }
     pendingNoteRpc.clear();
@@ -459,7 +459,7 @@ async function connectWs(force = false) {
         pendingUserPrompt: null,
         error:
           ev?.reason ||
-          trBg("与叠境桌面端的连接已断开", "Disconnected from Strata Desktop"),
+          trBg("与群灵桌面端的连接已断开", "Disconnected from Krew Desktop"),
       };
     }
     void cleanupAutomationSession();
@@ -472,7 +472,7 @@ async function connectWs(force = false) {
   socket.addEventListener("error", () => {
     if (ws !== socket) return;
     if (connectionStatus === "connecting") {
-      lastError = trBg("无法连接到本地叠境桌面端", "Unable to connect to Strata Desktop");
+      lastError = trBg("无法连接到本地群灵桌面端", "Unable to connect to Krew Desktop");
     }
   });
 }
@@ -603,8 +603,8 @@ function currentOverlayLabel(actionDetail) {
   const who = acc ? acc.alias : "AI";
   const engineTag = activeEngine === "cdp" ? "CDP" : "DOM";
   return actionDetail
-    ? trBg(`叠境 (${engineTag}) · ${who}：${actionDetail}`, `Strata (${engineTag}) · ${who}: ${actionDetail}`)
-    : trBg(`叠境 (${engineTag}) · ${who} 正在操控页面…`, `Strata (${engineTag}) · ${who} controlling page…`);
+    ? trBg(`群灵 (${engineTag}) · ${who}：${actionDetail}`, `Krew (${engineTag}) · ${who}: ${actionDetail}`)
+    : trBg(`群灵 (${engineTag}) · ${who} 正在操控页面…`, `Krew (${engineTag}) · ${who} controlling page…`);
 }
 
 chrome.webNavigation?.onCommitted?.addListener((details) => {
@@ -1272,7 +1272,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (connectionStatus !== "connected") {
       sendResponse({
         ok: false,
-        error: trBg("尚未连接到本地叠境桌面端", "Not connected to Strata Desktop"),
+        error: trBg("尚未连接到本地群灵桌面端", "Not connected to Krew Desktop"),
       });
       return false;
     }

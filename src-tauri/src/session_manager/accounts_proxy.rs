@@ -1527,6 +1527,17 @@ impl SessionManager {
     {
       let locked = self.inner.lock().await;
       Self::sync_bound_pool_routes(&locked.store, &pool_id);
+      let gemini_uuids: Vec<String> = locked
+        .store
+        .accounts
+        .iter()
+        .filter(|a| a.provider_id.is_gemini() && a.proxy_pool_id.as_deref() == Some(pool_id.as_str()))
+        .map(|a| a.uuid.clone())
+        .collect();
+      drop(locked);
+      for uid in gemini_uuids {
+        super::muse_mcp::gemini::evict_direct_page(&uid).await;
+      }
     }
 
     self.emit_snapshot(app, &snap);

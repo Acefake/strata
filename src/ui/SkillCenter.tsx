@@ -18,6 +18,7 @@ import {
   Pencil,
   History,
   ChevronDown,
+  Save,
 } from "lucide-react";
 import {
   catalog,
@@ -295,9 +296,11 @@ export function SkillCenter(props: SkillsProps) {
               onChange={(e) => setGithub(e.target.value)}
             />
             <button disabled={busy} className="sk-primary">
+              <Eye />
               {busy ? "正在读取" : "预览导入"}
             </button>
             <button type="button" onClick={() => setGithub(null)}>
+              <X />
               取消
             </button>
           </form>
@@ -380,7 +383,10 @@ export function SkillCenter(props: SkillsProps) {
             <Layers />
             <p>{query ? "没有匹配的技能" : "当前分类下还没有技能"}</p>
             {query ? (
-              <button onClick={() => search("")}>清除搜索</button>
+              <button onClick={() => search("")}>
+                <X />
+                清除搜索
+              </button>
             ) : (
               <button className="sk-primary" onClick={() => edit(initial())}>
                 <Plus />
@@ -396,7 +402,10 @@ export function SkillCenter(props: SkillsProps) {
             <h3>删除「{remove.title}」？</h3>
             <p>该技能及其版本将从技能中心移除。</p>
             <footer>
-              <button onClick={() => askRemove(null)}>取消</button>
+              <button onClick={() => askRemove(null)}>
+                <X />
+                取消
+              </button>
               <button
                 disabled={busy}
                 className="sk-primary"
@@ -415,6 +424,7 @@ export function SkillCenter(props: SkillsProps) {
                   })
                 }
               >
+                <Trash2 />
                 删除
               </button>
             </footer>
@@ -603,8 +613,12 @@ function SkillEditor({
                   value={path}
                   onChange={(e) => add(e.target.value)}
                 />
-                <button>添加</button>
+                <button>
+                  <Plus />
+                  添加
+                </button>
                 <button type="button" onClick={() => add(null)}>
+                  <X />
                   取消
                 </button>
               </form>
@@ -694,7 +708,10 @@ function SkillEditor({
               </select>
             </label>
           )}
-          <button onClick={close}>取消</button>
+          <button onClick={close}>
+            <X />
+            取消
+          </button>
           <button
             disabled={busy}
             className="sk-primary"
@@ -702,6 +719,7 @@ function SkillEditor({
               save({ ...item, ...meta, files, server: server || undefined })
             }
           >
+            <Save />
             {template ? "保存" : "保存版本"}
           </button>
         </footer>

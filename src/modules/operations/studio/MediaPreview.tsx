@@ -172,6 +172,7 @@ export function MediaPreview({ item, initial, close, refresh, prompt }) {
                   <button
                     onClick={() => copy(cues.map((c) => c.text).join("\n"))}
                   >
+                    <Copy size={14} />
                     仅复制文字
                   </button>
                 )}

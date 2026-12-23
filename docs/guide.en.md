@@ -1,4 +1,4 @@
-# Strata user guide
+# Krew user guide
 
 [Project home](../README.en.md) · [简体中文](guide.md)
 
@@ -23,7 +23,7 @@
   - Desktop exposes **10 native Computer Use tools** (accessibility UI tree, screenshot capture, mouse, keyboard, clipboard, app launcher, file read/write, shell execution, browser control, and sending local files back to chat), usable by **Muse / Hark / Cue as well as the Built-in Brain**.
   - Built-in **3-tier safety approval** (auto GUI + confirm Shell/file write, always ask, or auto with app blocklist), foreground app blocklist, per-run max step limit, and emergency stop shortcut **`Cmd/Ctrl+Shift+Esc`**; supports **end-to-end encrypted remote computer control** from synced phones or desktops via Self-Hosted Realtime Sync.
 - **Bidirectional MCP Bridge (Local MCP Server + External MCP Clients)**:
-  - **Local MCP Server**: Expose Strata's desktop control tools on `127.0.0.1` via authenticated HTTP JSON-RPC 2.0 (`/mcp`), with one-click config copy for **Claude Code / Codex** (governed by your Computer Use approval policy).
+  - **Local MCP Server**: Expose Krew's desktop control tools on `127.0.0.1` via authenticated HTTP JSON-RPC 2.0 (`/mcp`), with one-click config copy for **Claude Code / Codex** (governed by your Computer Use approval policy).
   - **External MCP Clients**: Connect external **Stdio** or **HTTP (JSON / SSE + optional Bearer Token)** MCP servers (presets for Playwright, Desktop Filesystem, HTTP MCP) with one-click tool discovery for the Built-in Brain.
 - **OS-Level Multi-Account Container Isolation**: Separate UUID `WKWebsiteDataStore` on macOS & iOS (iOS 17+), isolated WebView2 `UserDataFolder` on Windows, and isolated WebView `MULTI_PROFILE` on Android.
 - **Native Lightweight Chat & Direct Protocol Channels (All Platforms)**:
@@ -33,10 +33,10 @@
   - **Xiaodou / ChatGPT Dot**: Full native protocol channels (Dot includes `/backend-api/wham/usage` real-time quota sync) with lightweight messaging and on-demand WebView switching.
   - **Lightweight Chat Cards (One-Click Switch for Hark / Muse)**: Toggle native lightweight chat from the ⚡ icon on an account row or in **Account Settings** (or batch-switch all Hark/Muse accounts in Settings) to save RAM and switch instantly across dozens of accounts; switch back to **WebView** anytime for interactive verification.
 - **Chrome / Edge Browser Companion Extension (Desktop)**:
-  - Built-in Chromium extension (`v0.2.7`) letting you query any Strata account directly from Chrome's side panel, attach page text/tabs/screenshots, or run multi-step browser automation (enforces manual approval before password/payment/delete/submit actions, with a live takeover overlay).
-  - **Settings → Integrations** includes **Prepare & Open Extension Folder** for drag-and-drop installation, auto hot-reload when Strata updates, silent `/health` probing, and full English / Chinese localization.
+  - Built-in Chromium extension (`v0.2.7`) letting you query any Krew account directly from Chrome's side panel, attach page text/tabs/screenshots, or run multi-step browser automation (enforces manual approval before password/payment/delete/submit actions, with a live takeover overlay).
+  - **Settings → Integrations** includes **Prepare & Open Extension Folder** for drag-and-drop installation, auto hot-reload when Krew updates, silent `/health` probing, and full English / Chinese localization.
 - **External IM Channels — WeChat iLink & QQ Bot (Desktop)**:
-  - Connect **WeChat (QR binding)** or a **QQ Bot (`AppID` / `AppSecret`)** to message any Strata direct account or group chat remotely from WeChat or QQ.
+  - Connect **WeChat (QR binding)** or a **QQ Bot (`AppID` / `AppSecret`)** to message any Krew direct account or group chat remotely from WeChat or QQ.
   - Supports sender allowlists (with one-click allow from recent senders) and **Smart Summary** or **All Member Replies** push modes.
 - **Global Notebook with AI Read/Write (All Platforms)**:
   - Built-in encrypted-syncable **Markdown Global Notebook** supporting create, edit, pin, tags, Markdown preview, `.md` export, one-click **Save to notebook** on any AI reply, and inserting notes into chats.
@@ -143,7 +143,7 @@ For Muse/Meta or services where embedded OAuth is blocked, click **+ Add → Imp
 1. Go to **Settings → Integrations**, click **Apply & Enable** to start the `127.0.0.1` bridge and generate a pair token.
 2. Click **Prepare & Open Extension Folder** to reveal `browser-extension` (or extract `account-manager-browser-extension.zip` from Releases).
 3. Open `chrome://extensions` in Chrome or Edge, enable **Developer mode**, and drag the `browser-extension` folder onto the page (or use **Load unpacked**).
-4. Open the extension side panel, enter the **Port** and **Pair Token**, and start chatting with your Strata accounts or running browser automation tasks. Future updates reload automatically when idle.
+4. Open the extension side panel, enter the **Port** and **Pair Token**, and start chatting with your Krew accounts or running browser automation tasks. Future updates reload automatically when idle.
 
 ### 9. External IM Channels & Global Notebook
 
@@ -166,7 +166,7 @@ For Muse/Meta or services where embedded OAuth is blocked, click **+ Add → Imp
 Manage both directions under Desktop **Brain → MCP Tools**:
 
 1. **Local MCP Server (For Claude Code / Codex)**:
-   - Enable the `127.0.0.1` HTTP JSON-RPC 2.0 MCP endpoint (`/mcp`, protocol `2024-11-05`) with custom port and Bearer Token authentication, and click **Copy Claude / Codex Config** to expose Strata's desktop tools to external coding agents under your Computer Use approval rules.
+   - Enable the `127.0.0.1` HTTP JSON-RPC 2.0 MCP endpoint (`/mcp`, protocol `2024-11-05`) with custom port and Bearer Token authentication, and click **Copy Claude / Codex Config** to expose Krew's desktop tools to external coding agents under your Computer Use approval rules.
 2. **External MCP Clients (For Built-in Brain)**:
    - Connect **Stdio** or **HTTP (JSON / SSE + optional Bearer Token)** MCP servers (presets for **Playwright Browser**, **Desktop Filesystem**, and **HTTP MCP**), test & discover tools in one click, and let the Built-in Brain invoke them automatically.
 
@@ -204,14 +204,14 @@ Download installers from [GitHub Releases](https://github.com/Acefake/Strata/rel
 
 > `account-manager-macos-universal.app.tar.gz` is for macOS in-app auto-updates only. For first-time install, use the `.dmg`.
 
-- **macOS**: Drag `叠境 Strata.app` into `/Applications` before launching. Since the app is not Apple-notarized, if macOS reports it is damaged or from an unidentified developer, run `xattr -rd com.apple.quarantine '/Applications/叠境 Strata.app'` (or allow it in **System Settings → Privacy & Security**).
+- **macOS**: Drag `群灵 Krew.app` into `/Applications` before launching. Since the app is not Apple-notarized, if macOS reports it is damaged or from an unidentified developer, run `xattr -rd com.apple.quarantine '/Applications/群灵 Krew.app'` (or allow it in **System Settings → Privacy & Security**).
 - **Windows**: Click **More info → Run anyway** if SmartScreen prompts. Requires Microsoft Edge WebView2 Runtime (built into Windows 11).
 - **Android**: Allow **Install unknown apps** when prompted; relies on Android System WebView `MULTI_PROFILE`.
 - **iOS**: Self-sign with Sideloadly / SideStore / AltStore (renew every 7 days for free Apple IDs) and trust the developer profile in **Settings → General → VPN & Device Management**.
 
 ## Updates and releases
 
-Strata checks the latest stable release on [Acefake/Strata](https://github.com/Acefake/Strata/releases) using `latest.json`, then falls back to the same repository's Releases API. It never falls back to upstream installers.
+Krew checks the latest stable release on [Acefake/Strata](https://github.com/Acefake/Strata/releases) using `latest.json`, then falls back to the same repository's Releases API. It never falls back to upstream installers.
 
 Windows release builds download and verify updates in the background. After a manual check or a failed download, select **Download update**. Only **Install now** starts the installer. Check again if the release changes. Follow the prompts on macOS and Android. Sign the IPA yourself on iOS.
 

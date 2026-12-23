@@ -8,21 +8,23 @@ type Option = {
   data?: Record<string, string>;
   disabled?: boolean;
   selected: boolean;
+  icon?: string;
 };
 
 export function segments(className: string, options: Option[]) {
-  return options.map(({ label, title, id, data, disabled, selected }) => {
+  return options.map(({ label, title, id, data, disabled, selected, icon }) => {
     const attrs = Object.entries(data ?? {}).map(([key, value]) =>
       ` data-${key}="${escapeHtml(value)}"`).join("");
+    const content = icon ? `${icon}<span class="btn-text">${escapeHtml(label)}</span>` : escapeHtml(label);
     return `<button type="button" class="${className}${selected ? " active" : ""}"
       aria-pressed="${selected}"${id ? ` id="${escapeHtml(id)}"` : ""}
-      ${title ? `title="${escapeHtml(title)}"` : ""}${attrs}${disabled ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+      ${title ? `title="${escapeHtml(title)}"` : ""}${attrs}${disabled ? " disabled" : ""}>${content}</button>`;
   }).join("");
 }
 
-export function choices(className: string, key: string, selected: string | number, labels: Record<string, string>) {
+export function choices(className: string, key: string, selected: string | number, labels: Record<string, string>, icons: Record<string, string> = {}) {
   return segments(className, Object.entries(labels).map(([value, label]) => ({
-    label: t(label), selected: value === String(selected), data: { [key]: value },
+    label: t(label), selected: value === String(selected), data: { [key]: value }, icon: icons[value],
   })));
 }
 

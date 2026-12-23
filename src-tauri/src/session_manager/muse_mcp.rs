@@ -1036,7 +1036,7 @@ impl Service {
       let mut workshop = protocol_muse::WorkshopTurn::default();
       let reply = protocol_muse::send_side_chat_stream_reply(
         &row.account_id,
-        "叠境视频工坊",
+        "群灵视频工坊",
         proxy.as_ref(),
         &cookie,
         prompt,

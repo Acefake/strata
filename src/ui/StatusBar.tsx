@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Check, Copy, Logs, MemoryStick, Plug, Server, Settings, X } from "lucide-react";
+import { Check, Copy, Eraser, Logs, MemoryStick, Plug, Server, Settings, X } from "lucide-react";
 import { t } from "../i18n";
 import { formatMemory, isFailure, listenerState, type RuntimeStatus } from "./runtimeStatus";
 import "./statusBar.css";
@@ -114,7 +114,7 @@ export function StatusBar({ servers, onSettings }: { servers: ServiceRow[]; onSe
   const state = listenerState(status);
   const rows = status?.logs?.filter(row => !errorsOnly || isFailure(row.action));
   const external = t("外部已启用 {0}", status?.external ?? "—");
-  const memory = status?.memory ? t("叠境进程树专用工作集（含 WebView2）") : t("内存暂不可用");
+  const memory = status?.memory ? t("群灵进程树专用工作集（含 WebView2）") : t("内存暂不可用");
   const address = status ? `127.0.0.1:${status.port}` : "";
   return <>
     {supportsPopover && <div id="mcp-status-dialog" popover="auto" role="dialog" aria-labelledby="mcp-status-title"
@@ -154,7 +154,7 @@ export function StatusBar({ servers, onSettings }: { servers: ServiceRow[]; onSe
           <button aria-pressed={!errorsOnly} onClick={() => setErrorsOnly(false)}>{t("全部")}</button>
           <button aria-pressed={errorsOnly} onClick={() => setErrorsOnly(true)}>{t("错误")}</button>
           <button className="runtime-clear" disabled={clearing || !status?.logs?.length}
-            onClick={clearLogs}>{clearFailed ? t("清空失败，重试") : t("清空")}</button>
+            onClick={clearLogs}><Eraser size={13}/>{clearFailed ? t("清空失败，重试") : t("清空")}</button>
           <button aria-label={t("关闭")} onClick={() => supportsPopover ? logPanel.current?.hidePopover() : setIncludeLogs(false)}><X size={14}/></button>
         </header>
         <div className="runtime-events" tabIndex={0}>

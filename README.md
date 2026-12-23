@@ -72,12 +72,12 @@ npm run tauri -- build
 
 ## 反馈与贡献
 
-请在 [Issues](https://github.com/Acefake/Strata/issues) 提供系统、叠境 Strata 版本和复现步骤。提交截图或日志前请遮挡账号、Cookie 和 API Key。
+请在 [Issues](https://github.com/Acefake/Strata/issues) 提供系统、群灵 Krew 版本和复现步骤。提交截图或日志前请遮挡账号、Cookie 和 API Key。
 
 ## 许可与署名
 
 本分支基于 [ldjx7/multi-agent-account-manager](https://github.com/ldjx7/multi-agent-account-manager) 的开源社区版开发。上游官方发行版可能包含的闭源 Pro 扩展不随本仓库提供。
 
 - [qybaihe/botark](https://github.com/qybaihe/botark)：参考了其原生协议直连工作台思路，用于完善 Muse（Noise + Protobuf）、Hark 原生会话收发及富媒体协议回传能力。
-- [Resinat/Resin](https://github.com/Resinat/Resin)：参考了其代理池网关的粘性路由（Sticky Session）与 `{account}` 会话分流设计，用于构建叠境 Strata 内置路由器代理池与故障自动转移机制。
+- [Resinat/Resin](https://github.com/Resinat/Resin)：参考了其代理池网关的粘性路由（Sticky Session）与 `{account}` 会话分流设计，用于构建群灵 Krew 内置路由器代理池与故障自动转移机制。
 - 本项目已加入并致谢 [LINUX DO](https://linux.do/) 开源社区，基于 [Apache-2.0](LICENSE) 协议开源。

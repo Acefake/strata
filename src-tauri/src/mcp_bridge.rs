@@ -1070,7 +1070,7 @@ async fn handle_local_mcp_http(
           "jsonrpc": "2.0",
           "id": id,
           "result": {
-            "content": [{ "type": "text", "text": "叠境中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
+            "content": [{ "type": "text", "text": "群灵中尚未开启「允许 AI 助手控制当前电脑」开关。" }],
             "isError": true
           }
         })
@@ -1078,7 +1078,7 @@ async fn handle_local_mcp_http(
         cu_settings.approval_mode, classify_tool_risk(tool_name, &tool_args), (false, false),
       ) {
         let policy_err = if cu_settings.approval_mode == ComputerUseApprovalMode::AlwaysAsk {
-          "本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠境设置中调整权限策略后再调用。"
+          "本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在群灵设置中调整权限策略后再调用。"
         } else {
           "本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"
         };

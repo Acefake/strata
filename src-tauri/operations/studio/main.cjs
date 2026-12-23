@@ -32,7 +32,7 @@ function revision(file) {
 const versions = new Map([file, audit].map((f) => [f, revision(f)]));
 function unchanged(f) {
   if ((versions.get(f) ?? "") !== revision(f))
-    throw Error("运营数据已由其他程序更新，请退出旧版运营盒并重启叠境");
+    throw Error("运营数据已由其他程序更新，请退出旧版运营盒并重启群灵");
 }
 function save(f, data) {
   const tmp = f + "." + require("crypto").randomUUID() + ".tmp";

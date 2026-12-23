@@ -356,7 +356,7 @@ pub mod studio {
       return json!(view
         .dialog()
         .message(format!("{}\n\n{}", text("message"), text("detail")))
-        .title("叠境 · 操作确认")
+        .title("群灵 · 操作确认")
         .parent(&window)
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::OkCancelCustom(

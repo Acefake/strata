@@ -4,6 +4,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
+  BarChart3,
   RefreshCw,
   Download,
   Captions,
@@ -369,11 +371,17 @@ export function AnalysisHistory({
                 {authors ? (
                   x.report ? (
                     <button onClick={open}>
+                      {expanded === x.id ? <ChevronUp size={14} /> : <FileText size={14} />}
                       {expanded === x.id ? "收起" : "查看报告"}
                     </button>
                   ) : (
                     <>
                       <button onClick={open}>
+                        {expanded === x.id && mode === "detail" ? (
+                          <ChevronUp size={14} />
+                        ) : (
+                          <BarChart3 size={14} />
+                        )}
                         {expanded === x.id && mode === "detail"
                           ? "收起"
                           : "详情与排行"}
@@ -386,6 +394,11 @@ export function AnalysisHistory({
                       </button>
                       {x.has_analysis && (
                         <button onClick={() => toggle("report")}>
+                          {expanded === x.id && mode === "report" ? (
+                            <ChevronUp size={14} />
+                          ) : (
+                            <FileText size={14} />
+                          )}
                           {expanded === x.id && mode === "report"
                             ? "收起报告"
                             : "查看报告"}

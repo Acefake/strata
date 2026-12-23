@@ -2,6 +2,7 @@ import { Thumbnail } from "./bridge";
 import { DailyChart } from "./DailyChart";
 import { source as liveSource } from "virtual:operations-data";
 import React, { useMemo } from "react";
+import { RefreshCw } from "lucide-react";
 import { Chart } from "./panels";
 import { metrics } from "virtual:operations-data";
 
@@ -85,7 +86,10 @@ export function HomeStats({
     return (
       <div className="row">
         截至 {end} 没有采集记录。
-        <button onClick={seeWorks}>前往作品管理同步</button>
+        <button onClick={seeWorks}>
+          <RefreshCw size={14} />
+          前往作品管理同步
+        </button>
       </div>
     );
   return (

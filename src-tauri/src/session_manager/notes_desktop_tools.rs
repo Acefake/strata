@@ -911,6 +911,16 @@ impl SessionManager {
     None
   }
 
+  pub(super) fn build_context_desktop_prompt_for_turn(
+    locked: &InnerState,
+    user_text: &str,
+  ) -> Option<String> {
+    if !crate::desktop_tools::should_inject_desktop_control_prompt(user_text) {
+      return None;
+    }
+    Self::build_context_desktop_prompt(locked)
+  }
+
   pub(super) fn build_context_desktop_prompt(locked: &InnerState) -> Option<String> {
     let local_os = if cfg!(desktop) && locked.store.settings.computer_use.enabled {
       Some(if cfg!(target_os = "macos") {

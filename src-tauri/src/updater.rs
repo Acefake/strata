@@ -653,7 +653,7 @@ async fn install_macos_update(
   if lower_name.ends_with(".dmg") || lower_name.ends_with(".pkg") {
     open::that_detached(dest_path).map_err(|e| format!("打开安装包失败: {e}"))?;
     let msg = if lower_name.ends_with(".pkg") {
-      "已打开安装器，请按提示完成更新并重新启动叠境"
+      "已打开安装器，请按提示完成更新并重新启动群灵"
     } else {
       "已打开 DMG 镜像，请将应用拖入 Applications 完成覆盖安装"
     };
@@ -1172,7 +1172,7 @@ struct RemoteCommunityConfig {
 fn fallback_community_qr() -> CommunityQrInfo {
   CommunityQrInfo {
     title: "上游项目交流群（ldjx7）".to_string(),
-    subtitle: "叠境问题请提交到 GitHub Issues，以下聊天群由上游项目维护".to_string(),
+    subtitle: "群灵问题请提交到 GitHub Issues，以下聊天群由上游项目维护".to_string(),
     qr_data_url: None,
     wechat_qr_data_url: None,
     wechat_id: "1134249277".to_string(),

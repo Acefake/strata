@@ -14582,3 +14582,60 @@ body.wx-split-dragging {
 }
 
 
+
+/* Icon + text buttons: icons sit before the label, spinner replaces the icon while saving. */
+.mini-btn,
+.mini-link-btn,
+.workflow-mode-btn,
+.settings-tab-btn,
+.appearance-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.btn > svg,
+.mini-btn > svg,
+.mini-link-btn > svg,
+.workflow-mode-btn > svg,
+.settings-tab-btn > svg,
+.appearance-seg-btn > svg,
+.btn-spin > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+
+.mini-btn > svg,
+.mini-link-btn > svg,
+.workflow-mode-btn > svg,
+.settings-tab-btn > svg,
+.appearance-seg-btn > svg {
+  width: 13px;
+  height: 13px;
+}
+
+.btn-spin {
+  display: inline-flex;
+  animation: btn-spin 0.9s linear infinite;
+}
+
+@keyframes btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spin {
+    animation: none;
+  }
+}
+
+.btn:focus-visible,
+.mini-btn:focus-visible,
+.mini-link-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
