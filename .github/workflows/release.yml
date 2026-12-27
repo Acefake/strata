@@ -50,7 +50,7 @@ jobs:
       matrix:
         include:
           - name: macOS
-            runner: macos-15
+            runner: macos-26
             targets: aarch64-apple-darwin
             build: --target aarch64-apple-darwin --bundles app
             artifact: macos-arm64-pkg
