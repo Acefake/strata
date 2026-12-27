@@ -28,7 +28,7 @@ type Bar = {
   onTab: (id: string) => void;
   listVisible: boolean; listToggle: boolean; expandLeft: boolean;
   rail: {
-    filter: string; groupStatus: string; unreadTotal: number; navAriaLabel: string; domainSwitchHtml: string; navItemsHtml: string;
+    filter: string; unreadTotal: number; navAriaLabel: string; domainSwitchHtml: string; navItemsHtml: string;
     pagerHtml: string; computerUse: boolean; configurable: boolean; settingsTitle: string; warn: boolean;
   };
 };
@@ -36,18 +36,11 @@ type Bar = {
 function ConversationTabs({ bar }: { bar: Bar }) {
   const { tab, rail } = bar;
   const contacts = tab === "contacts";
-  const groups = !contacts && rail.filter === "group";
   return <nav className="conversation-tabs" aria-label={t("消息")}>
-    <Button data-chat-filter="all" data-desktop-tab="chats" aria-pressed={!contacts && !groups}>
+    <Button data-chat-filter="all" data-desktop-tab="chats" aria-pressed={!contacts}>
       {t("消息")}
       <span className="conversation-indicator" key={rail.unreadTotal}>
         {rail.unreadTotal > 0 && <span className="wx-badge-dot">{rail.unreadTotal > 99 ? "99+" : rail.unreadTotal}</span>}
-      </span>
-    </Button>
-    <Button data-chat-filter="group" aria-pressed={groups}>
-      {t("Bot")}
-      <span className="conversation-indicator" key={rail.groupStatus}>
-        {rail.groupStatus && <span className={"lg-dock-dot " + rail.groupStatus} aria-hidden="true"/>}
       </span>
     </Button>
     <Button data-desktop-tab="contacts" aria-pressed={contacts} onClick={() => bar.onTab("contacts")}>
@@ -68,7 +61,7 @@ const RailNavHtml = memo(function RailNavHtml({ label, html }: { label: string; 
 
 function NavigationRail({ bar }: { bar: Bar }) {
   const { rail, tab, onTab } = bar;
-  const messagesActive = tab === "contacts" || (tab === "chats" && (rail.filter === "all" || rail.filter === "group"));
+  const messagesActive = tab === "contacts" || (tab === "chats" && rail.filter === "all");
   const shortcut = bar.platform === "macos" ? "⌘K" : "Ctrl K";
   return <aside className="wx-rail wx-left-rail lg-dock-rail" data-wx-drag="1">
     <nav className="workspace-nav" aria-label={t("主导航")}>

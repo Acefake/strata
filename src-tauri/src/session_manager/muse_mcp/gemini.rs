@@ -1056,6 +1056,27 @@ fn direct_page_pool() -> &'static tokio::sync::Mutex<HashMap<String, CachedDirec
   POOL.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
 }
 
+// Start navigation while the user composes. Never queue speculative work
+// behind a generation, and leave bootstrap validation to the actual send.
+pub(crate) async fn warm_direct_page(mgr: &SessionManager, app: &AppHandle, key: &AccountKey) {
+  let lock = {
+    let mut state = mgr.inner.lock().await;
+    if !state.store.accounts.iter().any(|a| a.uuid == key.uuid && a.provider_id == key.provider_id
+      && a.lightweight_chat && a.auth_state == crate::storage::AuthState::Authenticated) {
+      return;
+    }
+    state.group_member_locks.entry(key.clone()).or_default().clone()
+  };
+  let Ok(_guard) = lock.try_lock() else { return };
+  if direct_page_pool().lock().await.get(&key.uuid)
+    .is_some_and(|entry| entry.last_used.elapsed() < DIRECT_PAGE_IDLE_TTL) {
+    return;
+  }
+  if let Ok(page) = Page::open(mgr, app, key).await {
+    Page::put_back_direct(key.uuid.clone(), page).await;
+  }
+}
+
 pub(crate) async fn evict_direct_page(uuid: &str) {
   let removed = {
     let mut pool = direct_page_pool().lock().await;
@@ -1270,14 +1291,7 @@ impl Page {
     if let Some(mut cached) = cached_opt {
       if cached.page.proxy == current_proxy {
         cached.page.rotate_turn_nonce();
-        if cached
-          .page
-          .wait(json!({"op":"bootstrap"}), 3, "session_not_ready")
-          .await
-          .is_ok()
-        {
-          return Ok((cached.page, true));
-        }
+        return Ok((cached.page, true));
       }
       drop(cached);
     }
@@ -1309,8 +1323,9 @@ impl Page {
     files: &[DirectUploadAttachment],
     submitted: &AtomicBool,
     progress: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
+    reused: bool,
   ) -> Result<Value> {
-    self.wait(json!({"op":"bootstrap"}), 45, "session_not_ready").await?;
+    self.wait(json!({"op":"bootstrap"}), if reused { 3 } else { 45 }, "session_not_ready").await?;
     if kind == "task" && !self.modes().await?.task {
       return Err("task_unavailable");
     }
@@ -1360,7 +1375,7 @@ impl Page {
     files: &[DirectUploadAttachment],
     submitted: &AtomicBool,
   ) -> Result<Arc<Media>> {
-    let result = self.generate(prompt, json!(kind), files, submitted, None).await?;
+    let result = self.generate(prompt, json!(kind), files, submitted, None, false).await?;
     service
       .pool
       .lock()
@@ -1450,14 +1465,14 @@ pub(crate) async fn direct(
     let (mut page, mut reused) = Page::take_or_open_direct(mgr, app, key).await?;
     let kind = if mode == "task" { "task" } else { "text" };
     let mut sent = AtomicBool::new(false);
-    let gen_res = match page.generate(prompt, json!(kind), files, &sent, Some(progress)).await {
+    let gen_res = match page.generate(prompt, json!(kind), files, &sent, Some(progress), reused).await {
       Err(err) if reused && !sent.load(Ordering::Acquire) => {
         let _ = err;
         drop(page);
         page = Page::open(mgr, app, key).await?;
         reused = false;
         sent = AtomicBool::new(false);
-        page.generate(prompt, json!(kind), files, &sent, Some(progress)).await
+        page.generate(prompt, json!(kind), files, &sent, Some(progress), reused).await
       }
       other => other,
     };

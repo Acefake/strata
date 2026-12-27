@@ -42,7 +42,7 @@ use session_manager::{
 use site_adapters::SiteAdaptersSnapshot;
 use storage::{
   AccountKey, BrowserBridgeStatus, ComputerUseSettings, ExternalAgentKind,
-  GroupMemberRole, GroupSharedSkill, GroupWorkflowMode, ImChannelConfig, ImChannelRuntimeStatus,
+  ImChannelConfig, ImChannelRuntimeStatus,
   ImWechatQrPollResult, ImWechatQrStartResult, LocalMcpStatus, McpServerConfig, McpToolTestResult,
   SubscriptionNode,
 };
@@ -679,18 +679,6 @@ async fn reorder_providers(
     return Err("仅账号管理页可以调整服务顺序".to_string());
   }
   mgr.reorder_providers(ordered_provider_ids).await
-}
-
-#[tauri::command]
-async fn reorder_group_chats(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  ordered_group_ids: Vec<String>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以调整群聊顺序".to_string());
-  }
-  mgr.reorder_group_chats(ordered_group_ids).await
 }
 
 #[tauri::command]
@@ -2502,116 +2490,6 @@ async fn pull_webdav_sync(
 }
 
 #[tauri::command]
-async fn select_group_chat(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: Option<String>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以切换群聊".to_string());
-  }
-  mgr.select_group_chat(&app, group_id).await
-}
-
-#[tauri::command]
-async fn create_group_chat(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  name: String,
-  members: Vec<AccountKey>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以创建群聊".to_string());
-  }
-  mgr.create_group_chat(&app, name, members).await
-}
-
-#[tauri::command]
-async fn update_group_chat(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  name: String,
-  members: Vec<AccountKey>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以编辑群聊".to_string());
-  }
-  mgr.update_group_chat(&app, group_id, name, members).await
-}
-
-#[tauri::command]
-async fn delete_group_chat(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以删除群聊".to_string());
-  }
-  mgr.delete_group_chat(&app, group_id).await
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn send_group_message(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  content: String,
-  target_members: Option<Vec<AccountKey>>,
-  auto_channels: Option<Vec<String>>,
-  attachments: Option<Vec<crate::protocol_client::DirectUploadAttachment>>,
-  reply_to_id: Option<String>,
-  template_id: Option<String>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以发送群聊消息".to_string());
-  }
-  mgr
-    .send_group_message(&app, group_id, content, target_members, auto_channels, attachments, reply_to_id, template_id)
-    .await
-}
-
-#[tauri::command]
-async fn retry_group_message(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  msg_id: String,
-  resume_commander: Option<bool>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以重试群聊消息".to_string());
-  }
-  mgr.retry_group_message(&app, group_id, msg_id, resume_commander.unwrap_or(false)).await
-}
-
-#[tauri::command]
-async fn resolve_group_approval(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  msg_id: String,
-  decision: String,
-  input_text: Option<String>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以处理群聊授权".to_string());
-  }
-  mgr
-    .resolve_group_approval(&app, group_id, msg_id, decision, input_text)
-    .await
-}
-
-#[tauri::command]
 async fn load_chat_history(
   mgr: State<'_, Arc<SessionManager>>,
   webview: tauri::Webview,
@@ -2621,6 +2499,7 @@ async fn load_chat_history(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以读取历史消息".to_string());
   }
+  if owner.starts_with("group:") { return Err("会话不可用".into()); }
   mgr.load_chat_history(owner, before).await
 }
 
@@ -2632,7 +2511,9 @@ async fn chat_list_summaries(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以读取会话摘要".to_string());
   }
-  Ok(mgr.chat_list_summaries().await)
+  let mut list = mgr.chat_list_summaries().await;
+  list.summaries.retain(|s| s.group_id.is_none());
+  Ok(list)
 }
 
 #[tauri::command]
@@ -2648,6 +2529,7 @@ async fn chat_read_page(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以分页读取会话消息".to_string());
   }
+  if conversation_id.starts_with("group:") { return Err("会话不可用".into()); }
   mgr
     .chat_read_page(
       conversation_id,
@@ -2668,7 +2550,9 @@ async fn chat_subscribe_deltas(
   if webview.label() != "manager" {
     return Err("仅账号管理页可以订阅会话增量".to_string());
   }
-  Ok(mgr.chat_subscribe_deltas(after_version).await)
+  let mut batch = mgr.chat_subscribe_deltas(after_version).await;
+  batch.events.retain(|e| !e.conversation_id.starts_with("group:"));
+  Ok(batch)
 }
 
 #[tauri::command]
@@ -2698,83 +2582,6 @@ async fn save_cached_media_to_downloads(
   mgr
     .save_cached_media_to_downloads(&app, cache_file, suggested_name)
     .await
-}
-
-#[tauri::command]
-async fn sync_group_message_reply(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  msg_id: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以同步群聊回复".to_string());
-  }
-  mgr.sync_group_message_reply(&app, group_id, msg_id).await
-}
-
-#[tauri::command]
-async fn clear_group_messages(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以清空群聊记录".to_string());
-  }
-  mgr.clear_group_messages(group_id).await
-}
-
-#[tauri::command]
-async fn start_group_new_topic(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  keep_shared_context: bool,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以开启新话题".to_string());
-  }
-  mgr.start_group_new_topic(group_id, keep_shared_context).await
-}
-
-#[tauri::command]
-async fn update_group_knowledge(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  shared_context: String,
-  shared_skills: Vec<GroupSharedSkill>,
-  member_roles: Vec<GroupMemberRole>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以保存群聊知识配置".to_string());
-  }
-  let snap = mgr
-    .update_group_knowledge(group_id.clone(), shared_context, shared_skills, member_roles)
-    .await?;
-  mgr.enqueue_group_upsert_by_id(&app, &group_id).await;
-  Ok(snap)
-}
-
-#[tauri::command]
-async fn append_group_shared_context(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  snippet: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以沉淀群聊上下文".to_string());
-  }
-  let snap = mgr
-    .append_group_shared_context(group_id.clone(), snippet)
-    .await?;
-  mgr.enqueue_group_upsert_by_id(&app, &group_id).await;
-  Ok(snap)
 }
 
 #[tauri::command]
@@ -2953,61 +2760,6 @@ async fn delete_external_agent(
   let res = mgr.delete_external_agent(id).await?;
   mgr.push_local_host_presence(&app).await;
   Ok(res)
-}
-
-#[tauri::command]
-#[allow(clippy::too_many_arguments)]
-async fn update_group_workflow(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  workflow_mode: GroupWorkflowMode,
-  max_relay_hops: u8,
-  commander: Option<AccountKey>,
-  cross_member_context: Option<bool>,
-  allow_relay_return: Option<bool>,
-  max_revisits_per_member: Option<u8>,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以修改协作模式".to_string());
-  }
-  mgr
-    .update_group_workflow(
-      group_id,
-      workflow_mode,
-      max_relay_hops,
-      commander,
-      cross_member_context,
-      allow_relay_return,
-      max_revisits_per_member,
-    )
-    .await
-}
-
-#[tauri::command]
-async fn stop_group_relay(
-  app: AppHandle,
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以停止群聊接力".to_string());
-  }
-  mgr.stop_group_relay(&app, group_id).await
-}
-
-#[tauri::command]
-async fn reset_group_thread_binding(
-  mgr: State<'_, Arc<SessionManager>>,
-  webview: tauri::Webview,
-  group_id: String,
-  member: AccountKey,
-) -> Result<ManagerSnapshot, String> {
-  if webview.label() != "manager" {
-    return Err("仅账号管理页可以重置成员绑定会话".to_string());
-  }
-  mgr.reset_group_thread_binding(group_id, member).await
 }
 
 #[tauri::command]
@@ -3510,7 +3262,6 @@ pub fn run() {
       remove_account,
       reorder_accounts,
       reorder_providers,
-      reorder_group_chats,
       reload_account,
       clear_account_data,
       reveal_downloaded_file,
@@ -3545,24 +3296,12 @@ pub fn run() {
       update_cloud_sync_config,
       export_cloud_sync_config_qr,
       import_cloud_sync_config_uri,
-      select_group_chat,
-      create_group_chat,
-      update_group_chat,
-      delete_group_chat,
-      send_group_message,
-      retry_group_message,
-      resolve_group_approval,
       load_cached_media,
       load_chat_history,
       chat_list_summaries,
       chat_read_page,
       chat_subscribe_deltas,
       save_cached_media_to_downloads,
-      sync_group_message_reply,
-      clear_group_messages,
-      start_group_new_topic,
-      update_group_knowledge,
-      append_group_shared_context,
       upsert_external_agent,
       update_external_agent_model,
       delete_external_agent,
@@ -3587,9 +3326,6 @@ pub fn run() {
       operations::read_yybox_workspace,
       operations::analyze_operations_media,
       operations::operations_call,
-      update_group_workflow,
-      stop_group_relay,
-      reset_group_thread_binding,
       get_site_adapters,
       save_site_adapter_overrides,
       reset_site_adapter_overrides,

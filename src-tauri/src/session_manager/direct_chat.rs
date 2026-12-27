@@ -1,5 +1,37 @@
 use super::*;
 
+// Progress messages are full snapshots. Flush the newest text on the deadline
+// even if the provider pauses without sending another frame.
+async fn next_stream_text(
+  rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>,
+  next_emit: &mut tokio::time::Instant,
+) -> Option<String> {
+  let mut text = rx.recv().await?;
+  while tokio::time::Instant::now() < *next_emit {
+    match tokio::time::timeout_at(*next_emit, rx.recv()).await {
+      Ok(Some(newer)) => text = newer,
+      _ => break,
+    }
+  }
+  *next_emit = tokio::time::Instant::now() + std::time::Duration::from_millis(40);
+  Some(text)
+}
+
+#[tokio::test]
+async fn stream_flushes_latest_snapshot_while_sender_is_idle() {
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  let mut deadline = tokio::time::Instant::now();
+  tx.send("a".to_string()).unwrap();
+  assert_eq!(next_stream_text(&mut rx, &mut deadline).await.as_deref(), Some("a"));
+  tx.send("ab".to_string()).unwrap();
+  tx.send("abc".to_string()).unwrap();
+  let text = tokio::time::timeout(std::time::Duration::from_secs(1),
+    next_stream_text(&mut rx, &mut deadline)).await.unwrap();
+  assert_eq!(text.as_deref(), Some("abc"));
+  drop(tx);
+  assert!(next_stream_text(&mut rx, &mut deadline).await.is_none());
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ResolvedBrainTarget {
   Protocol {
@@ -1047,6 +1079,10 @@ impl SessionManager {
     self.emit_snapshot(app, &snap);
     if !enabled && needs_switch {
       return self.switch_account_internal(app, key, true).await;
+    }
+    #[cfg(desktop)]
+    if enabled && is_authed {
+      self.schedule_protocol_warmup(app, key.clone());
     }
     #[cfg(desktop)]
     if enabled && is_authed && provider_id.is_xiaodou() {
@@ -2237,34 +2273,8 @@ impl SessionManager {
         let uuid_prog = key.uuid.clone();
         let mid_prog = assistant_msg_id.clone();
         let fwd_handle = tauri::async_runtime::spawn(async move {
-          let mut last_emit = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(1))
-            .unwrap_or_else(std::time::Instant::now);
-          let mut latest_text: Option<String> = None;
-          while let Some(partial) = prog_rx.recv().await {
-            latest_text = Some(partial);
-            if last_emit.elapsed() >= std::time::Duration::from_millis(60) {
-              if let Some(txt) = latest_text.take() {
-                last_emit = std::time::Instant::now();
-                mgr_prog
-                  .update_direct_reply(
-                    &app_prog,
-                    &pid_prog,
-                    &uuid_prog,
-                    &mid_prog,
-                    GroupReplyStatus::Streaming,
-                    Some(txt),
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                  )
-                  .await;
-              }
-            }
-          }
-          if let Some(txt) = latest_text {
+          let mut next_emit = tokio::time::Instant::now();
+          while let Some(txt) = next_stream_text(&mut prog_rx, &mut next_emit).await {
             mgr_prog
               .update_direct_reply(
                 &app_prog,
@@ -2767,34 +2777,8 @@ impl SessionManager {
       let uuid_prog = key.uuid.clone();
       let mid_prog = assistant_msg_id.clone();
       let fwd_handle = tauri::async_runtime::spawn(async move {
-        let mut last_emit = std::time::Instant::now()
-          .checked_sub(std::time::Duration::from_secs(1))
-          .unwrap_or_else(std::time::Instant::now);
-        let mut latest_text: Option<String> = None;
-        while let Some(partial) = prog_rx.recv().await {
-          latest_text = Some(partial);
-          if last_emit.elapsed() >= std::time::Duration::from_millis(60) {
-            if let Some(txt) = latest_text.take() {
-              last_emit = std::time::Instant::now();
-              mgr_prog
-                .update_direct_reply(
-                  &app_prog,
-                  &pid_prog,
-                  &uuid_prog,
-                  &mid_prog,
-                  GroupReplyStatus::Streaming,
-                  Some(txt),
-                  None,
-                  None,
-                  None,
-                  None,
-                  false,
-                )
-                .await;
-            }
-          }
-        }
-        if let Some(txt) = latest_text {
+        let mut next_emit = tokio::time::Instant::now();
+        while let Some(txt) = next_stream_text(&mut prog_rx, &mut next_emit).await {
           mgr_prog
             .update_direct_reply(
               &app_prog,

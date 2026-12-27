@@ -1165,6 +1165,16 @@ pub fn invalidate_account_caches(account_uuid: &str) {
   }
 }
 
+pub(crate) async fn warm_muse_gateway(proxy_url: Option<&url::Url>, cookie_header: &str) {
+  if cookie_header.trim().is_empty() { return; }
+  if let Ok(client) = build_protocol_http_client(proxy_url, 30) {
+    let _ = tokio::time::timeout(
+      Duration::from_secs(15),
+      get_cached_or_fetch_creds(&client, cookie_header, proxy_url, false),
+    ).await;
+  }
+}
+
 async fn get_cached_or_fetch_creds(
   client: &reqwest::Client,
   cookie_header: &str,
@@ -1172,6 +1182,21 @@ async fn get_cached_or_fetch_creds(
   force_refresh: bool,
 ) -> ProtocolOutcome<MuseGatewayCreds> {
   let key = muse_creds_cache_key(cookie_header, proxy_url);
+  // A send racing account selection shares the same gateway lookup. Never
+  // hold the global map lock over I/O or serialize unrelated accounts.
+  type Gate = tokio::sync::Mutex<()>;
+  static GATES: OnceLock<Mutex<HashMap<String, std::sync::Weak<Gate>>>> = OnceLock::new();
+  let gate = {
+    let mut gates = GATES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    gates.retain(|_, gate| gate.strong_count() > 0);
+    let slot = gates.entry(key.clone()).or_default();
+    slot.upgrade().unwrap_or_else(|| {
+      let gate = std::sync::Arc::new(Gate::new(()));
+      *slot = std::sync::Arc::downgrade(&gate);
+      gate
+    })
+  };
+  let _lookup = gate.lock().await;
   let cache = MUSE_CREDS_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
   if force_refresh {
     if let Ok(mut guard) = cache.lock() {
@@ -2379,9 +2404,10 @@ async fn connect_muse_noise(
 ) -> ProtocolOutcome<MuseNoiseConn> {
   let mut connected_ws = None;
   let mut last_ws_err = None;
-  for attempt in 0..3 {
+  // Retry transient handshake failures once, before sending any prompt.
+  for attempt in 0..2 {
     if attempt > 0 {
-      tokio::time::sleep(Duration::from_millis(800)).await;
+      tokio::time::sleep(Duration::from_millis(200)).await;
     }
     let creds = match get_cached_or_fetch_creds(client, cookie_header, proxy_url, attempt > 0).await {
       ProtocolOutcome::Ok(c) => c,
@@ -2400,6 +2426,7 @@ async fn connect_muse_noise(
       proxy_url, &ws_url, hyper_util::client::proxy::matcher::Matcher::from_system,
     ).await {
       Ok(connection) => connection,
+      Err(reason) if reason.contains("超时") => return ProtocolOutcome::FallbackWebView(reason),
       Err(reason) => {
         last_ws_err = Some(reason);
         continue;
@@ -4216,6 +4243,20 @@ fn append_muse_bubble_text(
   true
 }
 
+fn muse_completion_delay_ms(state: &MuseStreamState) -> u64 {
+  if !state.workshop && state.active_subagent_count == 0
+    && !state.reply_text.trim().is_empty() && state.media.is_empty()
+    && state.pending_video_urls.is_empty() && !state.last_activity_code.is_empty()
+    && is_muse_idle_activity(&state.last_activity_code)
+  {
+    700
+  } else if is_muse_idle_activity(&state.last_activity_code) || state.chat_stream_ended {
+    2500
+  } else {
+    4500
+  }
+}
+
 fn apply_root_agent_status_update(state: &mut MuseStreamState, payload: &Value) -> String {
   state.active_subagent_count = payload
     .get("count")
@@ -4231,6 +4272,20 @@ fn apply_root_agent_status_update(state: &mut MuseStreamState, payload: &Value) 
     .and_then(|v| v.as_str())
     .map(|s| s.trim().to_ascii_lowercase())
     .unwrap_or_default();
+  // Some text conversations only emit responding -> online after the last
+  // text delta. Do not infer completion from a heartbeat or a quiet socket.
+  if !state.workshop
+    && state.last_activity_code == "responding"
+    && matches!(code.as_str(), "online" | "idle" | "ready" | "completed" | "done")
+    && state.active_subagent_count == 0
+    && state.cur_msg_has_text
+    && !state.reply_text.trim().is_empty()
+    && state.media.is_empty()
+    && state.pending_video_urls.is_empty()
+    && !muse_message_done_has_pending_work(payload)
+  {
+    state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(900));
+  }
   state.last_activity_code = code.clone();
   code
 }
@@ -4491,7 +4546,7 @@ async fn process_muse_event_line(
         state.last_text_at = Instant::now();
         if let Some(ref tx) = progress_tx {
           if !state.reply_text.trim().is_empty()
-            && (state.reply_text.len().saturating_sub(state.last_emit_len) >= 8
+            && (state.last_emit_len == 0 || state.reply_text.len().saturating_sub(state.last_emit_len) >= 8
               || state.last_emit_at.elapsed() >= Duration::from_millis(40))
           {
             let _ = tx.send(state.reply_text.clone());
@@ -4584,6 +4639,7 @@ async fn process_muse_event_line(
       if is_muse_idle_activity(&code)
         && state.active_subagent_count == 0
         && state.saw_message_done
+        && state.settle_deadline.is_none()
         && (!state.reply_text.trim().is_empty() || !state.media.is_empty())
       {
         if let Some(approval) = conn.fetch_pending_approval(ignored_approval_ids).await {
@@ -4785,11 +4841,7 @@ async fn process_muse_event_line(
         if muse_turn_still_working(payload, state) {
           state.settle_deadline = None;
         } else {
-          let wait_ms = if is_muse_idle_activity(&state.last_activity_code) || state.chat_stream_ended {
-            2500
-          } else {
-            4500
-          };
+          let wait_ms = muse_completion_delay_ms(state);
           state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(wait_ms));
         }
       }
@@ -4846,11 +4898,7 @@ async fn process_muse_event_line(
         if muse_turn_still_working(payload, state) {
           state.settle_deadline = None;
         } else {
-          let wait_ms = if is_muse_idle_activity(&state.last_activity_code) || state.chat_stream_ended {
-            2500
-          } else {
-            4500
-          };
+          let wait_ms = muse_completion_delay_ms(state);
           state.settle_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(wait_ms));
         }
       }
@@ -5190,6 +5238,10 @@ async fn stream_muse_reply_with_session(
         {
           return res;
         }
+        // Approval polling can queue another bubble or tool event.
+        if state.settle_deadline != Some(sd) {
+          continue;
+        }
         if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
           finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
           eprintln!(
@@ -5309,44 +5361,9 @@ async fn stream_muse_reply_with_session(
             thread_url: None,
           });
         }
-        if let Some(sd) = state.settle_deadline {
-          if tokio::time::Instant::now() >= sd {
-            if let Some(approval) = conn.fetch_pending_approval(&ignored_approval_ids).await {
-              if let Some(res) = try_handle_muse_approval(
-                conn,
-                &mut state,
-                &mut ignored_approval_ids,
-                auto_approve,
-                &mut auto_rounds,
-                &mut idle_deadline,
-                hard_deadline,
-                approval,
-              )
-              .await
-              {
-                return res;
-              }
-              continue;
-            }
-            if !state.reply_text.trim().is_empty() || !state.media.is_empty() {
-              finalize_muse_reply_media(conn, proxy_url, cookie_header, &mut state, workshop.as_deref_mut()).await;
-              eprintln!(
-                "[muse-stream] exit reason=settle_after_timeout elapsed={}s text_len={} media={}",
-                started_at.elapsed().as_secs(),
-                state.reply_text.len(),
-                state.media.len()
-              );
-              if let Some(turn) = workshop {
-                turn.record_settle(&state);
-              }
-              return ProtocolOutcome::Ok(ProtocolReply {
-                text: state.reply_text,
-                media: state.media,
-                thread_url: None,
-              });
-            }
-            state.settle_deadline = None;
-          }
+        // Use the same approval and queued-event checks as the main loop.
+        if state.settle_deadline.is_some_and(|sd| tokio::time::Instant::now() >= sd) {
+          continue;
         }
         if state.last_text_at.elapsed() >= Duration::from_secs(1)
           && last_probe_at.elapsed() >= Duration::from_millis(2000)
@@ -6581,6 +6598,38 @@ mod tests {
       strip_muse_sandbox_markdown_placeholders("生成好了\n\n![img](sandbox://workspace/a.png)\n\n\n想要换个风格吗"),
       "生成好了\n\n想要换个风格吗"
     );
+  }
+
+  #[test]
+  fn plain_text_can_settle_on_root_idle_without_a_done_frame() {
+    let mut state = workshop_state();
+    state.workshop = false;
+    state.saw_message_done = false;
+    state.cur_msg_has_text = true;
+    state.reply_text = "42".into();
+    for (before, after, count, workshop) in [
+      ("online", "online", 0, false),
+      ("running_tool", "online", 0, false),
+      ("responding", "online", 1, false),
+      ("responding", "online", 0, true),
+      ("responding", "running_tool", 0, false),
+    ] {
+      state.workshop = workshop;
+      state.last_activity_code = before.into();
+      apply_root_agent_status_update(&mut state, &serde_json::json!({"activity_code":after,"count":count}));
+      assert!(state.settle_deadline.is_none());
+    }
+    state.last_activity_code = "responding".into();
+    apply_root_agent_status_update(&mut state, &serde_json::json!({"activity_code":"online","count":0}));
+    let deadline = state.settle_deadline.unwrap();
+    apply_root_agent_status_update(&mut state, &serde_json::json!({"activity_code":"online"}));
+    assert_eq!(state.settle_deadline, Some(deadline));
+    assert_eq!(muse_completion_delay_ms(&state), 700);
+    state.workshop = true;
+    assert_eq!(muse_completion_delay_ms(&state), 2500);
+    state.workshop = false;
+    state.pending_video_urls.insert("pending".into());
+    assert_eq!(muse_completion_delay_ms(&state), 2500);
   }
 
   fn workshop_state() -> MuseStreamState {

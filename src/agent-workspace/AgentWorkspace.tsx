@@ -409,7 +409,7 @@ function Create({ draft, catalog, created, fail }: { draft?: ChatDraft; catalog:
               <option value="">空白新会话</option>
               {legacyList.map((c) => (
                 <option key={c.conversationId} value={c.conversationId}>
-                  [{c.kind === "group" ? "群聊" : "单聊"}] {c.title} · {c.totalMessages} 条消息
+                  {c.title} · {c.totalMessages} 条消息
                 </option>
               ))}
             </select>

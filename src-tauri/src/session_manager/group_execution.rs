@@ -1013,7 +1013,9 @@ impl SessionManager {
       }
     };
 
-    let member_guard = if matches!(&transport, ResolvedMemberTransport::WebView { .. }) {
+    // Gemini takes this same account lock inside direct().
+    let member_guard = if matches!(&transport, ResolvedMemberTransport::WebView { .. })
+      && !member_key.provider_id.is_gemini() {
       let member_lock = {
         let mut locked = self.inner.lock().await;
         Arc::clone(locked.group_member_locks.entry(base_account_key(member_key)).or_default())

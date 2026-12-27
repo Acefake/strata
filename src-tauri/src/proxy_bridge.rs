@@ -199,6 +199,90 @@ impl PoolRouteState {
 type PoolListenerEntry = (url::Url, Arc<RwLock<PoolRouteState>>, Arc<AtomicBool>, Arc<AtomicBool>);
 static POOL_ACCOUNT_MAP: OnceLock<Mutex<HashMap<String, PoolListenerEntry>>> = OnceLock::new();
 
+// Some local tunnels acknowledge CONNECT before their remote TLS handshake.
+// Probe only the provider origin, without cookies, redirects or chat data.
+#[cfg(windows)]
+async fn web_origin_reachable(proxy: &url::Url, origin: &url::Url) -> bool {
+  let Ok(local) = resolve_local_http_proxy(proxy) else { return false };
+  let Ok(route) = reqwest::Proxy::all(local.as_str()) else { return false };
+  let Ok(client) = crate::platform::new_reqwest_client_builder()
+    // HEAD over h2 can reset even on a working route (Gemini).
+    .http1_only()
+    .no_proxy()
+    .proxy(route)
+    .redirect(reqwest::redirect::Policy::none())
+    .timeout(Duration::from_secs(4))
+    .build()
+  else { return false };
+  client.head(origin.clone()).send().await.is_ok_and(|res| {
+    !res.status().is_server_error() && res.status().as_u16() != 407
+  })
+}
+
+#[cfg(windows)]
+impl PoolRouteState {
+  fn automatic_web_candidates(&self) -> Vec<usize> {
+    if self.manual_pinned || self.dynamic_rotating || self.proxies.len() < 2 {
+      return Vec::new();
+    }
+    // Adjacent subscription entries often share the same failing route.
+    // Sample across the pool before falling back to neighboring entries.
+    let len = self.proxies.len();
+    let now = Instant::now();
+    let mut indices = Vec::with_capacity(4);
+    for offset in [0, len / 3, 2 * len / 3].into_iter().chain(1..len) {
+      let idx = (self.pinned_index + offset) % len;
+      if !indices.contains(&idx) && self.cooldown_until[idx].is_none_or(|until| until <= now) {
+        indices.push(idx);
+        if indices.len() == 4 { break; }
+      }
+    }
+    indices
+  }
+}
+
+#[cfg(windows)]
+pub(crate) async fn prepare_web_route(account: String, local: url::Url, entry: String) {
+  let Some(state) = POOL_ACCOUNT_MAP.get().and_then(|map| {
+    let guard = map.lock().ok()?;
+    let (route, state, _, alive) = guard.get(&account)?;
+    (local == *route && alive.load(Ordering::Acquire)).then(|| Arc::clone(state))
+  }) else { return };
+  let Ok(url) = url::Url::parse(&entry) else { return };
+  if url.scheme() != "https" { return; }
+  let Ok(origin) = url::Url::parse(&url.origin().ascii_serialization()) else { return };
+  let (proxies, indices, pinned) = {
+    let route = state.read().await;
+    (route.proxies.clone(), route.automatic_web_candidates(), route.pinned_index)
+  };
+  let Some((&primary, backups)) = indices.split_first() else { return };
+  if backups.is_empty() { return; }
+  // Give the existing route a head start. After that, accept the first valid
+  // response rather than waiting out the failed route's full timeout.
+  let mut alternatives = tokio::task::JoinSet::new();
+  let preferred = proxies[primary].clone();
+  let target = origin.clone();
+  alternatives.spawn(async move { (primary, web_origin_reachable(&preferred, &target).await) });
+  let result = tokio::time::timeout(Duration::from_millis(1500), alternatives.join_next()).await;
+  if matches!(result, Ok(Some(Ok((_, true))))) { return; }
+  for &idx in backups {
+    let proxy = proxies[idx].clone();
+    let target = origin.clone();
+    alternatives.spawn(async move { (idx, web_origin_reachable(&proxy, &target).await) });
+  }
+  while let Some(outcome) = alternatives.join_next().await {
+    let Ok((idx, true)) = outcome else { continue };
+    if idx == primary { return; }
+    let mut route = state.write().await;
+    if route.manual_pinned || route.dynamic_rotating || route.pinned_index != pinned
+      || route.proxies != proxies { return; }
+    route.mark_success(idx);
+    #[cfg(debug_assertions)]
+    eprintln!("[web-load] HTTPS failover {} -> {}", primary, idx);
+    return;
+  }
+}
+
 pub fn is_dynamic_rotating_proxy(proxy_url: &url::Url) -> bool {
   if crate::platform::proxy_url_has_rand_template(proxy_url.as_str()) {
     return true;
@@ -1117,11 +1201,26 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
     return Err("代理池内所有节点均不可用，已拦截直连".to_string());
   }
 
-  for idx in candidates {
+  // Only a CONNECT handshake is safe to abandon before forwarding any
+  // application bytes. Pinned routes and single-node pools keep their limits.
+  let bounded = method.eq_ignore_ascii_case("CONNECT") && candidates.len() > 1;
+  let deadline = tokio::time::Instant::now() + CONNECT_TIMEOUT;
+  let count = candidates.len();
+  for (pos, idx) in candidates.into_iter().enumerate() {
     let Some(upstream) = proxies_snapshot.get(idx) else {
       continue;
     };
-    match connect_upstream_for_request(upstream, head_str, method, target, version).await {
+    let connect = connect_upstream_for_request(upstream, head_str, method, target, version);
+    let result = if bounded {
+      let now = tokio::time::Instant::now();
+      if now >= deadline { break; }
+      let until = if pos + 1 == count { deadline } else { deadline.min(now + Duration::from_secs(3)) };
+      tokio::time::timeout_at(until, connect).await
+        .unwrap_or_else(|_| Err("代理节点握手超时".to_string()))
+    } else {
+      connect.await
+    };
+    match result {
       Ok((remote, send_200, extra_downstream)) => {
         {
           let mut guard = state.write().await;
@@ -1228,6 +1327,42 @@ mod tests {
       stream.read_exact(&mut pong).await.unwrap();
       assert_eq!(&pong, b"PONG");
     }
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn web_preflight_keeps_pins_rotation_and_cooldowns() {
+    let nodes = (1..=6).map(|port| url::Url::parse(&format!("http://127.0.0.1:{port}")).unwrap()).collect();
+    let mut route = PoolRouteState::new("web", "test", nodes, Some(4), false);
+    assert!(route.automatic_web_candidates().is_empty());
+    route.manual_pinned = false;
+    route.dynamic_rotating = true;
+    assert!(route.automatic_web_candidates().is_empty());
+    route.dynamic_rotating = false;
+    route.cooldown_until[5] = Some(Instant::now() + POOL_COOLDOWN);
+    assert_eq!(route.automatic_web_candidates(), vec![4, 0, 2, 1]);
+  }
+
+  #[tokio::test]
+  async fn pool_connect_skips_a_stalled_handshake() {
+    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = spawn_mock_socks5(None).await;
+    let nodes = vec![
+      url::Url::parse(&format!("socks5://{}", stalled.local_addr().unwrap())).unwrap(),
+      url::Url::parse(&format!("socks5://{live}")).unwrap(),
+    ];
+    let mut route = PoolRouteState::new("slow", "test", nodes, None, false);
+    route.pinned_index = 0;
+    let state = Arc::new(RwLock::new(route));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    let (server, _) = listener.accept().await.unwrap();
+    tokio::spawn(handle_pool_client(server, state.clone()));
+    client.write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n").await.unwrap();
+    let (resp, end) = tokio::time::timeout(Duration::from_secs(6), read_http_head(&mut client))
+      .await.unwrap().unwrap();
+    assert!(std::str::from_utf8(&resp[..end]).unwrap().contains("200"));
+    assert_eq!(state.read().await.pinned_index, 1);
   }
 
   #[tokio::test]

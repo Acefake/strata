@@ -248,7 +248,7 @@ export function Operations({ draft }: OperationsProps) {
                 }
               >
                 <Send />
-                放入默认 Bot 草稿
+                放入当前会话草稿
               </button>
             </>
           )}
@@ -389,7 +389,7 @@ export function Operations({ draft }: OperationsProps) {
                 }
               >
                 <Send />
-                将当前前 {Math.min(visible.length, 20)} 条放入 Bot 草稿
+                将当前前 {Math.min(visible.length, 20)} 条放入当前会话草稿
               </button>
             )}
             {visible.map((w, i) => (

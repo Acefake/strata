@@ -21,16 +21,11 @@ it("quotes the message on the same direct topic and rejects a stale topic", () =
   expect(reactionRequest(state, "direct:gemini:003:old", message, "😛")).toBeUndefined();
 });
 
-it("targets only the sender and avoids mentions in archived quotes", () => {
-  const send = (state: ReturnType<typeof fixture>) => reactionRequest(state, "group:g", message, "👍");
-  expect(send(fixture())?.args).toMatchObject({ targetMembers: [sender], replyToId: "m" });
-  const archived = send(fixture([]));
-  expect(archived?.args).toMatchObject({ targetMembers: [sender], replyToId: null });
-  expect(archived?.args.content).toContain("＠all 你好");
-  expect(reactionRequest(fixture(), "group:g", { ...message, sender: null }, "👍")).toBeUndefined();
+it("never sends reactions to an archived group", () => {
+  expect(reactionRequest(fixture(), "group:g", message, "👍")).toBeUndefined();
 });
 
 it("flags ongoing responses as busy", () => {
   const state = fixture([{ ...message, status: "streaming" }]);
-  expect(reactionRequest(state, "group:g", message, "👍")?.busy).toBe(true);
+  expect(reactionRequest(state, "direct:gemini:003:topic", message, "👍")?.busy).toBe(true);
 });

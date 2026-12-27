@@ -13,7 +13,6 @@ type Quota = { fiveHour: QuotaWindow | null; weekly: QuotaWindow | null; checked
 type Settings = {
   policy: Policy;
   accounts: Array<{ id: string; name: string; auth: string; quota?: Quota | null; image: number; video: number }>;
-  groups: Array<{ id: string; name: string; members: string[]; skills: number }>;
   resetAt: number;
 };
 export type GeminiEditor = {
@@ -29,7 +28,7 @@ export type GeminiEditor = {
 const errors: Record<string, string> = {
   policy_changed: "配置已在其他位置修改，请重新加载后再编辑。",
   invalid_gemini_policy: "请检查 Gemini 配置文件格式和每日上限。",
-  no_knowledge_member: "请选择包含 Gemini 账号的群聊。",
+  no_knowledge_member: "无法添加旧版知识库关联。",
   knowledge_too_long: "共享资料与群知识库合计过长，请缩短内容。",
   quota_storage_failed: "无法读取本地用量，请检查数据目录。",
   policy_write_failed: "无法保存设置，请检查数据目录的写入权限。",
@@ -107,11 +106,8 @@ export function renderGeminiEditor(state: GeminiEditor) {
   const reload = `<button type="button" class="mini-btn" id="gem-policy-reload">${h("重新加载")}</button>`;
   if (!open) return toggle;
   if (!draft || !data) return toggle + `<div id="gem-policy">${busy ? h("正在同步 Gemini 用量…") : feedback + reload}</div>`;
-  const group = data.groups.find(g => g.id === draft.groupId);
-  const missing = draft.groupId !== null && !group;
   const accounts = data.accounts.map(a => {
-    const excluded = missing || (group && !group.members.includes(a.id));
-    const status = excluded ? "不在所选群聊" : a.auth === "logged_out" ? "未登录" :
+    const status = a.auth === "logged_out" ? "未登录" :
       a.auth === "authenticated" ? "已登录" : "登录状态未知";
     return `<div class="gem-row gem-auto">
       <div class="gem-name"><strong>${esc(a.name || a.id)}</strong><small>${h(status)}</small></div>
@@ -143,15 +139,10 @@ export function renderGeminiEditor(state: GeminiEditor) {
       <div class="modal-desc">${h("留空不限制，填 0 停用该类型。次数仅统计本机 MCP。")}</div>
       <div class="gem-table"><div class="gem-row gem-head"><span>${h("账号")}</span><span>${h("图片每日上限")}</span><span>${h("视频每日上限")}</span></div>${rows}</div>
     </details>` : `<div class="modal-desc">${h("添加 Gemini 账号后可设置每日上限。")}</div>`}
+    ${data.policy.groupId ? '<label><input id="gem-detach" type="checkbox" '+(!draft.groupId ? 'checked' : '')+'> 解除旧版知识库关联，保存后允许所有 Gemini 账号参与调度</label>' : ""}
     <label for="gem-context" class="mcp-section-title">${h("统一知识库")}</label>
     <textarea id="gem-context" class="modal-input" rows="3" maxlength="32000" placeholder="${h("填写所有参与账号共用的背景资料、画面风格或生成要求") }">${esc(draft.sharedContext)}</textarea>
-    <label for="gem-group">${h("关联群聊知识库")}</label>
-    <select id="gem-group" class="modal-input">
-      <option value="">${h("不关联群聊 · 所有 Gemini 账号")}</option>
-      ${missing ? `<option selected disabled>${h("原群聊已删除，请重新选择")}</option>` : ""}
-      ${data.groups.map(g=>`<option value="${esc(g.id)}" ${g.id===draft.groupId?"selected":""} ${g.members.length?"":"disabled"}>${esc(g.name)} · ${h("{0} 个 Gemini 账号",g.members.length)}</option>`).join("")}
-    </select>
-    <div class="modal-desc">${group ? h("仅群内 Gemini 账号参与，附加群共享上下文和 {0} 个已启用技能。",group.skills) : ""}${h("生成时会将共享资料发送给 Gemini。")}</div>
+    <div class="modal-desc">${h("生成时会将共享资料发送给 Gemini。")}</div>
     <div class="mcp-btn-row">${feedback}<span class="gem-spacer"></span>${reload}</div>
   </fieldset>`;
 }
@@ -206,10 +197,9 @@ export function bindGeminiEditor(state: GeminiEditor, render: () => void, option
     state.saved = false;
     panel.querySelector(".gem-saved")?.remove();
     if (el instanceof HTMLTextAreaElement) draft.sharedContext = el.value;
-    if (el instanceof HTMLSelectElement) {
-      draft.groupId = el.value || null;
-      render();
-      document.querySelector<HTMLElement>("#gem-group")?.focus({ preventScroll: true });
+    if (el instanceof HTMLInputElement && el.id === "gem-detach") {
+      draft.groupId = el.checked ? null : data.policy.groupId;
+      return;
     }
     if (el instanceof HTMLInputElement) {
       const a = data.accounts[Number(el.dataset.index)];

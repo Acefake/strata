@@ -479,6 +479,46 @@ impl SessionManager {
     self.switch_account_internal(app, key, false).await
   }
 
+  #[cfg(desktop)]
+  pub(super) fn schedule_protocol_warmup(self: &Arc<Self>, app: &AppHandle, key: AccountKey) {
+    if key.provider_id.is_gemini() {
+      let mgr = self.clone();
+      let app = app.clone();
+      let seq = self.current_seq.load(Ordering::SeqCst);
+      tauri::async_runtime::spawn(async move {
+        // Avoid creating a browser for a conversation the user just passed through.
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        if !mgr.inner.lock().await.active_slot.as_ref().is_some_and(|s|
+          s.committed && s.account_key == key && s.switch_seq == seq
+        ) {
+          return;
+        }
+        super::muse_mcp::gemini::warm_direct_page(&mgr, &app, &key).await;
+      });
+    } else if key.provider_id.is_muse() {
+      let mgr = self.clone();
+      let app = app.clone();
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        let proxy = {
+          let locked = mgr.inner.lock().await;
+          if !locked.active_slot.as_ref().is_some_and(|s| s.committed && s.account_key == key) {
+            return;
+          }
+          let Some(acc) = locked.store.accounts.iter().find(|a| {
+            a.uuid == key.uuid && a.provider_id == key.provider_id
+              && a.lightweight_chat && a.auth_state == AuthState::Authenticated
+          }) else { return };
+          let Ok(proxy) = Self::resolve_account_effective_proxy(&locked.store, acc) else { return };
+          proxy
+        };
+        if let Ok(cookie) = mgr.read_protocol_cookie_header_for_key(&app, &key).await {
+          crate::protocol_muse::warm_muse_gateway(proxy.as_ref(), &cookie).await;
+        }
+      });
+    }
+  }
+
   pub async fn switch_account_by_index(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -790,7 +830,8 @@ impl SessionManager {
         }
       }
 
-      if force || !isolate_same_proxy {
+      // A periodic quota sync must not recreate pages just reclaimed for idleness.
+      if force || (!cfg!(windows) && !isolate_same_proxy) {
         let mgr_prewarm = Arc::clone(self);
         let app_prewarm = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -832,6 +873,8 @@ impl SessionManager {
       }
     }
 
+    #[cfg(debug_assertions)]
+    let switch_started = std::time::Instant::now();
     let next_seq = self.current_seq.fetch_add(1, Ordering::SeqCst) + 1;
 
     let (needs_cue_probe, needs_lw_probe, should_resume_pull) = {
@@ -1001,7 +1044,12 @@ impl SessionManager {
           // Both protocol chats and ready WebViews commit below without waiting for a load.
           // Avoid laying out the entire pool once with no active slot and again on commit.
           let native = Self::uses_native_direct_stage(&acc);
-          let prev_native_only = native && Self::is_desktop_native_only_state(&locked, is_cold_start);
+          // If only the manager is visible, switching between pending pages
+          // requires no synchronous window calls. WebView2 creation can occupy
+          // the UI thread for several seconds on a new profile.
+          let prev_native_only = (native || (cfg!(windows)
+            && locked.active_slot.as_ref().is_some_and(|slot| !slot.committed)))
+            && Self::is_desktop_native_only_state(&locked, is_cold_start);
           let direct_swap = cfg!(windows)
             && locked.active_group_id.is_none()
             && !locked.modal_active
@@ -1039,6 +1087,9 @@ impl SessionManager {
             }
             let snap = Self::snapshot_from_locked(&locked);
             drop(locked);
+            if acc.lightweight_chat && acc.auth_state == AuthState::Authenticated {
+              self.schedule_protocol_warmup(app, key.clone());
+            }
             self.spawn_set_main_title(app, next_seq, format!("{} · {}", spec.info.short_name, acc.alias));
             if key.provider_id.is_cue() {
               let mgr_bg = Arc::clone(self);
@@ -1083,7 +1134,11 @@ impl SessionManager {
           }
 
           let warm_state = locked.warm_pool.get(&key).and_then(|entry| {
-            if app.get_webview(&entry.webview_label).is_some() {
+            // A click can land between reserving a hover preload and add_child.
+            // Join the pending attach instead of tearing down the same profile.
+            if (cfg!(windows) && !entry.paint_ready && entry.alive_flag.load(Ordering::SeqCst))
+              || app.get_webview(&entry.webview_label).is_some()
+            {
               Some((
                 entry.view_instance_id,
                 entry.paint_ready,
@@ -1141,45 +1196,34 @@ impl SessionManager {
               #[cfg(not(target_os = "macos"))]
               unreachable!()
             } else if paint_ready {
-              let prev_last = locked.store.last_committed.clone();
+              // Paint first. Rapid switches should not flush the full account
+              // store to disk between hiding one WebView and showing the next.
               locked.store.last_committed = Some(key.clone());
-              if let Err(err) = locked.persist_metadata() {
-                locked.store.last_committed = prev_last;
-                if direct_swap {
-                  self.hide_foreground_slot(app, next_seq, &mut locked).await;
+              locked
+                .last_active_per_provider
+                .insert(key.provider_id.clone(), key.clone());
+              locked.active_slot = Some(ActiveSessionSlot {
+                account_key: key.clone(),
+                view_instance_id: vid,
+                switch_seq: next_seq,
+                committed: true,
+              });
+              self.active_view_id.store(vid, Ordering::SeqCst);
+              self.spawn_set_main_title(app, next_seq, format!("{} · {}", spec.info.short_name, acc.alias));
+              let need_watcher = !watcher_running;
+              if let Some(entry) = locked.warm_pool.get_mut(&key) {
+                entry.last_used_ms = now_ms();
+                if need_watcher {
+                  entry.watcher_running = true;
                 }
-                locked.notice = Some(format!("提交账号记录写盘失败: {err}"));
-                DesktopSwitchPlan::Abort(Self::snapshot_from_locked(&locked))
-              } else {
-                locked
-                  .last_active_per_provider
-                  .insert(key.provider_id.clone(), key.clone());
-                locked.active_slot = Some(ActiveSessionSlot {
-                  account_key: key.clone(),
-                  view_instance_id: vid,
-                  switch_seq: next_seq,
-                  committed: true,
-                });
-                self.active_view_id.store(vid, Ordering::SeqCst);
-                let title = format!("{} · {}", spec.info.short_name, acc.alias);
-                if let Some(main_win) = app.get_window("main") {
-                  let _ = main_win.set_title(&title);
-                }
-                let need_watcher = !watcher_running;
-                if let Some(entry) = locked.warm_pool.get_mut(&key) {
-                  entry.last_used_ms = now_ms();
-                  if need_watcher {
-                    entry.watcher_running = true;
-                  }
-                }
-                Self::apply_desktop_layout_locked(app, &locked);
-                locked.self_hosted_sync_status = self.self_hosted_rt.status();
-                DesktopSwitchPlan::InstantWarm {
-                  view_instance_id: vid,
-                  need_identity_watcher: need_watcher,
-                  probe_notify,
-                  snapshot: Self::snapshot_from_locked(&locked),
-                }
+              }
+              Self::apply_desktop_layout_locked(app, &locked);
+              locked.self_hosted_sync_status = self.self_hosted_rt.status();
+              DesktopSwitchPlan::InstantWarm {
+                view_instance_id: vid,
+                need_identity_watcher: need_watcher,
+                probe_notify,
+                snapshot: Self::snapshot_from_locked(&locked),
               }
             } else {
               if let Some(entry) = locked.warm_pool.get_mut(&key) {
@@ -1192,7 +1236,9 @@ impl SessionManager {
                 committed: false,
               });
               self.active_view_id.store(vid, Ordering::SeqCst);
-              Self::apply_desktop_layout_locked(app, &locked);
+              if !prev_native_only {
+                Self::apply_desktop_layout_locked(app, &locked);
+              }
               DesktopSwitchPlan::AwaitWarmLoading {
                 view_instance_id: vid,
               }
@@ -1223,6 +1269,40 @@ impl SessionManager {
           probe_notify,
           snapshot,
         } => {
+          #[cfg(debug_assertions)]
+          eprintln!("[web-load] reuse view={view_instance_id} switch_ms={} at={}", switch_started.elapsed().as_millis(), now_ms());
+          let mgr = Arc::clone(self);
+          let selected = key.clone();
+          let app_save = app.clone();
+          tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+            let mut locked = mgr.inner.lock().await;
+            if locked.store.last_committed.as_ref() != Some(&selected)
+              || !locked.active_slot.as_ref().is_some_and(|slot| {
+                slot.committed && slot.switch_seq == next_seq && slot.view_instance_id == view_instance_id
+              })
+            {
+              return;
+            }
+            if let Err(err) = locked.persist_metadata() {
+              locked.notice = Some(format!("保存上次打开的账号失败: {err}"));
+              let snap = Self::snapshot_from_locked(&locked);
+              drop(locked);
+              mgr.emit_snapshot(&app_save, &snap);
+            }
+          });
+          #[cfg(windows)]
+          if snapshot.warm_accounts.len() < 4 {
+            let mgr = Arc::clone(self);
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+              // Only refill after navigation settles, never during rapid switching.
+              tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+              if mgr.current_seq.load(Ordering::SeqCst) == next_seq {
+                mgr.prewarm_next_cold_account(&app).await;
+              }
+            });
+          }
           if need_identity_watcher {
             self.spawn_desktop_identity_watcher(app.clone(), key, view_instance_id, probe_notify);
           } else {
@@ -1256,6 +1336,8 @@ impl SessionManager {
           Ok(loading_snap)
         }
         DesktopSwitchPlan::AwaitWarmLoading { view_instance_id } => {
+          #[cfg(debug_assertions)]
+          eprintln!("[web-load] join view={view_instance_id} at={}", now_ms());
           let _ = view_instance_id;
           Ok(self.get_snapshot().await)
         }
@@ -2267,6 +2349,12 @@ impl SessionManager {
           bridge_js,
         )
     };
+    #[cfg(windows)]
+    let route_check = proxy_url.clone().filter(|_| {
+      key.provider_id.is_gemini() || key.provider_id.is_muse() || key.provider_id.is_xiaodou()
+    }).map(|proxy| tokio::spawn(crate::proxy_bridge::prepare_web_route(
+      key.uuid.clone(), proxy, provider_spec.info.entry_url.clone(),
+    )));
     let build = || self.build_desktop_account_webview(
         app,
         key.clone(),
@@ -2327,6 +2415,10 @@ impl SessionManager {
       }
     } else {
       let _ = webview.hide();
+    }
+    #[cfg(windows)]
+    if let Some(check) = route_check {
+      let _ = check.await;
     }
     self.navigate_desktop_account(app, &webview, key, view_instance_id, load_gen).await
   }
@@ -2451,7 +2543,47 @@ impl SessionManager {
         return Ok(());
       }
     }
+    #[cfg(debug_assertions)]
+    eprintln!("[web-load] start view={view_instance_id} provider={} at={}", key.provider_id.as_str(), now_ms());
     webview.navigate(entry_url).map_err(|err| format!("导航到服务入口失败: {err}"))?;
+
+    // WebView2 can wait for slow images and subframes after the editor is usable.
+    // Race only initial chat navigation. The normal completion/error handlers
+    // remain authoritative if this document changes or never paints.
+    #[cfg(windows)]
+    if key.provider_id.is_muse() || key.provider_id.is_gemini() || key.provider_id.is_xiaodou() {
+      let mgr = Arc::clone(self);
+      let app = app.clone();
+      let key = key.clone();
+      let label = webview.label().to_owned();
+      let generation = Arc::clone(load_gen);
+      tauri::async_runtime::spawn(async move {
+        let Some(spec) = resolve_provider(&key.provider_id) else { return };
+        for tick in 0..60 {
+          tokio::time::sleep(std::time::Duration::from_millis(if tick < 16 { 150 } else { 400 })).await;
+          let expected = generation.load(Ordering::SeqCst);
+          {
+            let locked = mgr.inner.lock().await;
+            let Some(entry) = locked.warm_pool.get(&key) else { return };
+            if entry.view_instance_id != view_instance_id || entry.navigation_reached || entry.paint_ready {
+              return;
+            }
+          }
+          let Some(view) = app.get_webview(&label) else { return };
+          let Ok(url) = view.url() else { continue };
+          if classify_top_level_url(&spec, &url, false) != NavigationDecision::AllowHttps
+            || !Self::eval_paint_ready(&view).await
+          {
+            continue;
+          }
+          if generation.load(Ordering::SeqCst) != expected || view.url().ok().as_ref() != Some(&url) {
+            continue;
+          }
+          mgr.wait_paint_and_finalize_desktop(&app, key, view_instance_id, url, expected, false).await;
+          return;
+        }
+      });
+    }
 
     {
       let timeout_msg = if uses_proxy {
@@ -2568,7 +2700,11 @@ impl SessionManager {
       );
       let max_warm = Self::effective_max_warm_views(&locked.store.settings);
       Self::evict_warm_pool_if_needed(app, &mut locked, Some(&key), max_warm);
-      Self::apply_desktop_layout_locked(app, &locked);
+      if !cfg!(windows) || !locked.manager_on_top.load(Ordering::Relaxed)
+        || !Self::is_desktop_native_only_state(&locked, is_cold_start)
+      {
+        Self::apply_desktop_layout_locked(app, &locked);
+      }
       Self::snapshot_from_locked(&locked)
     };
     if self.current_seq.load(Ordering::SeqCst) == expected_seq {
@@ -2833,6 +2969,10 @@ impl SessionManager {
         {
           return;
         }
+        #[cfg(debug_assertions)]
+        if !entry.paint_ready {
+          eprintln!("[web-load] ready view={view_instance_id} foreground={is_foreground_waiting} at={}", now_ms());
+        }
         entry.paint_ready = true;
         let _ = entry.readiness.send_replace(Ok(true));
         if is_foreground_waiting {
@@ -2879,7 +3019,10 @@ impl SessionManager {
           (Some(Self::snapshot_from_locked(&locked)), need_watcher, Some(probe_notify))
         }
       } else {
-        (Some(Self::snapshot_from_locked(&locked)), need_watcher, Some(probe_notify))
+        // An early paint and the later load-completed event describe the same
+        // page. Avoid rebuilding the entire manager UI on the second event.
+        let changed = !already_ready || !cfg!(windows);
+        (changed.then(|| Self::snapshot_from_locked(&locked)), need_watcher, Some(probe_notify))
       }
     };
 
@@ -2895,15 +3038,17 @@ impl SessionManager {
       self.emit_snapshot(app, &snap);
     }
 
-    let mgr_next = Arc::clone(self);
-    let app_next = app.clone();
-    tauri::async_runtime::spawn(async move {
-      tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-      mgr_next.prewarm_next_cold_account(&app_next).await;
-    });
+    if !already_ready || !cfg!(windows) {
+      let mgr_next = Arc::clone(self);
+      let app_next = app.clone();
+      tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        mgr_next.prewarm_next_cold_account(&app_next).await;
+      });
+    }
   }
 
-  #[cfg(all(desktop, not(windows)))]
+  #[cfg(desktop)]
   pub(super) async fn prewarm_desktop_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -2995,6 +3140,13 @@ impl SessionManager {
         .max(min_capacity.unwrap_or(0));
       if locked.store.pending_cleanup.contains(&key)
         || locked.warm_pool.len() >= max_warm
+        || (cfg!(windows) && !allow_evict_for_group && (
+          !locked.conflicts.is_empty()
+          || locked.warm_pool.values().filter(|e| !e.paint_ready).count() >= MAX_CONCURRENT_PREWARMS
+          || !locked.store.accounts.iter().any(|a| {
+            a.provider_id == key.provider_id && a.uuid == key.uuid && Self::can_keep_web_chat(a)
+          })
+        ))
         || (!allow_evict_for_group
           && !ignore_proxy_conflict
           && locked.store.settings.isolate_same_proxy_keep_alive
@@ -3023,7 +3175,7 @@ impl SessionManager {
           captured_identity_hint: None,
           watcher_running: false,
           probe_notify: Arc::new(tokio::sync::Notify::new()),
-          last_used_ms: 0,
+          last_used_ms: if cfg!(windows) { now_ms() } else { 0 },
           visible: AtomicBool::new(false),
           frozen: AtomicBool::new(false),
           alive_flag: Arc::clone(&alive_flag),
@@ -3040,7 +3192,13 @@ impl SessionManager {
       .await;
     if let Err(err) = result {
       let mut locked = self.inner.lock().await;
+      let was_selected = locked.active_slot.as_ref().is_some_and(|s| s.view_instance_id == view_instance_id);
       if self.discard_desktop_view_locked(app, &mut locked, &key, view_instance_id, err.clone()) {
+        if was_selected {
+          let snapshot = Self::snapshot_from_locked(&locked);
+          drop(locked);
+          self.emit_snapshot(app, &snapshot);
+        }
         return Err(err);
       }
     }
@@ -3074,7 +3232,7 @@ impl SessionManager {
       let Some(uuid) = normalize_uuid(raw_uuid) else {
         return Ok(());
       };
-      if provider_id.is_external() || provider_id.is_cue() || provider_id.is_xiaodou() || provider_id.is_dot() {
+      if provider_id.is_external() || provider_id.is_cue() || (!cfg!(windows) && provider_id.is_xiaodou()) || provider_id.is_dot() {
         return Ok(());
       }
       if !resolve_provider(&provider_id).is_some_and(|s| s.info.enabled) {
@@ -3083,8 +3241,7 @@ impl SessionManager {
       let key = AccountKey { provider_id, uuid };
       let acc_opt = {
         let mut locked = self.inner.lock().await;
-        if locked.warm_pool.contains_key(&key)
-          || locked.store.pending_cleanup.contains(&key)
+        if locked.store.pending_cleanup.contains(&key)
           || (locked.store.settings.isolate_same_proxy_keep_alive
             && Self::has_warm_proxy_conflict(&locked, &key))
         {
@@ -3099,7 +3256,26 @@ impl SessionManager {
         else {
           return Ok(());
         };
+        if locked.warm_pool.contains_key(&key) {
+          #[cfg(windows)]
+          if acc.auth_state == AuthState::Authenticated && !acc.lightweight_chat {
+            let approve = locked.webview_auto_approve_for_key(&key, locked.store.settings.auto_approve);
+            if let Some(entry) = locked.warm_pool.get_mut(&key).filter(|e| e.paint_ready && e.popup_label.is_none()) {
+              entry.last_used_ms = now_ms();
+              Self::resume_warm_entry_if_needed(app, entry, approve);
+            }
+          }
+          return Ok(());
+        }
         let max_warm = Self::effective_max_warm_views(&locked.store.settings);
+        // Hover is speculative. Never evict a page or compete with a foreground load.
+        #[cfg(windows)]
+        if acc.auth_state != AuthState::Authenticated || acc.lightweight_chat
+          || locked.warm_pool.len() >= max_warm || locked.warm_pool.values().any(|e| !e.paint_ready)
+          || locked.prewarm_failed.contains(&key)
+        {
+          return Ok(());
+        }
         if locked.warm_pool.len() >= max_warm {
           Self::evict_warm_pool_if_needed(
             app,
@@ -3124,7 +3300,7 @@ impl SessionManager {
     }
   }
 
-  #[cfg(all(desktop, not(windows)))]
+  #[cfg(desktop)]
   pub fn prewarm_next_cold_account(
     self: &Arc<Self>,
     app: &AppHandle,
@@ -3136,7 +3312,10 @@ impl SessionManager {
         let locked = mgr.inner.lock().await;
         let in_flight = locked.warm_pool.values().filter(|e| !e.paint_ready).count();
         let max_warm = Self::effective_max_warm_views(&locked.store.settings);
-        if locked.active_group_id.is_some()
+        // Bound speculative WebView2 processes separately from explicitly visited pages.
+        #[cfg(windows)]
+        let max_warm = max_warm.min(4);
+        if locked.active_group_id.is_some() || !locked.conflicts.is_empty()
           || locked.warm_pool.len() >= max_warm
           || in_flight >= MAX_CONCURRENT_PREWARMS
         {
@@ -3157,7 +3336,9 @@ impl SessionManager {
             HashSet::new()
           };
           let is_eligible_cold = |a: &&AccountRecord| {
-            if a.provider_id.is_cue() || a.provider_id.is_xiaodou() || a.provider_id.is_dot() || a.lightweight_chat {
+            if cfg!(windows) {
+              if !Self::can_keep_web_chat(a) { return false; }
+            } else if a.provider_id.is_cue() || a.provider_id.is_xiaodou() || a.provider_id.is_dot() || a.lightweight_chat {
               return false;
             }
             if !resolve_provider(&a.provider_id).is_some_and(|s| s.info.enabled) {
@@ -3217,7 +3398,7 @@ impl SessionManager {
     })
   }
 
-  #[cfg(any(not(desktop), windows))]
+  #[cfg(not(desktop))]
   pub fn prewarm_next_cold_account(
     self: &Arc<Self>,
     _app: &AppHandle,

@@ -33,6 +33,15 @@
     return {ready:true}
   }
   if (action.op==='modes') {
+    // Reuse only a recent successful task in this page and signed-in session.
+    // Keep prompts, response state and file handles isolated per turn.
+    const recent = window.__strataRecentTask
+    if (!state.modesPending && recent && recent.config === config &&
+        recent.account === state.account && recent.flags === config.TSDtV &&
+        recent.expires > Date.now()) {
+      state.taskFeature = recent.feature
+      return recent.modes
+    }
     if (!state.modesPending) {
       state.modesPending = true
       request('batchexecute', [], 'otAQ7b').then(frames=>{
@@ -44,7 +53,11 @@
         const flags = JSON.parse(config.TSDtV).flags
         const feature = flags['45829880'] ?? 40
         const task = caps.includes(200) && flags['45833744'] === true && [40,41,35].includes(feature)
-        if (task) state.taskFeature = feature
+        if (task) {
+          state.taskFeature = feature
+          state.checkedFlags = config.TSDtV
+          state.expires = Date.now() + 60000
+        }
         const agent = caps.includes(299) && flags['45883073'] === true &&
           flags['45925331'] === true && config.u21JSd !== true && config.Qd7BXc !== false
         state.modes = {ready:true,task,agent}
@@ -207,8 +220,11 @@
     if (action.kind==='text' && !message.match(imageTag)) throw 'protocol'
     if (!task && message && !/generating|creating|working on|in progress|ready|生成中|正在|稍后|制作中|video_gen_chip|image_generation/i.test(message)) throw 'no_media'
     // Only read the turn returned by this submission, never the latest unrelated reply.
-    for (let i=0;i<(task || action.kind==='video'?110:18);i++) {
-      await new Promise(resolve=>setTimeout(resolve,9000))
+    for (let i=0;i<(task ? 113 : action.kind==='video'?110:18);i++) {
+      // A short task can finish just after StreamGenerate closes. Read only
+      // this turn and back off to the media cadence for longer work.
+      const delay = task ? Math.min(9000, 1000 * 2 ** i) : 9000
+      await new Promise(resolve=>setTimeout(resolve,delay))
       const history=await request('batchexecute',[cid,10,null,1,[1],[4],null,1],'hNvQHb')
       for (const frame of history) {
         const turn=frame?.[0]?.find?.(row=>row?.[0]?.[0]===cid && row?.[0]?.[1]===rid)
@@ -221,7 +237,14 @@
     }
     throw task ? 'uncertain' : 'no_media'
   }
-  generate().then(result=>{state.result=result},error=>{
+  generate().then(result=>{
+    if (task && state.modes?.task && state.expires > Date.now()) {
+      window.__strataRecentTask = {config, account:state.account, flags:state.checkedFlags,
+        feature:state.taskFeature, modes:state.modes, expires:state.expires}
+    }
+    state.result=result
+  },error=>{
+    if (task) delete window.__strataRecentTask
     state.result={error:typeof error==='string'?error:'uncertain'}
   })
   return {ready:true}

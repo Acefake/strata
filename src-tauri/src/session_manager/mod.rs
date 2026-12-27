@@ -63,7 +63,6 @@ fn desktop_webview_top(inset: f64, zoom: f64, scale: f64, height: u32) -> u32 {
 const DESKTOP_RIGHT_DRAWER_WIDTH: f64 = 258.0;
 #[cfg(desktop)]
 const GROUP_MAX_CONCURRENT_WORKERS: usize = 6;
-#[cfg(all(desktop, not(windows)))]
 const MAX_CONCURRENT_PREWARMS: usize = 3;
 
 
@@ -1152,9 +1151,11 @@ impl SessionManager {
         }
       }
     }
-    #[cfg(all(desktop, not(test)))]
-    if Self::ensure_default_bot_in_store(&mut loaded.store) {
-      startup_store_dirty = true;
+    // Keep legacy channel bindings for migration, never redirect them implicitly.
+    for channel in &mut loaded.store.settings.im_channels {
+      if channel.target_kind == crate::storage::ImChannelTargetKind::Group {
+        channel.enabled = false;
+      }
     }
     if startup_store_dirty && loaded.storage.error().is_none() {
       if let Err(error) = loaded.storage.save(&mut loaded.store, MessageWrites::Unchanged) {
@@ -2279,9 +2280,9 @@ impl SessionManager {
       settings: locked.store.settings.clone(),
       global_shortcut_active: locked.global_shortcut_active,
       global_shortcut_error: locked.global_shortcut_error.clone(),
-      group_chats: locked.store.group_chats.clone(),
+      group_chats: Vec::new(),
       history_starts: locked.storage.history_starts(),
-      active_group_id: locked.active_group_id.clone(),
+      active_group_id: None,
       external_agents: locked.store.external_agents.clone(),
       cue_direct_chats: locked.store.cue_direct_chats.clone(),
       proxy_pools: locked.store.proxy_pools.clone(),
@@ -2997,10 +2998,29 @@ impl SessionManager {
     let mgr_prewarm = Arc::clone(self);
     let app_prewarm = app.clone();
     tauri::async_runtime::spawn(async move {
-      tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-      mgr_prewarm.prewarm_next_cold_account(&app_prewarm).await;
-      if !had_startup_candidate {
-        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+      // Creating WebView2 profiles blocks the UI thread. Let the first page
+      // paint before starting other profiles. Its completion fills the pool.
+      // A stalled startup page must not starve the other accounts.
+      #[cfg(windows)]
+      if had_startup_candidate {
+        let waiting = {
+          let locked = mgr_prewarm.inner.lock().await;
+          locked.active_slot.as_ref().filter(|slot| !slot.committed)
+            .and_then(|slot| locked.warm_pool.get(&slot.account_key))
+            .map(|entry| entry.readiness.subscribe())
+        };
+        if let Some(mut ready) = waiting {
+          let result = tokio::time::timeout(std::time::Duration::from_secs(10),
+            ready.wait_for(|status| !matches!(status, Ok(false)))).await;
+          if matches!(result, Ok(Ok(ref status)) if matches!(&**status, Ok(true))) {
+            return;
+          }
+        }
+      }
+      let count = if cfg!(windows) || had_startup_candidate { 1 } else { 2 };
+      for index in 0..count {
+        let delay = if cfg!(windows) { 120 } else if index == 0 { 600 } else { 350 };
+        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
         mgr_prewarm.prewarm_next_cold_account(&app_prewarm).await;
       }
     });
@@ -3088,6 +3108,15 @@ impl SessionManager {
   }
 
   #[cfg(desktop)]
+  fn can_keep_web_chat(account: &AccountRecord) -> bool {
+    let pid = &account.provider_id;
+    (pid.is_muse() || pid.is_xiaodou() || pid.is_gemini() || pid.is_hark())
+      && account.auth_state == AuthState::Authenticated
+      && !account.lightweight_chat
+      && !Self::uses_native_direct_stage(account)
+  }
+
+  #[cfg(desktop)]
   fn cancel_uncommitted_slot_locked(
     app: &AppHandle,
     locked: &mut InnerState,
@@ -3102,10 +3131,20 @@ impl SessionManager {
     {
       return false;
     }
+    // Loading belongs to the account, not to the selected row. Retain the
+    // same WebView and generation so a quick return joins the in-flight load.
+    let key = &slot.account_key;
+    if cfg!(windows) && locked.conflicts.is_empty() && !locked.store.pending_cleanup.contains(key)
+      && locked.store.accounts.iter().any(|a| {
+        a.provider_id == key.provider_id && a.uuid == key.uuid && Self::can_keep_web_chat(a)
+      })
+    {
+      return false;
+    }
     if locked
       .warm_pool
-      .get(&slot.account_key)
-      .is_some_and(|entry| !entry.paint_ready)
+      .get(key)
+      .is_some_and(|entry| entry.view_instance_id == slot.view_instance_id && !entry.paint_ready)
     {
       if let Some(entry) = locked.warm_pool.remove(&slot.account_key) {
         Self::close_warm_entry_deferred(app, entry);
@@ -3373,9 +3412,6 @@ impl SessionManager {
       }
 
       if idle_reclaim_mins > 0 {
-        #[cfg(windows)]
-        let idle_ms = (idle_reclaim_mins.min(3) as u64) * 60_000;
-        #[cfg(not(windows))]
         let idle_ms = (idle_reclaim_mins as u64) * 60_000;
         let mut candidates: Vec<(AccountKey, u64)> = locked
           .warm_pool
@@ -3422,6 +3458,7 @@ impl SessionManager {
 
     #[cfg(windows)]
     {
+      const SUSPEND_AFTER_MS: u64 = 25_000;
       let suspend_candidates: Vec<(AccountKey, String, u64, Arc<AtomicBool>)> = {
         let locked = self.inner.lock().await;
         let needs_auth_members = Self::group_needs_auth_members(&locked);
@@ -3433,7 +3470,9 @@ impl SessionManager {
               && entry.paint_ready
               && entry.popup_label.is_none()
               && entry.last_used_ms > 0
-              && now.saturating_sub(entry.last_used_ms) >= 25_000
+              // Suspend without destroying the page. Keep the user's actual
+              // idle timeout for reclaiming the profile and its web process.
+              && now.saturating_sub(entry.last_used_ms) >= SUSPEND_AFTER_MS
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(*k)
               && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == *k)
               && locked.in_flight_group_members.get(*k).copied().unwrap_or(0) == 0
@@ -3475,6 +3514,7 @@ impl SessionManager {
           let locked = self.inner.lock().await;
           let idle = locked.warm_pool.get(&key).is_some_and(|entry| {
             entry.view_instance_id == vid
+              && now.saturating_sub(entry.last_used_ms) >= SUSPEND_AFTER_MS
               && !entry.suspended.load(Ordering::SeqCst)
               && entry.popup_label.is_none()
               && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
@@ -3495,18 +3535,23 @@ impl SessionManager {
         if platform::try_suspend_windows_webview(&wv).await {
           let switched_back = {
             let locked = self.inner.lock().await;
-            !locked.warm_pool.get(&key).is_some_and(|entry| {
+            let idle = locked.warm_pool.get(&key).is_some_and(|entry| {
               entry.view_instance_id == vid
+                && now.saturating_sub(entry.last_used_ms) >= SUSPEND_AFTER_MS
                 && entry.popup_label.is_none()
                 && locked.active_slot.as_ref().map(|s| &s.account_key) != Some(&key)
                 && !locked.desktop_extra_webviews.iter().any(|(ek, ..)| ek == &key)
                 && locked.in_flight_group_members.get(&key).copied().unwrap_or(0) == 0
-            })
+            });
+            // Publish suspension before a concurrent switch can resume this view.
+            if idle {
+              suspended_flag.store(true, Ordering::SeqCst);
+              platform::set_windows_webview_low_memory(&wv, true);
+            }
+            !idle
           };
           if switched_back {
             platform::resume_windows_webview(&wv);
-          } else {
-            suspended_flag.store(true, Ordering::SeqCst);
           }
         }
       }
@@ -3656,7 +3701,10 @@ impl SessionManager {
     }
     if let Some(wv) = app.get_webview(&entry.webview_label) {
       #[cfg(windows)]
-      platform::resume_windows_webview(&wv);
+      {
+        platform::set_windows_webview_low_memory(&wv, false);
+        platform::resume_windows_webview(&wv);
+      }
       let sync_js = format!(
         "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
         if auto_approve { "true" } else { "false" }

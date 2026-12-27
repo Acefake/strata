@@ -36,7 +36,7 @@ export function Notebook({ notes, enabled, query, onQuery, conflicts, onEdit, fo
     <label className={"ai-note-toggle-row" + (enabled ? " is-on" : "")}>
       <span className="ai-note-toggle-text">
         <strong>{t("允许 AI 读写笔记本")}</strong>
-        <small>{enabled ? t("所有单聊和群聊中的 AI 都能读取、新建和追加笔记。整篇改写或删除仍需你确认。") : t("AI 无法读取或修改笔记。")}</small>
+        <small>{enabled ? t("所有单聊中的 AI 都能读取、新建和追加笔记。整篇改写或删除仍需你确认。") : t("AI 无法读取或修改笔记。")}</small>
       </span>
       <input type="checkbox" className="setting-checkbox" data-ai-note-access-toggle="1" defaultChecked={enabled}/>
     </label>

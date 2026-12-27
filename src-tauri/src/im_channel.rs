@@ -1,6 +1,6 @@
 use crate::session_manager::SessionManager;
 use crate::storage::{
-  AccountKey, GroupWorkflowMode, ImChannelConfig, ImChannelKind, ImChannelReplyMode,
+  AccountKey, GroupWorkflowMode, ImChannelConfig, ImChannelKind,
   ImChannelRuntimeStatus, ImChannelTargetKind, ImWechatQrPollResult, ImWechatQrStartResult,
   DEFAULT_WECHAT_ILINK_BASE_URL,
 };
@@ -1125,7 +1125,7 @@ impl ImChannelRuntime {
     }
 
     for ch in channels {
-      if !ch.enabled {
+      if !ch.enabled || ch.target_kind != ImChannelTargetKind::Direct {
         continue;
       }
       let (stop_tx, stop_rx) = watch::channel(false);
@@ -1181,7 +1181,7 @@ async fn handle_inbound_message(
   let Some(cfg) = mgr.get_im_channel_config(&channel_id).await else {
     return;
   };
-  if !cfg.enabled || *stop_rx.borrow() {
+  if cfg.target_kind != ImChannelTargetKind::Direct || !cfg.enabled || *stop_rx.borrow() {
     return;
   }
 
@@ -1199,7 +1199,7 @@ async fn handle_inbound_message(
   }
 
   if let Some(cmd) = parse_im_command(&msg.text) {
-    let help_text = "群灵控制指令：\n• /m：查看当前群成员与编号（配合 @1 或 @平台名 点名）\n• /mode [并行|评审|接力|指挥官]：查看或切换群聊模式\n• /commander 编号或名称：指定群指挥官\n• /group [群名]：查看全部群聊 / 切换目标群\n• /accounts：查看全部账号，/chat 账号名：切单聊\n• /status：查看当前绑定目标与模式\n• @1 @3 问题 或 @muse 问题：指定 1 个或多个成员回复";
+    let help_text = "群灵控制指令：\n• /accounts：查看账号\n• /chat 账号名：切换账号\n• /status：查看当前绑定";
     let needs_admin = matches!(
       cmd,
       ImCommand::ListMembers
@@ -1219,101 +1219,8 @@ async fn handle_inbound_message(
       ImCommand::Unknown(raw_cmd) => {
         format!("未知指令：{raw_cmd}\n（以 `/` 开头为群灵控制命令，不会发给 AI）\n\n{help_text}")
       }
-      ImCommand::ListMembers => {
-        if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。".to_string()
-        } else {
-          let gid = cfg.target_group_id.as_deref().unwrap_or("");
-          match mgr.list_im_group_members(gid).await {
-            Ok((gname, gmode, members)) => {
-              let lines = members
-                .into_iter()
-                .map(|(num, _, pname, alias, is_cmd, avail)| {
-                  let mut tags = Vec::new();
-                  if is_cmd {
-                    tags.push("指挥官");
-                  }
-                  if !avail {
-                    tags.push("未登录");
-                  }
-                  let tag_str = if tags.is_empty() {
-                    String::new()
-                  } else {
-                    format!(" [{}]", tags.join("·"))
-                  };
-                  format!("{num}. {pname} · {alias}{tag_str}")
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-              format!(
-                "群聊「{gname}」（模式：{}）：\n{lines}\n\n支持发 `@1 @2 问题` 或 `@muse 问题` 指定成员回复。",
-                workflow_mode_label(gmode)
-              )
-            }
-            Err(err) => err,
-          }
-        }
-      }
-      ImCommand::Mode(arg) => {
-        if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊后再切模式。".to_string()
-        } else {
-          let gid = cfg.target_group_id.as_deref().unwrap_or("");
-          if arg.is_empty() {
-            match mgr.list_im_group_members(gid).await {
-              Ok((gname, gmode, _)) => format!(
-                "群聊「{gname}」当前模式：{}\n\n发送 `/mode <模式>` 切换：\n1. 并行（并发问答）\n2. 评审（协作评审）\n3. 接力（AI互传接力）\n4. 指挥官（指挥官统筹）",
-                workflow_mode_label(gmode)
-              ),
-              Err(err) => err,
-            }
-          } else if let Some(next_mode) = parse_workflow_mode_arg(&arg) {
-            match mgr.set_im_group_workflow(&app, gid, next_mode).await {
-              Ok((gname, label)) => format!("群聊「{gname}」已切换为：{label}"),
-              Err(err) => err,
-            }
-          } else {
-            "未识别的模式「".to_string()
-              + &arg
-              + "」。可选：并行 / 评审 / 接力 / 指挥官（或数字 1~4）。"
-          }
-        }
-      }
-      ImCommand::Commander(arg) => {
-        if cfg.target_kind != ImChannelTargetKind::Group || cfg.target_group_id.is_none() {
-          "当前处于单聊模式，请先发送 `/group 群名` 切换到群聊。".to_string()
-        } else {
-          let gid = cfg.target_group_id.as_deref().unwrap_or("");
-          match mgr.set_im_group_commander(&app, gid, &arg).await {
-            Ok((gname, label)) => {
-              format!("群聊「{gname}」已切换为指挥官模式，指挥官：{label}")
-            }
-            Err(err) => err,
-          }
-        }
-      }
-      ImCommand::ListGroups => {
-        let groups = mgr.list_im_group_summaries().await;
-        if groups.is_empty() {
-          "当前群灵中暂无群聊，请先在桌面端创建一个群聊。".to_string()
-        } else {
-          let lines = groups
-            .into_iter()
-            .map(|(gid, name, mode)| {
-              let active_mark = if cfg.target_kind == ImChannelTargetKind::Group
-                && cfg.target_group_id.as_deref() == Some(gid.as_str())
-              {
-                " [当前]"
-              } else {
-                ""
-              };
-              format!("• {name}（{mode}）{active_mark}")
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-          format!("可用群聊：\n{lines}\n\n发送 `/group 群名` 或 `/use 群名` 可切换目标群。")
-        }
-      }
+      ImCommand::ListMembers | ImCommand::Mode(_) | ImCommand::Commander(_)
+      | ImCommand::ListGroups | ImCommand::UseGroup(_) => help_text.to_string(),
       ImCommand::ListAccounts => {
         let accounts = mgr.list_im_account_summaries().await;
         if accounts.is_empty() {
@@ -1338,24 +1245,8 @@ async fn handle_inbound_message(
         }
       }
       ImCommand::Status => {
-        let mode_label = match cfg.reply_mode {
-          ImChannelReplyMode::Summary => "智能汇总",
-          ImChannelReplyMode::All => "全部成员回复",
-        };
         let target_desc = match cfg.target_kind {
-          ImChannelTargetKind::Group => {
-            let gname = match cfg.target_group_id.as_deref() {
-              Some(gid) => mgr
-                .list_im_group_summaries()
-                .await
-                .into_iter()
-                .find(|(id, _, _)| id == gid)
-                .map(|(_, n, _)| n)
-                .unwrap_or_else(|| "未找到群聊".to_string()),
-              None => "未绑定群聊".to_string(),
-            };
-            format!("群聊「{gname}」")
-          }
+          ImChannelTargetKind::Group => return,
           ImChannelTargetKind::Direct => {
             if let Some(ref key) = cfg.target_account {
               let alias = mgr
@@ -1369,31 +1260,17 @@ async fn handle_inbound_message(
           }
         };
         format!(
-          "通道：{}（{}）\n绑定目标：{}\n回复模式：{}",
+          "通道：{}（{}）\n绑定目标：{}",
           cfg.name,
           if cfg.kind == ImChannelKind::WechatIlink {
             "微信 iLink"
           } else {
             "QQ 机器人"
           },
-          target_desc,
-          mode_label
+          target_desc
         )
       }
-      ImCommand::UseGroup(keyword) => {
-        if keyword.is_empty() {
-          "请指定群名关键词，例如：`/group 研发群`".to_string()
-        } else {
-          match mgr
-            .rebind_im_channel_group(&app, &channel_id, &keyword)
-            .await
-          {
-            Ok((_gid, name)) => format!("已切换绑定群聊为：「{name}」"),
-            Err(err) => err,
-          }
-        }
-      }
-      ImCommand::UseAccount(keyword) => {
+      ImCommand::UseTarget(keyword) | ImCommand::UseAccount(keyword) => {
         if keyword.is_empty() {
           "请指定账号名称关键词，例如：`/chat muse`".to_string()
         } else {
@@ -1403,25 +1280,6 @@ async fn handle_inbound_message(
           {
             Ok((_key, label)) => format!("已切换绑定单聊账号为：「{label}」"),
             Err(err) => err,
-          }
-        }
-      }
-      ImCommand::UseTarget(keyword) => {
-        if keyword.is_empty() {
-          "请指定目标群聊或账号关键词，例如：`/use 群聊1` 或 `/use muse`".to_string()
-        } else {
-          match mgr
-            .rebind_im_channel_group(&app, &channel_id, &keyword)
-            .await
-          {
-            Ok((_gid, name)) => format!("已切换绑定群聊为：「{name}」"),
-            Err(_) => match mgr
-              .rebind_im_channel_account(&app, &channel_id, &keyword)
-              .await
-            {
-              Ok((_key, label)) => format!("已切换绑定单聊账号为：「{label}」"),
-              Err(_) => format!("未找到包含「{keyword}」的群聊或账号，可发送 `/groups` 或 `/accounts` 查看列表。"),
-            },
           }
         }
       }
@@ -1445,39 +1303,7 @@ async fn handle_inbound_message(
     let _ = cancel_tx.send(());
   });
   let result = match cfg.target_kind {
-    ImChannelTargetKind::Group => {
-      let Some(ref gid) = cfg.target_group_id else {
-        cancel_fwd.abort();
-        if !*stop_rx.borrow() {
-          let _ = sink
-            .send_text("当前通道尚未绑定目标群聊，请在群灵设置或发送 `/group 群名` 进行绑定。")
-            .await;
-        }
-        return;
-      };
-      let target_members = match mgr.list_im_group_members(gid).await {
-        Ok((_, _, members)) => {
-          let (mention_all, picked) = resolve_im_group_mentions(&msg.text, &members);
-          if mention_all || picked.is_empty() {
-            None
-          } else {
-            Some(picked)
-          }
-        }
-        Err(_) => None,
-      };
-      mgr
-        .dispatch_im_inbound_to_group(
-          &app,
-          gid,
-          &msg.sender_label,
-          &msg.text,
-          target_members,
-          cfg.reply_mode,
-          cancel_rx,
-        )
-        .await
-    }
+    ImChannelTargetKind::Group => { cancel_fwd.abort(); return; }
     ImChannelTargetKind::Direct => {
       let Some(ref key) = cfg.target_account else {
         cancel_fwd.abort();

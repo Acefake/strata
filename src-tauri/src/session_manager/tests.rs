@@ -67,6 +67,22 @@
     assert!(!SessionManager::same_direct_page(&provider, || None, &new_topic, Some(&home)));
   }
 
+  #[cfg(desktop)]
+  #[test]
+  fn warm_chat_requires_authenticated_web_mode() {
+    for pid in [ProviderId::muse(), ProviderId::xiaodou(), ProviderId::parse("gemini").unwrap(), ProviderId::hark()] {
+      let mut account = make_test_account(pid, "web-chat", "web");
+      assert!(!SessionManager::can_keep_web_chat(&account));
+      account.auth_state = AuthState::Authenticated;
+      assert!(SessionManager::can_keep_web_chat(&account));
+      account.lightweight_chat = true;
+      assert!(!SessionManager::can_keep_web_chat(&account));
+    }
+    let mut cli = make_test_account(ProviderId::cli(), "cli", "cli");
+    cli.auth_state = AuthState::Authenticated;
+    assert!(!SessionManager::can_keep_web_chat(&cli));
+  }
+
   fn make_test_account(provider_id: ProviderId, uuid: &str, alias: &str) -> AccountRecord {
     AccountRecord {
       provider_id,
@@ -799,18 +815,25 @@
       .update_group_workflow("g-hybrid-1".to_string(), GroupWorkflowMode::Review, 3, None, None, None, None)
       .await
       .unwrap();
-    assert_eq!(wf_snap.group_chats[0].workflow_mode, GroupWorkflowMode::Review);
-    assert_eq!(wf_snap.group_chats[0].max_relay_hops, 3);
+    assert!(wf_snap.group_chats.is_empty() && wf_snap.active_group_id.is_none());
+    {
+      let locked = mgr.inner.lock().await;
+      let archived = &locked.store.group_chats[0];
+      assert_eq!(archived.workflow_mode, GroupWorkflowMode::Review);
+      assert_eq!(archived.max_relay_hops, 3);
+    }
 
     let reset_snap = mgr
       .reset_group_thread_binding("g-hybrid-1".to_string(), k3.clone())
       .await
       .unwrap();
-    assert!(reset_snap.group_chats[0].thread_bindings.is_empty());
+    assert!(reset_snap.group_chats.is_empty());
+    assert!(mgr.inner.lock().await.store.group_chats[0].thread_bindings.is_empty());
 
     let del_snap = mgr.delete_external_agent(api_key.uuid).await.unwrap();
     assert_eq!(del_snap.external_agents.len(), 1);
-    assert!(!del_snap.group_chats[0].members.iter().any(|m| m.provider_id.is_api()));
+    assert!(del_snap.group_chats.is_empty());
+    assert!(!mgr.inner.lock().await.store.group_chats[0].members.iter().any(|m| m.provider_id.is_api()));
 
     let _ = std::fs::remove_dir_all(&temp_dir);
   }

@@ -199,13 +199,14 @@ test('protocol chat explicitly selects chat, media requests keep their original 
 })
 
 async function simulateTask(caps,feature,history=false){
+  const delays=[]
   const calls=[]
   const body=[]
   body[17]=caps
   const config={SNlM0e:'fixture',oPEP7c:'fixture',TSDtV:JSON.stringify({flags:{45833744:true,45829880:feature}})}
   const run=runInNewContext('('+source+')',{TextDecoder,window:{WIZ_global_data:config},
     document:{querySelector:()=>null},location:{origin:'https://gemini.google.com'},URLSearchParams,crypto:webcrypto,
-    setTimeout:fn=>fn(),fetch:async(path,options)=>{
+    setTimeout:(fn,ms)=>{delays.push(ms);fn()},fetch:async(path,options)=>{
       calls.push([path,options])
       if(path.includes('otAQ7b'))return new Response(JSON.stringify([['wrb.fr','otAQ7b',JSON.stringify(body)]]))
       if(path.includes('StreamGenerate'))return new Response(frame('text',history?'':'OK'))
@@ -224,17 +225,30 @@ async function simulateTask(caps,feature,history=false){
   const dispatch=run('job',action)
   run('job',action)
   await new Promise(resolve=>setImmediate(resolve))
-  return {calls,dispatch,result:run('job',{op:'poll'})}
+  return {calls,delays,dispatch,run,config,result:run('job',{op:'poll'})}
 }
 
 test('task uses the account feature, preserves prompt and polls only its own turn',async()=>{
   for(const feature of [undefined,40,41,35]){
-    const {calls,result}=await simulateTask([200],feature,feature===41)
+    const {calls,result,delays}=await simulateTask([200],feature,feature===41)
+    assert.deepEqual(delays,feature===41?[1000]:[])
     const data=streamPayload(calls)
     assert.equal(data[49],feature??40)
     assert.equal(data[0][0],'fixture')
     assert.equal(result.text,'OK')
   }
+})
+
+test('successful task reuses only the same page and account mode check',async()=>{
+  const {calls,run,config}=await simulateTask([200],40)
+  run('next',{op:'bootstrap'})
+  assert.equal(run('next',{op:'modes'}).task,true)
+  assert.equal(calls.length,2)
+  assert.equal(run('next',{op:'poll'}).text,undefined)
+  config.oPEP7c='other'
+  run('other',{op:'bootstrap'})
+  assert.equal(run('other',{op:'modes'}).ready,undefined)
+  assert.equal(calls.length,3)
 })
 
 test('missing task entitlement or unknown feature cannot submit a chat instead',async()=>{

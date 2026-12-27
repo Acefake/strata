@@ -183,30 +183,12 @@ async fn local_settings(mgr: &SessionManager, update: Option<Value>) -> Result<V
       "image":usage.count(&key.uuid,Kind::Image),"video":usage.count(&key.uuid,Kind::Video)}));
     keys.push(key);
   }
-  let groups = store
-    .group_chats
-    .iter()
-    .map(|g| {
-      let members = keys
-        .iter()
-        .filter(|k| g.members.contains(k))
-        .map(|k| &k.uuid)
-        .collect::<Vec<_>>();
-      json!({"id":g.id,"name":g.name,"members":members,
-      "skills":g.shared_skills.iter().filter(|s|s.enabled && !s.content.trim().is_empty()).count()})
-    })
-    .collect::<Vec<_>>();
   if let Some(value) = update {
     let Update { previous, mut next } = serde_json::from_value(value).map_err(|_| "invalid_gemini_policy")?;
     if previous != policy {
       return Err("policy_changed");
     }
-    if next.group_id.as_ref().is_some_and(|id| {
-      !store
-        .group_chats
-        .iter()
-        .any(|g| &g.id == id && keys.iter().any(|k| g.members.contains(k)))
-    }) {
+    if next.group_id.is_some() && next.group_id != policy.group_id {
       return Err("no_knowledge_member");
     }
     if next.prompt(store, "x".into())?.chars().count() > 32000 {
@@ -222,7 +204,7 @@ async fn local_settings(mgr: &SessionManager, update: Option<Value>) -> Result<V
     let path = dir.join("gemini-policy.json");
     write_config(&path, &policy, !path.exists()).map_err(|_| "policy_write_failed")?;
   }
-  Ok(json!({"policy":policy,"accounts":accounts,"groups":groups,"resetAt":(usage.day+1)*86400000}))
+  Ok(json!({"policy":policy,"accounts":accounts,"groups":[],"resetAt":(usage.day+1)*86400000}))
 }
 
 #[cfg(test)]

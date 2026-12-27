@@ -1209,23 +1209,10 @@ impl SessionManager {
       let reset = prev.local_brain_strategy != next.local_brain_strategy
         || prev.local_brain_agent_keys != next.local_brain_agent_keys;
       locked.store.settings.computer_use = next;
-      #[cfg(all(desktop, not(test)))]
-      let prev_groups = {
-        let snap = locked.store.group_chats.clone();
-        if Self::sync_default_bot_members_from_brain_settings(&mut locked.store) {
-          Some(snap)
-        } else {
-          None
-        }
-      };
       if let Err(err) = locked.persist_metadata() {
         locked.store.settings.computer_use = prev;
         if let Some(agents) = old_agents {
           locked.store.external_agents = agents;
-        }
-        #[cfg(all(desktop, not(test)))]
-        if let Some(groups) = prev_groups {
-          locked.store.group_chats = groups;
         }
         return Err(err);
       }

@@ -1873,7 +1873,8 @@ __MAAM_AUTO_APPROVE_WATCHER__
 pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
   try {
     if (location.href === 'about:blank') return false;
-    if (document.readyState !== 'complete') return false;
+    const interactive = document.readyState === 'interactive';
+    if (!interactive && document.readyState !== 'complete') return false;
     const body = document.body;
     if (!body) return false;
     const sheets = document.querySelectorAll('link[rel~="stylesheet"]');
@@ -1973,6 +1974,10 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
         }
         return false;
       };
+      // Before window.load, require a real editor, not just a menu or splash screen.
+      if (interactive && !hasVisibleInteractive('textarea:enabled:not([readonly]), [contenteditable="true"]:not([aria-disabled="true"]), input[type="text"]:enabled:not([readonly])')) {
+        return false;
+      }
       if (isMuse) {
         const hasControl = hasVisibleInteractive(interactiveSel);
         const hasInput = hasVisibleInteractive('input:not([type="hidden"]), textarea, [contenteditable="true"]');
@@ -2008,7 +2013,7 @@ pub(super) const DOM_PAINT_READY_JS: &str = r#"(() => {
     }
 
     if (document.visibilityState === 'hidden') {
-      return (Date.now() - window.__maamReadySince) >= 350;
+      return (Date.now() - window.__maamReadySince) >= 140;
     }
     return (window.__maamReadyFrames || 0) >= 2 || (Date.now() - window.__maamReadySince) >= 600;
   } catch (_) {
