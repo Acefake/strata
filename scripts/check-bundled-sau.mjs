@@ -7,11 +7,14 @@ import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "Strata 账号 ")));
+// Resolve Windows 8.3 aliases before launching bundled binaries. Use the
+// runner's build volume for the disposable installation and test Unicode data separately.
+const temp = process.platform === "win32" && process.env.RUNNER_TEMP || tmpdir();
+const root = realpathSync.native(mkdtempSync(join(temp, "strata-sau-")));
 const ops = process.argv[2] || fileURLToPath(new URL("../src-tauri/operations/", import.meta.url));
 const runtime = join(root, "runtime");
 const win = process.platform === "win32";
-const data = join(root, "data");
+const data = join(root, "测试 数据");
 const sau = join(root, "social-auto-upload");
 const browser = createRequire(import.meta.url)(join(ops, "studio/browser.cjs"));
 try {
@@ -23,6 +26,8 @@ try {
   env.PATH = win ? [runtime, join(env.SystemRoot, "System32")].join(delimiter) : runtime;
   const opts = { cwd: join(root, "studio"), env, encoding: "utf8", timeout: 90000 };
   const node = join(runtime, win ? "node.exe" : "node");
+  assert(existsSync(node), 'Missing Studio executable: ' + node);
+  assert(existsSync(opts.cwd), 'Missing Studio working directory: ' + opts.cwd);
   execFileSync(node, ["-e", `
     const assert = require("node:assert/strict");
     const fs = require("node:fs");

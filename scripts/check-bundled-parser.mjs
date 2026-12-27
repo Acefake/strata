@@ -10,7 +10,10 @@ import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = realpathSync(mkdtempSync(join(tmpdir(), "Strata 视频解析 ")));
+// Resolve Windows 8.3 aliases before launching bundled binaries. Use the
+// runner's build volume for the disposable installation and test Unicode data separately.
+const temp = process.platform === "win32" && process.env.RUNNER_TEMP || tmpdir();
+const root = realpathSync.native(mkdtempSync(join(temp, "strata-parser-")));
 const source = process.argv[2] || fileURLToPath(new URL("../src-tauri/operations/", import.meta.url));
 const parser = join(root, "video-parser");
 const runtime = join(root, "runtime");
@@ -23,13 +26,15 @@ try {
     cpSync(join(source, name), join(root, name), { recursive: true });
   const node = windows ? join(runtime, "node.exe") : bundled ? join(runtime, "node") : process.execPath;
   const python = windows ? join(runtime, "python/python.exe") : bundled ? join(runtime, "python/bin/python3.12") : "python3";
-  const env = { ...process.env, HOME: root, USERPROFILE: root, STRATA_YYBOX_DIR: join(root, "data"),
+  const env = { ...process.env, HOME: root, USERPROFILE: root, STRATA_YYBOX_DIR: join(root, "测试 数据"),
     SPH_COOKIE_FILE: join(root, "unused"), SPH_YUANBAO_COOKIE: "", YYBOX_ROOT: "", YYBOX_PYTHON: "", YYBOX_TEST: "", PYTHONPATH: "", PYTHONNOUSERSITE: "1" };
   if (bundled) {
     for (const k of Object.keys(env)) if (k.toUpperCase() === "PATH") delete env[k];
     env.PATH = windows ? [runtime, join(env.SystemRoot, "System32")].join(delimiter) : runtime;
   }
   const opts = { cwd: parser, env, timeout: 30000 };
+  assert(existsSync(node), 'Missing Studio executable: ' + node);
+  assert(existsSync(opts.cwd), 'Missing Studio working directory: ' + opts.cwd);
   execFileSync(node, ["--check", "douyin_cdp.mjs"], opts);
   execFileSync(python, ["-B", "-X", "utf8", "-c", `
 import sph, web_server, author_analyzer as aa
