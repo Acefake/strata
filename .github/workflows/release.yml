@@ -56,7 +56,7 @@ jobs:
           targets = [
             {
               "name": "macOS",
-              "runner": "macos-26",
+              "runner": "macos-15",
               "targets": "aarch64-apple-darwin",
               "build": "--target aarch64-apple-darwin --bundles app",
               "artifact": "macos-arm64-pkg",
