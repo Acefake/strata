@@ -1,7 +1,7 @@
 // No real account, network, developer tools or publishing.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, cpSync, existsSync, writeFileSync, readFileSync, rmSync, realpathSync } from "node:fs";
+import { mkdtempSync, cpSync, existsSync, writeFileSync, readFileSync, rmSync, realpathSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, delimiter } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +14,25 @@ const root = realpathSync.native(mkdtempSync(join(temp, "strata-sau-")));
 const ops = process.argv[2] || fileURLToPath(new URL("../src-tauri/operations/", import.meta.url));
 const runtime = join(root, "runtime");
 const win = process.platform === "win32";
+const crossDarwinArm64 = process.platform === "darwin" && process.arch === "x64" &&
+  (process.env.TAURI_ENV_TARGET_TRIPLE || "").startsWith("aarch64-");
 const data = join(root, "测试 数据");
 const sau = join(root, "social-auto-upload");
 const browser = createRequire(import.meta.url)(join(ops, "studio/browser.cjs"));
+function assertArm64MachO(filePath, allowUniversal = false) {
+  assert(existsSync(filePath), "Missing staged binary: " + filePath);
+  const archs = execFileSync("lipo", ["-archs", filePath], { encoding: "utf8" }).trim().split(/\s+/);
+  assert(allowUniversal ? archs.includes("arm64") : archs.length === 1 && archs[0] === "arm64",
+    `Unexpected Mach-O archs for ${filePath}: ${archs.join(" ")}`);
+}
+function collectNativeLibs(dir, out = []) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) collectNativeLibs(full, out);
+    else if (/\.(so|dylib)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+}
 try {
   for (const name of ["studio", "social-auto-upload", "runtime"])
     cpSync(join(ops, name), join(root, name), { recursive: true });
@@ -28,6 +44,38 @@ try {
   const node = join(runtime, win ? "node.exe" : "node");
   assert(existsSync(node), 'Missing Studio executable: ' + node);
   assert(existsSync(opts.cwd), 'Missing Studio working directory: ' + opts.cwd);
+  if (crossDarwinArm64) {
+    for (const rel of ["node", "ffmpeg", "ffprobe", "biliup", "python/bin/python3.12", "python/lib/libpython3.12.dylib"]) {
+      assertArm64MachO(join(runtime, rel));
+    }
+    const site = join(runtime, "python/lib/python3.12/site-packages");
+    for (const pkg of ["playwright", "numpy", "cv2", "sherpa_onnx", "requests"]) {
+      assert(existsSync(join(site, pkg)), "Missing bundled Python package: " + pkg);
+    }
+    assert(!existsSync(join(site, "playwright/driver/node")), "Playwright duplicate node binary should be stripped");
+    assert(existsSync(join(site, "playwright/driver/package/cli.js")), "Missing Playwright driver CLI script");
+    assert(existsSync(join(runtime, "article_renderer/node_modules")), "Missing article_renderer dependencies");
+    const dynloadLibs = collectNativeLibs(join(runtime, "python/lib/python3.12/lib-dynload"));
+    assert(dynloadLibs.length > 0, "Expected CPython lib-dynload extensions");
+    for (const libPath of dynloadLibs) assertArm64MachO(libPath);
+    const nativeLibs = collectNativeLibs(site);
+    assert(nativeLibs.length > 0, "Expected native arm64 Python wheels in site-packages");
+    for (const libPath of nativeLibs) assertArm64MachO(libPath, true);
+    execFileSync(process.execPath, ["--check", join(root, "studio/services.cjs")], { encoding: "utf8" });
+    const session = join(root, "test-session");
+    const launch = (closed) => async () => ({
+      newContext: async () => ({
+        newPage: async () => ({ goto: async () => {}, isClosed: () => closed }),
+        cookies: async () => ["hy_user", "hy_token"].map(name => ({ name, value: "fixture" })),
+      }),
+      close: async () => {},
+    });
+    assert.match(await browser.login(launch(true), session), /取消/);
+    assert(!existsSync(session));
+    assert.match(await browser.login(launch(false), session), /成功/);
+    assert.equal(readFileSync(session, "utf8"), "hy_user=fixture; hy_token=fixture");
+    console.log(`Bundled SAU (cross darwin-arm64): verified ${nativeLibs.length} native arm64 libs, runtime Mach-O archs, and JS login fixtures`);
+  } else {
   execFileSync(node, ["-e", `
     const assert = require("node:assert/strict");
     const fs = require("node:fs");
@@ -93,6 +141,7 @@ assert args.account == "sample"
   assert.match(await browser.login(launch(false), session), /成功/);
   assert.equal(readFileSync(session, "utf8"), "hy_user=fixture; hy_token=fixture");
   console.log("Bundled SAU: stdio, account isolation, locks, browser driver, CLI, keepalive, Markdown and Yuanbao login fixtures passed");
+  }
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 200 });
 }

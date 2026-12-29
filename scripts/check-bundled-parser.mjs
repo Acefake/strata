@@ -18,6 +18,8 @@ const source = process.argv[2] || fileURLToPath(new URL("../src-tauri/operations
 const parser = join(root, "video-parser");
 const runtime = join(root, "runtime");
 const windows = process.platform === "win32";
+const crossDarwinArm64 = process.platform === "darwin" && process.arch === "x64" &&
+  (process.env.TAURI_ENV_TARGET_TRIPLE || "").startsWith("aarch64-");
 const bundled = windows || existsSync(join(source, "runtime/node"));
 const server = createServer((req, res) => res.end(readFileSync(join(root, "sample.mp4"))));
 let worker;
@@ -35,6 +37,16 @@ try {
   const opts = { cwd: parser, env, timeout: 30000 };
   assert(existsSync(node), 'Missing Studio executable: ' + node);
   assert(existsSync(opts.cwd), 'Missing Studio working directory: ' + opts.cwd);
+  if (crossDarwinArm64) {
+    for (const rel of ["node", "ffmpeg", "ffprobe", "python/bin/python3.12"]) {
+      const bin = join(runtime, rel);
+      assert(existsSync(bin), "Missing staged binary: " + bin);
+      assert.equal(execFileSync("lipo", ["-archs", bin], { encoding: "utf8" }).trim(), "arm64", "Expected arm64 binary: " + bin);
+    }
+    execFileSync(process.execPath, ["--check", "douyin_cdp.mjs"], { cwd: parser, encoding: "utf8" });
+    execFileSync(process.execPath, ["--check", "main.cjs"], { cwd: join(root, "studio"), encoding: "utf8" });
+    console.log("Bundled parser (cross darwin-arm64): verified arm64 runtime binaries and JS entrypoints");
+  } else {
   execFileSync(node, ["--check", "douyin_cdp.mjs"], opts);
   execFileSync(python, ["-B", "-X", "utf8", "-c", `
 import sph, web_server, author_analyzer as aa
@@ -97,6 +109,7 @@ def resolve(short_id, cookie=None):
   worker.stdin.end();
   assert.equal((await done)[0], 0);
   console.log("Bundled parser: Douyin, Channels, status, locks, download, audio and history passed");
+  }
 } finally {
   if (worker && worker.exitCode == null) worker.kill();
   server.close();

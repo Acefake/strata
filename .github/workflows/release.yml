@@ -56,7 +56,7 @@ jobs:
           targets = [
             {
               "name": "macOS",
-              "runner": "macos-15",
+              "runner": "macos-15-intel",
               "targets": "aarch64-apple-darwin",
               "build": "--target aarch64-apple-darwin --bundles app",
               "artifact": "macos-arm64-pkg",
@@ -164,7 +164,14 @@ jobs:
           test "${#apps[@]}" -eq 1 && test -d "${apps[0]}" || exit 1
           app="${apps[0]}"
           executable=$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")
-          for binary in "$app/Contents/MacOS/$executable" "$app/Contents/MacOS/sing-box"; do
+          for binary in \
+            "$app/Contents/MacOS/$executable" \
+            "$app/Contents/MacOS/sing-box" \
+            "$app/Contents/Resources/operations/runtime/node" \
+            "$app/Contents/Resources/operations/runtime/ffmpeg" \
+            "$app/Contents/Resources/operations/runtime/ffprobe" \
+            "$app/Contents/Resources/operations/runtime/biliup" \
+            "$app/Contents/Resources/operations/runtime/python/bin/python3.12"; do
             test "$(lipo -archs "$binary")" = arm64
           done
           pkg="$bundle/Strata-macOS-arm64.pkg"

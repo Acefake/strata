@@ -11,9 +11,9 @@ const digests = {
   "x86_64-windows": "e6dd348029d8144aea2f4bc72133f9496a9c3feda31cd269822efd0157256ed0",
 };
 
-export function stageBiliup(runtime, cached) {
+export function stageBiliup(runtime, cached, targetArch = process.arch) {
   const win = process.platform === "win32";
-  const platform = (process.arch === "arm64" ? "aarch64" : "x86_64") + "-" +
+  const platform = (targetArch === "arm64" ? "aarch64" : "x86_64") + "-" +
     (win ? "windows" : process.platform === "darwin" ? "macos" : "linux");
   if (!digests[platform]) {
     console.warn("No upstream Biliup binary for", platform);

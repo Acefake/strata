@@ -2,10 +2,12 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { once } = require("node:events");
 const { workspaceDir, pythonFor, isKeyframe, dailyTimer } = require("../src-tauri/operations/studio/platform.cjs");
+const crossDarwinArm64 = process.platform === "darwin" && process.arch === "x64" &&
+  (process.env.TAURI_ENV_TARGET_TRIPLE || "").startsWith("aarch64-");
 
 const home = "C:\\Users\\测试 用户";
 assert.equal(workspaceDir("win32", { APPDATA: "D:\\数据" }, home), "D:\\数据\\yybox");
@@ -29,8 +31,14 @@ for (const minute of [49, 50, 50, 51, 55, 59, 59]) tick(new Date(2026, 0, 1, 23,
 assert.equal(attempts, 3);
 
 const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "运营 测试-"));
+let studioNode = path.resolve(process.argv[2] || process.execPath);
+if (crossDarwinArm64 && process.argv[2]) {
+  const archs = execFileSync("lipo", ["-archs", studioNode], { encoding: "utf8" }).trim();
+  assert.equal(archs, "arm64", `Expected arm64 bundled node at ${studioNode}, got: ${archs}`);
+  studioNode = process.execPath;
+}
 async function session(write) {
-  const child = spawn(path.resolve(process.argv[2] || process.execPath), ["main.cjs"], {
+  const child = spawn(studioNode, ["main.cjs"], {
     cwd: path.resolve(__dirname, "../src-tauri/operations/studio"),
     env: { ...process.env, STRATA_YYBOX_DIR: dir, YYBOX_ROOT: dir, YYBOX_PYTHON: path.join(dir, "missing-python.exe"), YYBOX_TEST: "" },
     stdio: ["pipe", "pipe", "inherit"], timeout: 15000,
