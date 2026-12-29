@@ -5,6 +5,10 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      macos_only:
+        description: Build only the Apple silicon PKG without publishing
+        type: boolean
+        default: false
       publish_release:
         description: Publish GitHub Release
         type: boolean
@@ -16,6 +20,8 @@ permissions:
 
 jobs:
   version:
+    outputs:
+      installers: ${{ steps.targets.outputs.installers }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -40,6 +46,37 @@ jobs:
               raise SystemExit(f"Expected release tag v{version}")
           PY
 
+      - name: Select installers
+        id: targets
+        env:
+          MAC_ONLY: ${{ inputs.macos_only }}
+        run: |
+          python3 - <<'PY'
+          import os, json
+          targets = [
+            {
+              "name": "macOS",
+              "runner": "macos-26",
+              "targets": "aarch64-apple-darwin",
+              "build": "--target aarch64-apple-darwin --bundles app",
+              "artifact": "macos-arm64-pkg",
+              "path": "src-tauri/target/aarch64-apple-darwin/release/bundle/Strata-macOS-arm64.pkg"
+            },
+            {
+              "name": "Windows",
+              "runner": "windows-2025",
+              "targets": "x86_64-pc-windows-msvc",
+              "build": "--target x86_64-pc-windows-msvc --bundles nsis",
+              "artifact": "windows-x64-nsis",
+              "path": "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe"
+            }
+          ]
+          if os.environ["MAC_ONLY"] == "true":
+              targets = [t for t in targets if t["name"] == "macOS"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("installers=" + json.dumps(targets), file=out)
+          PY
+
   desktop:
     needs: version
     name: ${{ matrix.name }}
@@ -48,19 +85,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macOS
-            runner: macos-26
-            targets: aarch64-apple-darwin
-            build: --target aarch64-apple-darwin --bundles app
-            artifact: macos-arm64-pkg
-            path: src-tauri/target/aarch64-apple-darwin/release/bundle/Strata-macOS-arm64.pkg
-          - name: Windows
-            runner: windows-2025
-            targets: x86_64-pc-windows-msvc
-            build: --target x86_64-pc-windows-msvc --bundles nsis
-            artifact: windows-x64-nsis
-            path: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+        include: ${{ fromJSON(needs.version.outputs.installers) }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -155,7 +180,7 @@ jobs:
   publish:
     name: Publish Release
     needs: desktop
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release)
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_release && !inputs.macos_only)
     runs-on: ubuntu-24.04
     permissions:
       contents: write
