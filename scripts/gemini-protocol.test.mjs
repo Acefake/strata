@@ -134,6 +134,24 @@ test('history throttling does not refund a submitted generation',async()=>{
   assert.equal(calls.filter(([path])=>path.includes('StreamGenerate')).length,1)
 })
 
+test('history auth and verification errors stay distinct from pre-submit rejections',async()=>{
+  for (const [status, expected] of [[401,'poll_auth'],[403,'poll_verify']]) {
+    const {result,calls}=await simulate([frame('text','generating'),new Response('',{status})],'image')
+    assert.equal(result.error,expected)
+    assert.equal(calls.filter(([path])=>path.includes('StreamGenerate')).length,1)
+  }
+})
+
+test('losing page config during poll returns poll_auth instead of clearing submission',async()=>{
+  const window={WIZ_global_data:{SNlM0e:'test',oPEP7c:'test@example.org'}}
+  const run=runInNewContext('('+source+')',{TextDecoder,window,document:{querySelector:()=>null},location:{origin:'https://gemini.google.com'},
+    URL,URLSearchParams,crypto:webcrypto,FormData,fetch:()=>new Promise(()=>{})})
+  run('job',{op:'bootstrap'})
+  run('job',{op:'protocol',kind:'image',prompt:'sample',fileCount:0})
+  delete window.WIZ_global_data
+  assert.equal(run('job',{op:'poll'}).error,'poll_auth')
+})
+
 test('usage reads only time windows, without submitting a generation',async()=>{
   const calls=[]
   const body=[2,[[2400,0,1,[[1797602274]]],[20,0,6],[47091,0.02671357,2,[[1797843474]]]]]

@@ -1073,6 +1073,7 @@ impl Service {
           return Err("needs_auth");
         }
         ProtocolOutcome::FallbackWebView(reason) if reason == protocol_muse::ACCOUNT_LIMIT => {
+          job.submitted.store(false, Ordering::Release);
           self.pool.lock().await.entry(row.account_id).or_default().limited_at = Some(std::time::Instant::now());
           continue;
         }
