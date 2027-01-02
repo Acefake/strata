@@ -7,7 +7,7 @@
   if (action.op==='bootstrap' && document.querySelector('#captcha-form')) return {error:'verify'}
   if (!config?.SNlM0e || !config.oPEP7c) {
     if (action.op==='bootstrap' && !document.querySelector('a[href*="accounts.google.com/ServiceLogin"]')) return {}
-    return {error:'auth'}
+    return {error:action.op==='poll' ? 'poll_auth' : 'auth'}
   }
   if (action.op==='bootstrap') window[key] ||= {files:[], chunks:[], account:config.oPEP7c}
   const state = window[key]
@@ -102,9 +102,9 @@
       method:'POST', redirect:'error', headers,
       body:new URLSearchParams({at:config.SNlM0e,'f.req':JSON.stringify(data)})
     })
-    if (response.status===429) throw rpc ? 'poll_limit' : 'limit'
-    if (response.status===401) throw 'auth'
-    if (response.status===403) throw 'verify'
+    if (response.status===429) throw rpc==='hNvQHb' ? 'poll_limit' : 'limit'
+    if (response.status===401) throw rpc==='hNvQHb' ? 'poll_auth' : 'auth'
+    if (response.status===403) throw rpc==='hNvQHb' ? 'poll_verify' : 'verify'
     if (!response.ok) throw 'protocol'
     const frames=[]
     let seen=false

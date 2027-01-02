@@ -292,6 +292,33 @@ mod tests {
     );
     assert_eq!(tools()[1]["name"], "gemini_generate");
   }
+
+  #[test]
+  fn gemini_rejection_clears_submission_but_poll_errors_do_not() {
+    for code in [
+      "upload_failed",
+      "session_changed_before_send",
+      "rate_limited",
+      "needs_auth",
+      "verification_required",
+    ] {
+      assert!(clears_submission(code), "{code} should clear submission");
+    }
+    for code in [
+      "poll_rate_limited",
+      "poll_needs_auth",
+      "poll_verification_required",
+      "timeout_uncertain",
+      "download_failed",
+    ] {
+      assert!(!clears_submission(code), "{code} must keep submission");
+      assert!(!should_failover(true, code), "{code} must not fail over");
+    }
+    for code in ["rate_limited", "needs_auth", "verification_required"] {
+      assert!(should_failover(false, code), "{code} should fail over once submission cleared");
+      assert!(!should_failover(true, code), "submitted turn must never fail over on {code}");
+    }
+  }
 }
 
 use super::gemini_policy::{Policy, Usage};
@@ -339,6 +366,31 @@ pub(crate) fn tools() -> Value {
   list[1]["inputSchema"]["required"] = json!(["prompt", "kind"]);
   list[1]["inputSchema"]["properties"]["kind"] = json!({"type":"string","enum":["image","video"]});
   list
+}
+
+fn clears_submission(code: &str) -> bool {
+  matches!(
+    code,
+    "upload_failed"
+      | "session_changed_before_send"
+      | "rate_limited"
+      | "needs_auth"
+      | "verification_required"
+  )
+}
+
+fn should_failover(submitted: bool, code: &str) -> bool {
+  !submitted
+    && matches!(
+      code,
+      "needs_auth"
+        | "local_budget_exhausted"
+        | "session_not_ready"
+        | "mode_unavailable"
+        | "rate_limited"
+        | "account_removed"
+        | "verification_required"
+    )
 }
 
 fn is_gemini(raw: &str) -> bool {
@@ -731,18 +783,7 @@ impl Service {
         row.set_mode(kind, false);
       }
       // An evaluation timeout can occur after dispatch. Never fail over once dispatch began.
-      if job.submitted.load(Ordering::Acquire)
-        || !matches!(
-          code,
-          "needs_auth"
-            | "local_budget_exhausted"
-            | "session_not_ready"
-            | "mode_unavailable"
-            | "rate_limited"
-            | "account_removed"
-            | "verification_required"
-        )
-      {
+      if !should_failover(job.submitted.load(Ordering::Acquire), code) {
         return Err(code);
       }
     }
@@ -1190,7 +1231,9 @@ impl Page {
     match value["error"].as_str() {
       None if value.is_object() => Ok(value),
       Some("auth") => Err("needs_auth"),
+      Some("poll_auth") => Err("poll_needs_auth"),
       Some("verify") => Err("verification_required"),
+      Some("poll_verify") => Err("poll_verification_required"),
       Some("poll_limit") => Err("poll_rate_limited"),
       Some("limit") => {
         let seconds = value["seconds"].as_u64().unwrap_or(60).clamp(60, 86400);
@@ -1347,7 +1390,7 @@ impl Page {
       .step(json!({"op":"protocol","kind":kind,"prompt":prompt,"fileCount":files.len()}))
       .await;
     // Only an explicit rejection before dispatch is safe to retry. A lost callback is ambiguous.
-    if matches!(dispatch, Err("needs_auth" | "session_changed" | "upload_failed")) {
+    if matches!(dispatch, Err(code) if clears_submission(code) || code == "session_changed") {
       submitted.store(false, Ordering::Release);
     }
     if matches!(dispatch, Err("page_unresponsive")) {
@@ -1360,8 +1403,10 @@ impl Page {
     let result = self
       .wait_with_progress(json!({"op":"poll"}), 1200, "timeout_uncertain", progress, None)
       .await;
-    if matches!(result, Err("upload_failed" | "session_changed_before_send")) {
-      submitted.store(false, Ordering::Release);
+    if let Err(code) = &result {
+      if clears_submission(code) {
+        submitted.store(false, Ordering::Release);
+      }
     }
     result
   }
@@ -1466,7 +1511,11 @@ pub(crate) async fn direct(
     let kind = if mode == "task" { "task" } else { "text" };
     let mut sent = AtomicBool::new(false);
     let gen_res = match page.generate(prompt, json!(kind), files, &sent, Some(progress), reused).await {
-      Err(err) if reused && !sent.load(Ordering::Acquire) => {
+      Err(err)
+        if reused
+          && !sent.load(Ordering::Acquire)
+          && !matches!(err, "rate_limited" | "verification_required") =>
+      {
         let _ = err;
         drop(page);
         page = Page::open(mgr, app, key).await?;

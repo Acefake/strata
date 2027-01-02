@@ -354,4 +354,48 @@ mod tests {
     drop(mgr);
     fs::remove_dir_all(root).unwrap();
   }
+
+  #[tokio::test]
+  async fn rejected_unsent_failures_release_idempotency_claim() {
+    use std::sync::atomic::AtomicUsize;
+    let root = root();
+    let mgr = Arc::new(SessionManager::new(root.clone()));
+    for (kind, error) in [
+      (None, "accounts_limited"),
+      (Some(gemini::Kind::Image), "rate_limited"),
+    ] {
+      let mut service = Service::new_for_test("workshop", &root);
+      let calls = Arc::new(AtomicUsize::new(0));
+      let count = calls.clone();
+      Arc::get_mut(&mut service).unwrap().mock_dispatch = Some(Arc::new(move |job| {
+        count.fetch_add(1, Ordering::Relaxed);
+        job.submitted.store(true, Ordering::Release);
+        job.submitted.store(false, Ordering::Release);
+        Err(error)
+      }));
+      let send = || {
+        service.start(
+          mgr.clone(),
+          Generate {
+            policy: Default::default(),
+            prompt: format!("retry-{error}"),
+            reference_images: vec![],
+            idempotency_key: None,
+          },
+          kind,
+        )
+      };
+      let first = send().await.unwrap();
+      let permits = service.slots.acquire_many(32).await.unwrap();
+      drop(permits);
+      let retry = send().await.unwrap();
+      let permits = service.slots.acquire_many(32).await.unwrap();
+      drop(permits);
+      assert_ne!(retry["jobId"], first["jobId"]);
+      assert!(retry.get("deduplicated").is_none());
+      assert_eq!(calls.load(Ordering::Relaxed), 2);
+    }
+    drop(mgr);
+    fs::remove_dir_all(root).unwrap();
+  }
 }
