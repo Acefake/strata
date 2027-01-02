@@ -44,11 +44,17 @@ def run(name, args):
             rows = select(result["items"], "title creator source category heat topic match_key active")
             return dict(items=rows, count=len(rows))
         if p == "douyin":
+            if name not in ("list_works", "list_scheduled"):
+                raise Invalid("douyin drafts unavailable" if name == "list_drafts" else "unsupported tool")
             from sau_console.douyin_works import fetch_works
             rows = fetch_works(account)["works"]
             if name == "list_scheduled":
                 rows = [r for r in rows if r.get("status") == "定时发布"]
             return dict(scope="visible works only", items=select(rows, "title date visibility status views"))
+        if p != "tencent":
+            raise Invalid("unsupported platform")
+        if name not in ("list_works", "list_scheduled", "list_drafts"):
+            raise Invalid("unsupported tool")
         from sau_console.tencent_queue import TencentQueueService
         queue = TencentQueueService().fetch_queue(account)
         key = {"list_works": "published", "list_scheduled": "scheduled", "list_drafts": "drafts"}[name]
